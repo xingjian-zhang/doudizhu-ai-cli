@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-26 07:04 EST",
+  "updated_at": "2026-12-26 07:26 EST",
   "experiments": [
     {
       "version": "v0.0",
@@ -2035,6 +2035,199 @@
         "callout_en": "Trained on 628.5k ResNet Classic games (1.85 MB fp16 total), combining exact Bayesian likelihood-weighted MC bidding with Dual-Teacher Student MC doubling. Sets all-time records across all 4 locked test500 modes (1,500 auctions + 1,500 doubling roles): fast doubling +1.022 (+0.474 vs v0, t=+6.04), 0.5s MC doubling +1.009 (+0.196 vs v0 ADP MC), fast bidding +0.113 (t=+1.91), and 0.5s Bayesian MC bidding +0.161 vs v0 (t=+1.77), winning all three roles.",
         "mc_double_note_zh": "对照为 Student-MC off（+0.922）；较 v0 ADP MC（+0.813）净胜 +0.196",
         "mc_double_note_en": "base = Student-MC off (+0.922); +0.196 vs v0 ADP MC (+0.813)"
+      }
+    },
+    {
+      "version": "v2.5",
+      "git_tag": "v2.5-belief-transformer",
+      "status": "accepted",
+      "title_zh": "双轴注意力猜牌 Transformer（v2.5）：1.94 MB 更轻量，+4.064 bits/步，test200 与直面 v0 双破纪录",
+      "title_en": "Dual-Axis Belief Transformer (v2.5): 23% Smaller (1.94 MB), +4.064 bits/state, New test200 & H2H vs v0 Records",
+      "summary_zh": "以双轴注意力 Transformer（32×32 历史时序自注意力 + 2 层 15×32 点数-历史交叉注意力 / 15×15 点数自注意力 + 高牌优先自回归 GRU）替换 v2.1 猜牌网络，权重反而压缩 23%（2.64 MB → 2.03 MB fp16，1.32 ms 单核编码）。高水平 ResNet 离线验证集突破 +4.064 bits/步（过单牌后猜大王 75.4% / 小王 74.3%），混池达 +3.237 bits/步。叠加在 v2.4 主线上全面刷新纪录：留出 test200 创历史新高 +0.173 ± 0.038（t=+4.49，p<7e-6，54.5% 胜率，21W/176D/3L，地主胜率升至 48.5%），直面 v0.0 飙升至历史新高 +0.305 ± 0.081（t=+3.75，56.0% 胜率，12W/88D/0L 零败局！），dev100 达 +0.195（t=+3.55，54.0% 胜率，8W/92D/0L 零败局），残局 100 题升至 +0.065（2W/0L，平均 48 ms）。（同期淘汰未加交叉注意力的 ARV3、更重的 ARV4，并将 2-level 分层采样保留为可选开关。）",
+      "summary_en": "Replaced the v2.1 belief model with a Dual-Axis Belief Transformer (32×32 temporal self-attention + 2 layers of 15×32 rank-to-history cross-attention & 15×15 rank self-attention + high-to-low AR GRU) while shrinking weights 23% (2.64 MB -> 2.03 MB fp16, 1.32 ms 1-thread CPU encode). Breaks +4.064 bits/state on high-skill ResNet val (75.4% pass-RJ / 74.3% pass-BJ) and +3.237 bits/state on mixed pool. Sets new all-time records atop v2.4: locked test200 hits +0.173 ± 0.038 (t=+4.49, p<7e-6, 54.5% WP, 21W/176D/3L; Landlord WP 48.5%), H2H vs v0.0 surges 2.26× to +0.305 ± 0.081 (t=+3.75, 56.0% WP, 12W/88D/0L — zero deal losses!), dev100 reaches +0.195 (t=+3.55, 54.0% WP, 8W/92D/0L), and Endgame-100 rises to +0.065 (2W/0L, 48 ms). (Pruned ARV3 and heavier ARV4; kept 2-level stratified sampling opt-in.)",
+      "dev100_vs_resnet": {
+        "label": "v24_tf16_dev100_vs_resnet",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 70.14,
+        "overall_wp": 0.54,
+        "overall_wins": 108,
+        "overall_losses": 92,
+        "overall_unit_adp": 0.195,
+        "paired_se": 0.055,
+        "paired_t": 3.545,
+        "ci95": [
+          0.0872,
+          0.3028
+        ],
+        "as_landlord_wp": 0.38,
+        "as_landlord_unit_adp": -0.41,
+        "as_farmers_wp": 0.7,
+        "as_farmers_unit_adp": 0.8,
+        "deal_pairs": "8W / 92D / 0L",
+        "sweeps_2_0": 8,
+        "splits_1_1": 92,
+        "losses_0_2": 0,
+        "telemetry": {
+          "total_turns": 3165,
+          "non_forced_turns": 2287,
+          "base_resnet_turns": 142,
+          "pimc_turns": 1710,
+          "endgame_exact_turns": 435,
+          "override_rate": 0.0599,
+          "avg_pimc_worlds": 73.2,
+          "mean_pimc_ms": 1000.0,
+          "avg_endgame_worlds": 23.9,
+          "mean_endgame_ms": 88.6
+        }
+      },
+      "dev100_vs_v0": {
+        "label": "v24_tf16_dev100_vs_v0",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "v0",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 141.07,
+        "overall_wp": 0.56,
+        "overall_wins": 112,
+        "overall_losses": 88,
+        "overall_unit_adp": 0.305,
+        "paired_se": 0.0813,
+        "paired_t": 3.751,
+        "ci95": [
+          0.1456,
+          0.4644
+        ],
+        "as_landlord_wp": 0.38,
+        "as_landlord_unit_adp": -0.42,
+        "as_farmers_wp": 0.74,
+        "as_farmers_unit_adp": 1.03,
+        "deal_pairs": "12W / 88D / 0L",
+        "sweeps_2_0": 12,
+        "splits_1_1": 88,
+        "losses_0_2": 0,
+        "telemetry": {
+          "total_turns": 3209,
+          "non_forced_turns": 2307,
+          "base_resnet_turns": 136,
+          "pimc_turns": 1706,
+          "endgame_exact_turns": 465,
+          "override_rate": 0.0568,
+          "avg_pimc_worlds": 65.2,
+          "mean_pimc_ms": 1001.8,
+          "avg_endgame_worlds": 23.9,
+          "mean_endgame_ms": 82.5
+        }
+      },
+      "endgame100_vs_resnet": {
+        "label": "v24_tf16_eg100_vs_resnet",
+        "meta": {
+          "suite": "research/endgame_dev100.json",
+          "mode": "endgame",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 0.5,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 6.92,
+        "overall_wp": 0.51,
+        "overall_wins": 102,
+        "overall_losses": 98,
+        "overall_unit_adp": 0.065,
+        "paired_se": 0.058,
+        "paired_t": 1.12,
+        "ci95": [
+          -0.0487,
+          0.1787
+        ],
+        "as_landlord_wp": 0.31,
+        "as_landlord_unit_adp": -0.54,
+        "as_farmers_wp": 0.71,
+        "as_farmers_unit_adp": 0.67,
+        "deal_pairs": "2W / 98D / 0L",
+        "sweeps_2_0": 2,
+        "splits_1_1": 98,
+        "losses_0_2": 0,
+        "telemetry": {
+          "total_turns": 1024,
+          "non_forced_turns": 571,
+          "base_resnet_turns": 0,
+          "pimc_turns": 1,
+          "endgame_exact_turns": 570,
+          "override_rate": 0.0403,
+          "avg_pimc_worlds": 2.0,
+          "mean_pimc_ms": 461.0,
+          "avg_endgame_worlds": 24.0,
+          "mean_endgame_ms": 47.9
+        }
+      },
+      "test200_vs_resnet": {
+        "label": "v24_tf16_test200_vs_resnet",
+        "meta": {
+          "suite": "research/deals_test200.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 200,
+        "games": 400,
+        "elapsed_sec": 111.1,
+        "overall_wp": 0.545,
+        "overall_wins": 218,
+        "overall_losses": 182,
+        "overall_unit_adp": 0.1725,
+        "paired_se": 0.0384,
+        "paired_t": 4.488,
+        "ci95": [
+          0.0972,
+          0.2478
+        ],
+        "as_landlord_wp": 0.485,
+        "as_landlord_unit_adp": -0.075,
+        "as_farmers_wp": 0.605,
+        "as_farmers_unit_adp": 0.42,
+        "deal_pairs": "21W / 176D / 3L",
+        "sweeps_2_0": 21,
+        "splits_1_1": 176,
+        "losses_0_2": 3,
+        "telemetry": {
+          "total_turns": 6296,
+          "non_forced_turns": 4426,
+          "base_resnet_turns": 251,
+          "pimc_turns": 3331,
+          "endgame_exact_turns": 844,
+          "override_rate": 0.0594,
+          "avg_pimc_worlds": 69.5,
+          "mean_pimc_ms": 1002.0,
+          "avg_endgame_worlds": 23.9,
+          "mean_endgame_ms": 70.2
+        }
       }
     }
   ]
