@@ -484,8 +484,9 @@ class FastBeliefNetAR:
                 z_sum = np.sum(ex, axis=1, keepdims=True)
                 probs = ex / z_sum
                 cdf = np.cumsum(probs, axis=1)
-                cdf[:, -1] = 1.0
+                cdf = np.where(k_arr >= k_max, 1.0, cdf)
                 chosen = (u_draws[:, i : i + 1] > cdf[:, :-1]).sum(axis=1).astype(np.int32)
+                chosen = np.clip(chosen, k_min[:, 0], k_max[:, 0])
 
                 # Track exact log(P_ar / P_unif) for KL / ESS concentration ratio!
                 log_p_chosen = (logits[n_idx, chosen] - m[:, 0] - np.log(z_sum[:, 0]))

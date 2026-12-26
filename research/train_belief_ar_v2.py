@@ -165,6 +165,7 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=2e-3)
     parser.add_argument("--weight-decay", type=float, default=2e-4)
     parser.add_argument("--delta-reg", type=float, default=1e-4)
+    parser.add_argument("--resume-ckpt", default=None, help="Optional checkpoint .pt to fine-tune from")
     parser.add_argument("--seed", type=int, default=44)
     args = parser.parse_args()
 
@@ -202,6 +203,10 @@ def main() -> int:
         d_ar=args.d_ar,
         dropout=args.dropout,
     ).to(device)
+    if args.resume_ckpt:
+        rc = torch.load(args.resume_ckpt, map_location=device, weights_only=False)
+        model.load_state_dict(rc["state_dict"])
+        print(f"Resumed weights from {args.resume_ckpt}", flush=True)
     n_params = sum(p.numel() for p in model.parameters())
     print(
         f"BeliefNetARV2(t_ch={args.t_ch}, r_ch={args.r_ch}, hidden={args.hidden}, n_blocks={args.n_blocks}, d_ar={args.d_ar}): "

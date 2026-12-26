@@ -452,6 +452,17 @@ def sample_determinizations(
     neural_net = get_default_belief_net()
     if neural_net is not None:
         canon = extract_canonical_state_np(state)
+        # If caller supplied a truncated synthetic action_seq snippet (<32 entries yet missing
+        # cards from played_cards), temporal sequence features are out-of-distribution; fall back
+        # cleanly to explicit rule-based pass/bid constraints when soft constraints are present.
+        is_partial_seq = (
+            len(state.action_seq) < 32
+            and int(canon["seq32"].sum()) < int(canon["played"].sum())
+        )
+        if is_partial_seq and has_soft_constraints:
+            neural_net = None
+
+    if neural_net is not None:
         my_seat = canon["seat"]
         cyc_p0 = POSITIONS[(my_seat + 1) % 3]
         cyc_p1 = POSITIONS[(my_seat + 2) % 3]
@@ -517,7 +528,12 @@ def sample_determinizations(
                 props_eval = n
                 backend_name = "neural_ar_joint"
             else:
-                delta_logits = neural_net.predict_delta_logits(seq_x, static_x)
+                if hasattr(neural_net, "predict_delta_logits_v2"):
+                    delta_logits = neural_net.predict_delta_logits_v2(canon)
+                    ver_tag = "neural_v2_dp"
+                else:
+                    delta_logits = neural_net.predict_delta_logits(seq_x, static_x)
+                    ver_tag = "neural_v1_dp"
                 if bid_bias is not None:
                     delta_logits = delta_logits.astype(np.float64) + bid_bias
 
@@ -538,7 +554,7 @@ def sample_determinizations(
                     chosen_idx, ess_ratio = _systematic_resample_indices(lws, n, rng)
                     samples_k0 = prop_k0[chosen_idx]
                     props_eval = num_proposals
-                    backend_name = "neural_v1_sir"
+                    backend_name = f"{ver_tag}_sir"
                 else:
                     # Default: Exact Backward-DP sampler (100% ESS within model posterior)
                     samples_k0, ess_ratio = exact_dp_sample_np(
@@ -550,7 +566,7 @@ def sample_determinizations(
                         temperature=temp,
                     )
                     props_eval = n
-                    backend_name = "neural_v1_dp"
+                    backend_name = ver_tag
 
             worlds = []
             for i_w in range(n):

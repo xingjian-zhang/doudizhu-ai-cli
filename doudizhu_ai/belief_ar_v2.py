@@ -507,6 +507,8 @@ class FastBeliefNetARV2:
         self.w_hh = np.ascontiguousarray(d["gru.weight_hh"].astype(np.float32).T)
         self.b_hh = np.ascontiguousarray(d["gru.bias_hh"].astype(np.float32))
         self.ar_head = prep_lin("ar_head")
+        # Precomputed (1, 1..5) index slices and float32 sigmoid helper
+        self._k_slices = [np.arange(u + 1, dtype=np.int32)[None, :] for u in range(5)]
 
     def encode_state_np(
         self, seq_x40: np.ndarray, rank_x: np.ndarray, glob_x: np.ndarray
@@ -586,9 +588,9 @@ class FastBeliefNetARV2:
         rem_tot_ord = np.cumsum(u_ord[::-1])[::-1]
         rem_after_ord = rem_tot_ord - u_ord
 
-        k_arr = np.arange(5, dtype=np.int32)[None, :]
         n_idx = np.arange(n_samples, dtype=np.int32)
         bias_f32 = extra_rank_bias.astype(np.float32) if extra_rank_bias is not None else None
+        w_head, b_head = self.ar_head
 
         for i in range(15):
             r = int(AR_ORDER[i])
@@ -596,24 +598,56 @@ class FastBeliefNetARV2:
             ra_i = int(rem_after_ord[i])
             rt_i = int(rem_tot_ord[i])
 
-            dyn[:, 5] = rem_n0 * np.float32(1.0 / 20.0)
-            dyn[:, 6] = np.float32(rt_i * (1.0 / 40.0))
+            dyn[:, 5] = rem_n0 * np.float32(0.05)
+            dyn[:, 6] = np.float32(rt_i * 0.025)
             dyn[:, 7] = rem_n0 * np.float32(1.0 / float(max(1, rt_i)))
             dyn[:, 8] = np.float32(u_i * 0.25)
 
             gi = ctx_gates[i] + dyn @ self.w_ih_dyn
             gh = h @ self.w_hh + self.b_hh
-            r_g = 1.0 / (1.0 + np.exp(-np.clip(gi[:, :D] + gh[:, :D], -18.0, 18.0)))
-            z_g = 1.0 / (1.0 + np.exp(-np.clip(gi[:, D : 2 * D] + gh[:, D : 2 * D], -18.0, 18.0)))
+            rz = gi[:, : 2 * D] + gh[:, : 2 * D]
+            np.clip(rz, -18.0, 18.0, out=rz)
+            rz = 1.0 / (1.0 + np.exp(-rz))
+            r_g = rz[:, :D]
+            z_g = rz[:, D:]
             n_g = np.tanh(gi[:, 2 * D :] + r_g * gh[:, 2 * D :])
             h = (1.0 - z_g) * n_g + z_g * h
 
             if u_i == 0:
                 chosen = np.zeros(n_samples, dtype=np.int32)
-            else:
-                delta = (h @ self.ar_head[0] + self.ar_head[1]) * temp
+            elif u_i == 1:
+                # Fast exact Bernoulli path for single-copy free ranks (RJ, BJ, etc.)
+                d01 = (h @ w_head[:, :2] + b_head[:2]) * temp
                 if bias_f32 is not None:
-                    delta = delta + bias_f32[r][None, :]
+                    d01 = d01 + bias_f32[r, :2]
+                diff_d = d01[:, 1] - d01[:, 0]
+                rem_f = rem_n0.astype(np.float32)
+                opp_f = np.float32(rt_i) - rem_f
+                # Safe log(rem_n0 / (rt_i - rem_n0)) for interior states 0 < rem_n0 < rt_i
+                interior = (rem_n0 > 0) & (rem_n0 < rt_i)
+                log_hg_odds = np.where(
+                    interior,
+                    np.log(np.maximum(rem_f, 1.0) / np.maximum(opp_f, 1.0)),
+                    np.float32(0.0),
+                )
+                logit1 = np.clip(log_hg_odds + diff_d, -18.0, 18.0)
+                p1 = 1.0 / (1.0 + np.exp(-logit1))
+                p1 = np.where(rem_n0 <= 0, np.float32(0.0), np.where(rem_n0 >= rt_i, np.float32(1.0), p1))
+                chosen = (u_draws[:, i] < p1).astype(np.int32)
+                chosen = np.clip(chosen, np.maximum(0, rem_n0 - ra_i), np.minimum(1, rem_n0))
+                if np.any(interior):
+                    p1_i = np.clip(p1[interior], 1e-7, 1.0 - 1e-7)
+                    q1_i = rem_f[interior] / np.float32(rt_i)
+                    c_i = chosen[interior]
+                    log_ratio_sum[interior] += np.where(
+                        c_i == 1, np.log(p1_i / q1_i), np.log((1.0 - p1_i) / (1.0 - q1_i))
+                    )
+            else:
+                ku = u_i + 1
+                k_arr = self._k_slices[u_i]
+                delta = (h @ w_head[:, :ku] + b_head[:ku]) * temp
+                if bias_f32 is not None:
+                    delta = delta + bias_f32[r, :ku]
 
                 k_min = np.maximum(0, rem_n0 - ra_i)[:, None]
                 k_max = np.minimum(u_i, rem_n0)[:, None]
@@ -633,8 +667,9 @@ class FastBeliefNetARV2:
                 z_sum = np.sum(ex, axis=1, keepdims=True)
                 probs = ex / z_sum
                 cdf = np.cumsum(probs, axis=1)
-                cdf[:, -1] = np.float32(1.0)
+                cdf = np.where(k_arr >= k_max, np.float32(1.0), cdf)
                 chosen = (u_draws[:, i : i + 1] > cdf[:, :-1]).sum(axis=1).astype(np.int32)
+                chosen = np.clip(chosen, k_min[:, 0], k_max[:, 0])
 
                 log_p_chosen = logits[n_idx, chosen] - m[:, 0] - np.log(z_sum[:, 0])
                 log_ratio_sum += (log_p_chosen - log_hg[n_idx, chosen]).astype(np.float64)

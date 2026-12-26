@@ -696,11 +696,18 @@ def exact_dp_sample_np(
             probs = np.exp(log_p[valid_s] - row_m[valid_s])
             probs /= np.sum(probs, axis=1, keepdims=True)
             c_sub = np.cumsum(probs, axis=1)
-            c_sub[:, -1] = 1.0
+            # Enforce exact cdf=1.0 at the highest finite-weight legal k for each state s
+            last_legal = np.max(
+                np.where(np.isfinite(log_p[valid_s]), np.arange(max_k + 1)[None, :], 0),
+                axis=1,
+                keepdims=True,
+            )
+            c_sub = np.where(np.arange(max_k + 1)[None, :] >= last_legal, 1.0, c_sub)
             cdf_tab[valid_s] = c_sub
         # Vectorized lookup & inverse-CDF draw across all n_samples
         ur = u_draws[:, r : r + 1]
         chosen_k = (ur > cdf_tab[rem, :-1]).sum(axis=1).astype(np.int32)
+        chosen_k = np.minimum(chosen_k, np.minimum(u, rem))
         samples[:, r] = chosen_k
         rem -= chosen_k
         sample_delta_sum += scaled_delta[r, chosen_k]
@@ -909,9 +916,13 @@ _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_fast_belief_net(weights_path: str | Path) -> Any:
-    """Auto-detect architecture from `.npz` metadata and load V1, AR (v1.1), or ARV2 (v1.2)."""
+    """Auto-detect architecture from `.npz` metadata and load V1, AR (v1.1), ARV2 (v1.2), or V2DP."""
     d = np.load(weights_path)
     arch = int(d["meta_arch"][0]) if "meta_arch" in d else 1
+    if arch == 4:
+        from doudizhu_ai.belief_v2_dp import FastBeliefNetV2DP
+
+        return FastBeliefNetV2DP(weights_path)
     if arch == 3:
         from doudizhu_ai.belief_ar_v2 import FastBeliefNetARV2
 
