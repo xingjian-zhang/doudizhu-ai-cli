@@ -224,3 +224,34 @@ def test_bid_worlds_match_reference(registry: ModelRegistry) -> None:
 
     assert got == search_mod._eval_bid_world_batch(*args, registry=ReferenceRegistry())
     assert got[1] > len(worlds)
+
+
+@pytest.mark.parametrize("seed,plies", STATES)
+def test_replayed_state_matches_encoders(seed: int, plies: int) -> None:
+    """State kept by `play` and `start_turn` encodes the same as one built from the history."""
+    state, hands = _play_random(seed, plies)
+    dealt = {p: list(cards) for p, cards in hands.items()}
+    for p, cards in state.action_seq:
+        dealt[p] += cards
+    g = rollout._Games(
+        [dealt], [state.three_landlord_cards], {}, [], [], None, 0, 0, 0, max_plies=plies + 1
+    )
+    for i, (p, cards) in enumerate(state.action_seq):
+        assert p == rollout.SEATS[i % 3]
+        g.play(i % 3, rollout.to_counts(cards)[np.newaxis])
+        g.start_turn((i + 1) % 3)
+
+    seat, q = rollout.SEATS.index(state.position), np.array([0])
+    np.testing.assert_array_equal(g.last[0], rollout.to_counts(state.last_move))
+    assert (g.bombs[0], g.landlord_moves[0], g.peasant_moves[0]) == (
+        state.bomb_count, state.landlord_moves_count, state.peasant_moves_count
+    )
+    actions = legal_actions(state.hand, state.last_move)
+    z_ref, x_ref = encode_obs_resnet(state, actions)
+    z, x = rollout._encode_resnet(g, seat, q)
+    np.testing.assert_array_equal(z[0], z_ref[0, 1:])
+    np.testing.assert_array_equal(x, x_ref[0])
+    z_ref, x_ref = encode_obs_adp(state, actions)
+    z, x = rollout._encode_adp(g, seat, q)
+    np.testing.assert_array_equal(z[0], z_ref[0])
+    np.testing.assert_array_equal(x[0], x_ref[0, :-54])
