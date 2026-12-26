@@ -280,9 +280,16 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
         h = e.get("dev100_vs_v0") or {}
         eg = e.get("endgame100_vs_resnet") or {}
         t200 = e.get("test200_vs_resnet") or {}
+        play_same = bool(e.get("card_play_unchanged"))
+        same_zh = "<br><small style='color:var(--muted)'>出牌沿用上版</small>" if play_same else ""
+        same_en = "<br><small style='color:var(--muted)'>play unchanged</small>" if play_same else ""
 
-        d_str = (
-            f'<strong>{_fmt_signed(d.get("overall_unit_adp"))}</strong> ({_fmt_pct(d.get("overall_wp"))}, t={d.get("paired_t", 0):+.2f})'
+        d_str_zh = (
+            f'<strong>{_fmt_signed(d.get("overall_unit_adp"))}</strong> ({_fmt_pct(d.get("overall_wp"))}, t={d.get("paired_t", 0):+.2f}){same_zh}'
+            if d else "—"
+        )
+        d_str_en = (
+            f'<strong>{_fmt_signed(d.get("overall_unit_adp"))}</strong> ({_fmt_pct(d.get("overall_wp"))}, t={d.get("paired_t", 0):+.2f}){same_en}'
             if d else "—"
         )
         h_str = (
@@ -309,7 +316,7 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
             f"<td><code>{ver}</code><br><small style='color:var(--muted)'>{tag}</small></td>"
             f"<td>{pill_zh}</td>"
             f"<td><strong>{title_zh}</strong><br><span style='color:var(--muted);font-size:0.84rem'>{note_zh}</span></td>"
-            f"<td class='num'>{d_str}</td>"
+            f"<td class='num'>{d_str_zh}</td>"
             f"<td class='num'>{h_str}</td>"
             f"<td class='num'>{eg_str}</td>"
             f"<td class='num'>{t_str}</td>"
@@ -320,7 +327,7 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
             f"<td><code>{ver}</code><br><small style='color:var(--muted)'>{tag}</small></td>"
             f"<td>{pill_en}</td>"
             f"<td><strong>{title_en}</strong><br><span style='color:var(--muted);font-size:0.84rem'>{note_en}</span></td>"
-            f"<td class='num'>{d_str}</td>"
+            f"<td class='num'>{d_str_en}</td>"
             f"<td class='num'>{h_str}</td>"
             f"<td class='num'>{eg_str}</td>"
             f"<td class='num'>{t_str}</td>"
@@ -345,6 +352,91 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
     delta_vs_v0_str = (
         _fmt_signed(cur_adp - v0_adp) if (cur_adp is not None and v0_adp is not None) else "—"
     )
+
+    # Optional Classic Bidding & Doubling (test500) highlight block
+    bd_entries = [e for e in accepted if e.get("bid_double_test500")]
+    bd_block = ""
+    if bd_entries:
+        bd_e = bd_entries[-1]
+        bd = bd_e["bid_double_test500"]
+        bf = bd.get("fast") or {}
+        bm = bd.get("mc05") or {}
+        bf_d = bf.get("doubling") or {}
+        bf_b = bf.get("bidding") or {}
+        bm_d = bm.get("doubling") or {}
+        bm_b = bm.get("bidding") or {}
+        bd_ver = html.escape(bd_e["version"])
+        bd_tag = html.escape(bd_e.get("git_tag", bd_ver))
+        bd_block = f"""
+  <h3>
+    <span class="lang-zh">经典模式叫地主与加倍评测（留出 test500 · {bd_ver}）</span>
+    <span class="lang-en">Classic Bidding &amp; Doubling Benchmark (Held-Out test500 · {bd_ver})</span>
+  </h3>
+  <div class="callout">
+    <span class="lang-zh">
+      <b><code>{bd_tag}</code>（共 870 KB fp16 权重，基于 46.4 万局 ResNet 经典模式自博弈训练）：</b>在不改动出牌通道的前提下，用专为经典模式炸弹/春天/超级加倍训练的 <code>Bid17Net</code> + <code>Double20Net</code> 升级叫牌与加倍决策。在锁定的 <b>test500（1,500 场叫牌 + 1,500 个加倍角色）</b> 上，快速模式加倍净胜原版 <b>{_fmt_signed(bf_d.get("delta_vs_off"))} Unit ADP（t = {bf_d.get("t_vs_off", 0):+.2f}）</b>，0.5s 蒙特卡洛搜索模式加倍净胜原版 <b>{_fmt_signed(bm_d.get("delta_vs_off"))} Unit ADP（t = {bm_d.get("t_vs_off", 0):+.2f}）</b>，地主、下家、上家三个角色全部胜出。
+    </span>
+    <span class="lang-en">
+      <b><code>{bd_tag}</code> (870 KB fp16 total, trained on 464k ResNet Classic-mode games):</b> Upgrades <code>search_bid</code> and <code>search_double</code> with Classic-aware <code>Bid17Net</code> + <code>Double20Net</code> (bombs, spring, 1x/2x/4x doubling) while leaving <code>search_play</code> unchanged. On locked <b>test500 (1,500 auctions + 1,500 doubling roles)</b>, doubling beats v0 by <b>{_fmt_signed(bf_d.get("delta_vs_off"))} Unit ADP (t = {bf_d.get("t_vs_off", 0):+.2f})</b> in fast mode and <b>{_fmt_signed(bm_d.get("delta_vs_off"))} Unit ADP (t = {bm_d.get("t_vs_off", 0):+.2f})</b> at 0.5s MC search, winning all three roles.
+    </span>
+  </div>
+  <div class="table-wrap">
+    <table class="lang-zh">
+      <thead>
+        <tr>
+          <th>模式（留出 test500）</th>
+          <th>加倍：新版 vs v0</th>
+          <th>加倍净增益（vs v0 / vs 不加倍）</th>
+          <th>三角色加倍分（地主 / 下家 / 上家）</th>
+          <th>叫地主增益 vs v0</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>快速模式</strong>（budget=0s）</td>
+          <td class="num"><strong>{_fmt_signed(bf_d.get("on_unit_adp"))}</strong> vs {_fmt_signed(bf_d.get("off_unit_adp"))}</td>
+          <td class="num"><strong>{_fmt_signed(bf_d.get("delta_vs_off"))}</strong> (t={bf_d.get("t_vs_off", 0):+.2f}) / {_fmt_signed(bf_d.get("delta_vs_1x"))} (t={bf_d.get("t_vs_1x", 0):+.2f})</td>
+          <td class="num">{_fmt_signed((bf_d.get("on_by_role_table_adp") or {}).get("landlord"))} / {_fmt_signed((bf_d.get("on_by_role_table_adp") or {}).get("landlord_down"))} / {_fmt_signed((bf_d.get("on_by_role_table_adp") or {}).get("landlord_up"))}</td>
+          <td class="num"><strong>{_fmt_signed(bf_b.get("delta"))}</strong> (t={bf_b.get("t", 0):+.2f})</td>
+        </tr>
+        <tr>
+          <td><strong>搜索模式</strong>（budget=0.5s）</td>
+          <td class="num"><strong>{_fmt_signed(bm_d.get("on_unit_adp"))}</strong> vs {_fmt_signed(bm_d.get("off_unit_adp"))}</td>
+          <td class="num"><strong>{_fmt_signed(bm_d.get("delta_vs_off"))}</strong> (t={bm_d.get("t_vs_off", 0):+.2f}) / {_fmt_signed(bm_d.get("delta_vs_1x"))} (t={bm_d.get("t_vs_1x", 0):+.2f})</td>
+          <td class="num">{_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord"))} / {_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord_down"))} / {_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord_up"))}</td>
+          <td class="num">{_fmt_signed(bm_b.get("delta"))} (t={bm_b.get("t", 0):+.2f}，持平)</td>
+        </tr>
+      </tbody>
+    </table>
+    <table class="lang-en">
+      <thead>
+        <tr>
+          <th>Mode (Locked test500)</th>
+          <th>Doubling: New vs v0</th>
+          <th>Doubling Gain (vs v0 / vs 1x)</th>
+          <th>Role Table ADP (LL / Down / Up)</th>
+          <th>Bidding Delta vs v0</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Fast Mode</strong> (budget=0s)</td>
+          <td class="num"><strong>{_fmt_signed(bf_d.get("on_unit_adp"))}</strong> vs {_fmt_signed(bf_d.get("off_unit_adp"))}</td>
+          <td class="num"><strong>{_fmt_signed(bf_d.get("delta_vs_off"))}</strong> (t={bf_d.get("t_vs_off", 0):+.2f}) / {_fmt_signed(bf_d.get("delta_vs_1x"))} (t={bf_d.get("t_vs_1x", 0):+.2f})</td>
+          <td class="num">{_fmt_signed((bf_d.get("on_by_role_table_adp") or {}).get("landlord"))} / {_fmt_signed((bf_d.get("on_by_role_table_adp") or {}).get("landlord_down"))} / {_fmt_signed((bf_d.get("on_by_role_table_adp") or {}).get("landlord_up"))}</td>
+          <td class="num"><strong>{_fmt_signed(bf_b.get("delta"))}</strong> (t={bf_b.get("t", 0):+.2f})</td>
+        </tr>
+        <tr>
+          <td><strong>MC Search</strong> (budget=0.5s)</td>
+          <td class="num"><strong>{_fmt_signed(bm_d.get("on_unit_adp"))}</strong> vs {_fmt_signed(bm_d.get("off_unit_adp"))}</td>
+          <td class="num"><strong>{_fmt_signed(bm_d.get("delta_vs_off"))}</strong> (t={bm_d.get("t_vs_off", 0):+.2f}) / {_fmt_signed(bm_d.get("delta_vs_1x"))} (t={bm_d.get("t_vs_1x", 0):+.2f})</td>
+          <td class="num">{_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord"))} / {_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord_down"))} / {_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord_up"))}</td>
+          <td class="num">{_fmt_signed(bm_b.get("delta"))} (t={bm_b.get("t", 0):+.2f}, parity)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+"""
 
     return f"""
   <!-- SECTION 9: AUTO-RESEARCH EVOLUTION -->
@@ -393,7 +485,7 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
       <span class="lang-en">Figure 8: Auto-research progression curve at fixed single-core 1.0s/move budget on 200 symmetric games (Unit ADP; positive beats Raw ResNet or frozen v0.0). Purple diamonds mark untouched 400-game held-out test200 checkpoints.</span>
     </div>
   </div>
-
+{bd_block}
   <h3>
     <span class="lang-zh">版本迭代记录（含未采纳探索）</span>
     <span class="lang-en">Version Ledger (Including Rejected Explorations)</span>

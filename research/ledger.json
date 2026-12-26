@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-26 04:05 EST",
+  "updated_at": "2026-12-26 04:50 EST",
   "experiments": [
     {
       "version": "v0.0",
@@ -338,6 +338,296 @@
           "mean_pimc_ms": 986.4,
           "avg_endgame_worlds": 23.5,
           "mean_endgame_ms": 209.3
+        }
+      }
+    },
+    {
+      "version": "v2.0",
+      "git_tag": "v2.0-bid-double-net",
+      "status": "accepted",
+      "card_play_unchanged": true,
+      "title_zh": "经典模式叫牌与加倍网络（v2.0）：Bid17Net + Double20Net",
+      "title_en": "Classic Bidding & Doubling Nets (v2.0): Bid17Net + Double20Net",
+      "summary_zh": "基于 46.4 万局 ResNet 经典模式自博弈数据（含精确炸弹、春天/反春天与加倍终局分）训练轻量级 Bid17Net（431 KB）与 Double20Net（439 KB，共 870 KB fp16），在 dev200 与独立验证集上零泄漏校准阈值。留出 test500（1,500 场叫牌 + 1,500 个加倍角色）结果：快速模式加倍 +0.972 vs v0 +0.548（净胜 +0.424 ± 0.078，t=+5.47），快叫地主 +0.075（t=+1.40）；0.5s 蒙特卡洛搜索加倍 +0.970 vs v0 +0.811（净胜 +0.159 ± 0.041，t=+3.86，地主/下家/上家全胜）。出牌搜索沿用 v1.0 全部增益。",
+      "summary_en": "Trained compact Bid17Net (431 KB) and Double20Net (439 KB; 870 KB fp16 total) on 464k ResNet Classic-mode games capturing exact bombs and Spring/Anti-Spring, calibrated with zero leakage on dev200. On locked test500 (1,500 auctions + 1,500 doubling roles): fast doubling hits +0.972 vs v0 +0.548 (+0.424 ± 0.078, t=+5.47), fast bidding +0.075 (t=+1.40), and 0.5s MC doubling +0.970 vs v0 +0.811 (+0.159 ± 0.041, t=+3.86), winning all 3 roles. Card-play search is unchanged from v1.0.",
+      "dev100_vs_resnet": {
+        "label": "belief_v1_0_dev100_vs_resnet",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 79.88,
+        "overall_wp": 0.51,
+        "overall_wins": 102,
+        "overall_losses": 98,
+        "overall_unit_adp": 0.145,
+        "paired_se": 0.0641,
+        "paired_t": 2.263,
+        "ci95": [
+          0.0194,
+          0.2706
+        ],
+        "as_landlord_wp": 0.34,
+        "as_landlord_unit_adp": -0.59,
+        "as_farmers_wp": 0.68,
+        "as_farmers_unit_adp": 0.88,
+        "deal_pairs": "3W / 96D / 1L",
+        "sweeps_2_0": 3,
+        "splits_1_1": 96,
+        "losses_0_2": 1,
+        "telemetry": {
+          "total_turns": 3183,
+          "non_forced_turns": 2319,
+          "base_resnet_turns": 147,
+          "pimc_turns": 1774,
+          "endgame_exact_turns": 398,
+          "override_rate": 0.0509,
+          "avg_pimc_worlds": 47.3,
+          "mean_pimc_ms": 984.7,
+          "avg_endgame_worlds": 23.5,
+          "mean_endgame_ms": 218.2
+        }
+      },
+      "dev100_vs_v0": {
+        "label": "belief_v1_0_dev100_vs_v0",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "v0",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 148.13,
+        "overall_wp": 0.52,
+        "overall_wins": 104,
+        "overall_losses": 96,
+        "overall_unit_adp": 0.13,
+        "paired_se": 0.0606,
+        "paired_t": 2.147,
+        "ci95": [
+          0.0113,
+          0.2487
+        ],
+        "as_landlord_wp": 0.32,
+        "as_landlord_unit_adp": -0.65,
+        "as_farmers_wp": 0.72,
+        "as_farmers_unit_adp": 0.91,
+        "deal_pairs": "5W / 94D / 1L",
+        "sweeps_2_0": 5,
+        "splits_1_1": 94,
+        "losses_0_2": 1,
+        "telemetry": {
+          "total_turns": 3242,
+          "non_forced_turns": 2349,
+          "base_resnet_turns": 145,
+          "pimc_turns": 1787,
+          "endgame_exact_turns": 417,
+          "override_rate": 0.0464,
+          "avg_pimc_worlds": 44.9,
+          "mean_pimc_ms": 987.6,
+          "avg_endgame_worlds": 23.5,
+          "mean_endgame_ms": 224.6
+        }
+      },
+      "endgame100_vs_resnet": {
+        "label": "belief_v1_0_eg100_vs_resnet",
+        "meta": {
+          "suite": "research/endgame_dev100.json",
+          "mode": "endgame",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 0.5,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 8.89,
+        "overall_wp": 0.505,
+        "overall_wins": 101,
+        "overall_losses": 99,
+        "overall_unit_adp": 0.015,
+        "paired_se": 0.0783,
+        "paired_t": 0.192,
+        "ci95": [
+          -0.1385,
+          0.1685
+        ],
+        "as_landlord_wp": 0.31,
+        "as_landlord_unit_adp": -0.56,
+        "as_farmers_wp": 0.7,
+        "as_farmers_unit_adp": 0.59,
+        "deal_pairs": "2W / 97D / 1L",
+        "sweeps_2_0": 2,
+        "splits_1_1": 97,
+        "losses_0_2": 1,
+        "telemetry": {
+          "total_turns": 1001,
+          "non_forced_turns": 550,
+          "base_resnet_turns": 10,
+          "pimc_turns": 20,
+          "endgame_exact_turns": 520,
+          "override_rate": 0.0673,
+          "avg_pimc_worlds": 22.3,
+          "mean_pimc_ms": 507.7,
+          "avg_endgame_worlds": 23.7,
+          "mean_endgame_ms": 95.3
+        }
+      },
+      "test200_vs_resnet": {
+        "label": "belief_v1_0_test200_vs_resnet",
+        "meta": {
+          "suite": "research/deals_test200.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 200,
+        "games": 400,
+        "elapsed_sec": 124.58,
+        "overall_wp": 0.5375,
+        "overall_wins": 215,
+        "overall_losses": 185,
+        "overall_unit_adp": 0.1375,
+        "paired_se": 0.0383,
+        "paired_t": 3.587,
+        "ci95": [
+          0.0624,
+          0.2126
+        ],
+        "as_landlord_wp": 0.455,
+        "as_landlord_unit_adp": -0.155,
+        "as_farmers_wp": 0.62,
+        "as_farmers_unit_adp": 0.43,
+        "deal_pairs": "17W / 181D / 2L",
+        "sweeps_2_0": 17,
+        "splits_1_1": 181,
+        "losses_0_2": 2,
+        "telemetry": {
+          "total_turns": 6371,
+          "non_forced_turns": 4489,
+          "base_resnet_turns": 269,
+          "pimc_turns": 3449,
+          "endgame_exact_turns": 771,
+          "override_rate": 0.0437,
+          "avg_pimc_worlds": 47.3,
+          "mean_pimc_ms": 986.4,
+          "avg_endgame_worlds": 23.5,
+          "mean_endgame_ms": 209.3
+        }
+      },
+      "bid_double_test500": {
+        "fast": {
+          "deals": 500,
+          "budget_sec": 0.0,
+          "elapsed_sec": 1.5,
+          "bidding": {
+            "on_mean_adp": 0.0747,
+            "off_mean_adp": 0.0,
+            "delta": 0.0747,
+            "se": 0.0535,
+            "t": 1.395,
+            "on_ll_rate": 0.3047,
+            "off_ll_rate": 0.2893,
+            "on_redeal_rate": 0.1047,
+            "off_redeal_rate": 0.132
+          },
+          "doubling": {
+            "on_unit_adp": 0.972,
+            "off_unit_adp": 0.548,
+            "always_1x_unit_adp": 0.064,
+            "delta_vs_off": 0.424,
+            "se_vs_off": 0.0775,
+            "t_vs_off": 5.469,
+            "delta_vs_1x": 0.908,
+            "se_vs_1x": 0.0971,
+            "t_vs_1x": 9.35,
+            "on_by_role_table_adp": {
+              "landlord": 1.616,
+              "landlord_down": 1.196,
+              "landlord_up": 0.912
+            },
+            "off_by_role_table_adp": {
+              "landlord": -0.368,
+              "landlord_down": 0.968,
+              "landlord_up": 0.86
+            },
+            "on_rates": {
+              "1x": 0.4953,
+              "2x": 0.092,
+              "4x": 0.4127
+            },
+            "off_rates": {
+              "1x": 0.806,
+              "2x": 0.0493,
+              "4x": 0.1447
+            }
+          }
+        },
+        "mc05": {
+          "deals": 500,
+          "budget_sec": 0.5,
+          "elapsed_sec": 113.76,
+          "bidding": {
+            "on_mean_adp": 0.014,
+            "off_mean_adp": 0.0273,
+            "delta": -0.0133,
+            "se": 0.0802,
+            "t": -0.166,
+            "on_ll_rate": 0.3007,
+            "off_ll_rate": 0.262,
+            "on_redeal_rate": 0.1247,
+            "off_redeal_rate": 0.1513
+          },
+          "doubling": {
+            "on_unit_adp": 0.97,
+            "off_unit_adp": 0.8107,
+            "always_1x_unit_adp": 0.064,
+            "delta_vs_off": 0.1593,
+            "se_vs_off": 0.0413,
+            "t_vs_off": 3.86,
+            "delta_vs_1x": 0.906,
+            "se_vs_1x": 0.0906,
+            "t_vs_1x": 10.003,
+            "on_by_role_table_adp": {
+              "landlord": 1.644,
+              "landlord_down": 1.104,
+              "landlord_up": 0.984
+            },
+            "off_by_role_table_adp": {
+              "landlord": 1.4,
+              "landlord_down": 0.886,
+              "landlord_up": 0.846
+            },
+            "on_rates": {
+              "1x": 0.5353,
+              "2x": 0.14,
+              "4x": 0.3247
+            },
+            "off_rates": {
+              "1x": 0.6227,
+              "2x": 0.174,
+              "4x": 0.2033
+            }
+          }
         }
       }
     }
