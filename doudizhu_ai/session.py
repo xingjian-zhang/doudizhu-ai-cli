@@ -260,7 +260,7 @@ def _format_wp_badge(
     if wp is None:
         return ""
     pct = wp * 100.0
-    prefix = "~" if source in ("resnet_est", "sl_est") else ""
+    prefix = "~" if source.endswith("_est") else ""
     wp_str = _style(f"WP {prefix}{pct:.1f}%", _wp_color(wp), use_color)
     exact_tag = " " + _style("★exact", _ANSI_MAGENTA, use_color) if source == "endgame_exact" else ""
     delta_str = _format_delta(wp, prev_wp, use_color)
@@ -279,8 +279,10 @@ def _format_telemetry_tag(result: dict[str, Any], use_color: bool) -> str:
         "base_resnet": "resnet",
         "forced_single_legal": "forced",
         "mc_bid_rollout": "mc_bid",
+        "bid17_net_fast": "bid17",
         "sl_fast": "sl",
         "mc_double_rollout": "mc_double",
+        "double20_net_fast": "double20",
         "fast_heuristic": "fast",
     }.get(strat, strat)
     parts: list[str] = []

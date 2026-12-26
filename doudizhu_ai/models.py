@@ -29,6 +29,12 @@ try:
 except RuntimeError:
     pass
 
+from doudizhu_ai.bid_double_net import (
+    Bid17Net,
+    Double20Net,
+    predict_bid17,
+    predict_double20,
+)
 from doudizhu_ai.cards import compute_unseen_cards, legal_actions
 from doudizhu_ai.state import GameState, POSITIONS
 
@@ -487,6 +493,7 @@ class ModelRegistry:
         resnet_dir: str | Path | None = None,
         adp_dir: str | Path | None = None,
         bid_sl_path: str | Path | None = None,
+        bid_double_dir: str | Path | None = None,
     ) -> None:
         self.resnet_dir = (
             Path(resnet_dir)
@@ -511,10 +518,22 @@ class ModelRegistry:
                 _FALLBACK_BID_SL_PATH,
             )
         )
+        if bid_double_dir is not None:
+            bd_raw = str(bid_double_dir)
+        else:
+            bd_raw = os.environ.get("DOUDIZHU_BID_DOUBLE_DIR", "").strip()
+        if bd_raw.lower() in ("off", "none", "disabled"):
+            self.bid_double_dir: Path | None = None
+        elif bd_raw:
+            self.bid_double_dir = Path(bd_raw)
+        else:
+            self.bid_double_dir = _LOCAL_WEIGHTS_DIR / "bid_double"
 
         self._resnet: dict[str, ResnetModel] | None = None
         self._adp: dict[str, nn.Module] | None = None
         self._bid_sl: BidSLNet2 | None = None
+        self._bid17: Bid17Net | None = None
+        self._double20: Double20Net | None = None
         self._fast_resnet: dict[str, FastResnet] = {}
         self._fast_adp: dict[str, FastAdp] = {}
 
@@ -581,6 +600,66 @@ class ModelRegistry:
         model.eval()
         self._bid_sl = model
         return self._bid_sl
+
+    def has_bid_double(self) -> bool:
+        """Return True if Classic-Mode Bid17Net & Double20Net weights are enabled and present."""
+        if self.bid_double_dir is None:
+            return False
+        return (
+            (self.bid_double_dir / "bid17.ckpt").is_file()
+            and (self.bid_double_dir / "double20.ckpt").is_file()
+        )
+
+    def load_bid17(self) -> Bid17Net:
+        if self._bid17 is not None:
+            return self._bid17
+        if self.bid_double_dir is None:
+            raise FileNotFoundError("Bid17Net is disabled (bid_double_dir is None)")
+        ckpt = _load_checkpoint(self.bid_double_dir / "bid17.ckpt")
+        cfg = ckpt.get("config", {}) if isinstance(ckpt, dict) else {}
+        sd_raw = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
+        model = Bid17Net(
+            c_hid=int(cfg.get("c_hid", 64)),
+            c_out=int(cfg.get("c_out", 32)),
+            mlp_hid=int(cfg.get("mlp_hid", 256)),
+            dropout=0.0,
+        )
+        model.load_state_dict({k: v.float() for k, v in sd_raw.items()})
+        model.eval()
+        self._bid17 = model
+        return self._bid17
+
+    def load_double20(self) -> Double20Net:
+        if self._double20 is not None:
+            return self._double20
+        if self.bid_double_dir is None:
+            raise FileNotFoundError("Double20Net is disabled (bid_double_dir is None)")
+        ckpt = _load_checkpoint(self.bid_double_dir / "double20.ckpt")
+        cfg = ckpt.get("config", {}) if isinstance(ckpt, dict) else {}
+        sd_raw = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
+        model = Double20Net(
+            c_hid=int(cfg.get("c_hid", 64)),
+            c_out=int(cfg.get("c_out", 32)),
+            mlp_hid=int(cfg.get("mlp_hid", 256)),
+            dropout=0.0,
+        )
+        model.load_state_dict({k: v.float() for k, v in sd_raw.items()})
+        model.eval()
+        self._double20 = model
+        return self._double20
+
+    def score_bid17_classic(self, hand17: Sequence[int]) -> dict[str, float]:
+        """Evaluate 17-card Classic-Mode bidding value (Landlord & Farmer ADP + win probs)."""
+        return predict_bid17(self.load_bid17(), hand17)
+
+    def score_double20_classic(
+        self,
+        hand: Sequence[int],
+        bottom: Sequence[int],
+        position: str,
+    ) -> dict[str, float]:
+        """Evaluate post-bottom Classic-Mode doubling value (`unit_adp`, `table_adp`, `win_rate`)."""
+        return predict_double20(self.load_double20(), hand, bottom, position)
 
     def score_actions_resnet(
         self,

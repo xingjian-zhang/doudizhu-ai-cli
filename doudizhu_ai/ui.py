@@ -53,8 +53,10 @@ _SHORT_STRAT: dict[str, str] = {
     "base_resnet": "resnet",
     "forced_single_legal": "forced",
     "mc_bid_rollout": "mc_bid",
+    "bid17_net_fast": "bid17",
     "sl_fast": "sl",
     "mc_double_rollout": "mc_double",
+    "double20_net_fast": "double20",
     "fast_heuristic": "fast",
 }
 
@@ -366,7 +368,7 @@ def build_watch_dashboard(payload: dict[str, Any] | None, *, live_file: Path | N
         items.append(head)
         if isinstance(wp, (int, float)):
             wp_line = Text()
-            prefix = "~" if wp_src in ("resnet_est", "sl_est") else ""
+            prefix = "~" if wp_src.endswith("_est") else ""
             wp_line.append(f"WP {prefix}{wp * 100:.1f}%", style=_wp_style(wp))
             wp_line.append("  ")
             wp_line.append_text(_build_wp_bar(wp, width=20))
@@ -388,7 +390,7 @@ def build_watch_dashboard(payload: dict[str, Any] | None, *, live_file: Path | N
         items.append(head)
         if isinstance(wp, (int, float)):
             wp_line = Text()
-            prefix = "~" if wp_src in ("resnet_est", "sl_est") else ""
+            prefix = "~" if wp_src.endswith("_est") else ""
             wp_line.append(f"WP {prefix}{wp * 100:.1f}%", style=_wp_style(wp))
             wp_line.append("  ")
             wp_line.append_text(_build_wp_bar(wp, width=20))
@@ -420,7 +422,7 @@ def build_watch_dashboard(payload: dict[str, Any] | None, *, live_file: Path | N
         wp_src = str(lp.get("wp_source", ""))
         if isinstance(wp, (int, float)):
             wp_line = Text()
-            prefix = "~" if wp_src in ("resnet_est", "sl_est") else ""
+            prefix = "~" if wp_src.endswith("_est") else ""
             wp_line.append(f"WP {prefix}{wp * 100:.1f}%", style=_wp_style(wp))
             if wp_src == "endgame_exact":
                 wp_line.append(" ★EXACT", style="bold magenta")
