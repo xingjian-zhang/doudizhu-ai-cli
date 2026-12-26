@@ -1,198 +1,370 @@
 \documentclass{article}
 
-
-
 \usepackage{arxiv}
 
-\usepackage[utf8]{inputenc} % allow utf-8 input
-\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
-\usepackage{hyperref}       % hyperlinks
-\usepackage{url}            % simple URL typesetting
-\usepackage{booktabs}       % professional-quality tables
-\usepackage{amsfonts}       % blackboard math symbols
-\usepackage{nicefrac}       % compact symbols for 1/2, etc.
-\usepackage{microtype}      % microtypography
-\usepackage{lipsum}		% Can be removed after putting your text content
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
 \usepackage{graphicx}
+\usepackage{microtype}
 \usepackage{natbib}
-\usepackage{doi}
+\usepackage{xspace}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{url}
+\def\UrlBreaks{\do\/\do-}
+\usepackage[breaklinks=true,colorlinks,citecolor=citecolor,linkcolor=linkcolor,urlcolor=citecolor]{hyperref}
+\definecolor{citecolor}{HTML}{0071BC}
+\definecolor{linkcolor}{HTML}{ED1C24}
+\definecolor{beliefcolor}{HTML}{483E8C}
 
+\captionsetup{font=footnotesize}
+\renewcommand{\paragraph}[1]{\vspace{1.25mm}\noindent\textbf{#1}}
+\newcommand{\basepolicy}{DouZero\_ResNet\xspace}
+\newcommand{\tbd}{\textcolor{red}{TBD}}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 
+\title{The Cards You Cannot See: Designing a Dou Dizhu Agent around Belief}
+\renewcommand{\shorttitle}{Designing a Dou Dizhu Agent around Belief}
+\renewcommand{\headeright}{Draft}
+\renewcommand{\undertitle}{Technical Report (draft)}
+\date{}
 
-\title{A template for the \emph{arxiv} style}
+\author{\todo{author names, order and affiliations}}
 
-%\date{September 9, 1985}	% Here you can change the date presented in the paper title
-%\date{} 					% Or removing it
-
-\author{ \href{https://orcid.org/0000-0000-0000-0000}{\includegraphics[scale=0.06]{orcid.pdf}\hspace{1mm}David S.~Hippocampus}\thanks{Use footnote for providing further
-		information about author (webpage, alternative
-		address)---\emph{not} for acknowledging funding agencies.} \\
-	Department of Computer Science\\
-	Cranberry-Lemon University\\
-	Pittsburgh, PA 15213 \\
-	\texttt{hippo@cs.cranberry-lemon.edu} \\
-	%% examples of more authors
-	\And
-	\href{https://orcid.org/0000-0000-0000-0000}{\includegraphics[scale=0.06]{orcid.pdf}\hspace{1mm}Elias D.~Striatum} \\
-	Department of Electrical Engineering\\
-	Mount-Sheikh University\\
-	Santa Narimana, Levand \\
-	\texttt{stariate@ee.mount-sheikh.edu} \\
-	%% \AND
-	%% Coauthor \\
-	%% Affiliation \\
-	%% Address \\
-	%% \texttt{email} \\
-	%% \And
-	%% Coauthor \\
-	%% Affiliation \\
-	%% Address \\
-	%% \texttt{email} \\
-	%% \And
-	%% Coauthor \\
-	%% Affiliation \\
-	%% Address \\
-	%% \texttt{email} \\
-}
-
-% Uncomment to remove the date
-%\date{}
-
-% Uncomment to override  the `A preprint' in the header
-%\renewcommand{\headeright}{Technical Report}
-%\renewcommand{\undertitle}{Technical Report}
-\renewcommand{\shorttitle}{\textit{arXiv} Template}
-
-%%% Add PDF metadata to help others organize their library
-%%% Once the PDF is generated, you can check the metadata with
-%%% $ pdfinfo template.pdf
 \hypersetup{
-pdftitle={A template for the arxiv style},
-pdfsubject={q-bio.NC, q-bio.QM},
-pdfauthor={David S.~Hippocampus, Elias D.~Striatum},
-pdfkeywords={First keyword, Second keyword, More},
+  pdftitle={The Cards You Cannot See: Designing a Dou Dizhu Agent around Belief},
+  pdfauthor={TBD}
 }
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-	\lipsum[1]
+Dou Dizhu uses 54 cards and ends after a few dozen plays, so we expected it to be much easier for a computer than Go.
+Self-play seemed to confirm this: agents that learn by playing against themselves are strong in simulation.
+In games against real players, however, our agent did not play well (\todo{real-game result}).
+We argue that much of the difficulty lies in the cards a player cannot see.
+Before the first play, a typical deal leaves about two million possible splits of the hidden cards, and the best move often depends on which one is real.
+This report describes an agent designed around that problem.
+A belief network infers the hidden hands from the play so far, and a search tests candidate moves on hands sampled from it.
+We explain why we replaced a residual convolutional belief network with a Transformer, and what the evidence for that change does and does not show.
+With one second per move on one CPU core, the final agent scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ points per game against the base policy in two runs on the same 200 simulated deals.
+Simulated gains do not guarantee results against real players, so the agent also records every real game for analysis.
 \end{abstract}
 
-
-% keywords can be removed
-\keywords{First keyword \and Second keyword \and More}
-
-
 \section{Introduction}
-\lipsum[2]
-\lipsum[3]
 
+Go has long been the standard example of a game that is hard for computers.
+It has roughly 250 legal moves per position and games of about 150 moves \citep{silver2016alphago}, and learning combined with search was needed to master it \citep{silver2016alphago,silver2017alphagozero}.
+Dou Dizhu, a Chinese card game for three players, looks small in comparison.
+The deck has 54 cards, and in our simulations a game lasts about 34 plays, including passes.
+We therefore began this project with a simple hypothesis: Dou Dizhu should be much easier than Go.
 
-\section{Headings: first level}
-\label{sec:headings}
+The first evidence agreed with us.
+Reinforcement learning from self-play already produces strong Dou Dizhu policies \citep{zha2021douzero,yang2022perfectdou}.
+We built an agent on a policy of this kind and trained its other networks on self-play games as well.
+The agent did well in simulation but not in games against real players.
+\todo{one sentence with the number of real games, the win rate and its interval, from Table~\ref{tab:real}}
 
-\lipsum[4] See Section \ref{sec:headings}.
+Our hypothesis compared the wrong quantity.
+In Go, both players see the whole board, and the difficulty lies in looking ahead.
+In Dou Dizhu, a player sees only one hand and must act without knowing who holds the remaining bombs, jokers and high cards.
+Looking ahead helps little if the search starts from the wrong hands.
+The central problem is thus inference: every play and every pass says something about the hidden cards, and the agent has to use it.
 
-\subsection{Headings: second level}
-\lipsum[5]
-\begin{equation}
-	\xi _{ij}(t)=P(x_{t}=i,x_{t+1}=j|y,v,w;\theta)= {\frac {\alpha _{i}(t)a^{w_t}_{ij}\beta _{j}(t+1)b^{v_{t+1}}_{j}(y_{t+1})}{\sum _{i=1}^{N} \sum _{j=1}^{N} \alpha _{i}(t)a^{w_t}_{ij}\beta _{j}(t+1)b^{v_{t+1}}_{j}(y_{t+1})}}
-\end{equation}
+This report describes the agent we built around this view.
+A belief network predicts the hidden hands, a search evaluates moves on hands sampled from the network, and an exact solver handles the last few cards.
+The belief network is the part we changed most, moving from a residual convolutional network to a Transformer.
+None of these ingredients is new on its own, and Section~\ref{sec:related} discusses close prior work, including a system with a very similar belief model \citep{sokota2025ataraxos}.
+Our contribution is an account of how the parts fit together on a single CPU core, which changes helped, and how certain we are about each.
 
-\subsubsection{Headings: third level}
-\lipsum[6]
+\section{Why Dou Dizhu Is Hard}
+\label{sec:hard}
 
-\paragraph{Paragraph}
-\lipsum[7]
+\paragraph{The game.}
+One player, the landlord, plays alone against two farmers.
+Each player is dealt 17 cards, and the landlord then takes three extra cards that everyone can see.
+Players take turns to beat the previous combination or pass, and the first to empty their hand wins for their side.
+Bombs and a few special endings double the score.
+The farmers win together but cannot show each other their cards, so the game mixes competition with cooperation under hidden information \citep{zha2021douzero}.
 
+\paragraph{How much is hidden.}
+We count the hidden hands that fit what a player knows before the first play: the player's own cards, the three public cards and the hand sizes.
+Suits do not matter, so we count only ranks.
+Over 100 simulated deals, the median is 1.9 million possible splits from the landlord's seat and 1.8 to 1.9 million from the farmers' seats, or about $2^{21}$.
+Our search evaluates about 110 sampled hands per second.
+It cannot cover this space, so the choice of which hands to sample matters.
 
+\paragraph{Why a wrong guess is costly.}
+Suppose that a farmer holds a pair of twos and must decide whether to spend it.
+If the landlord still has a rocket, the pair wins nothing.
+If the other farmer has the rocket, the pair may win the game.
+The visible state is the same in both cases, and only the history of plays tells them apart.
+A policy network can learn some of this implicitly.
+A search needs it explicitly, because it has to deal concrete cards to the other players before it can simulate anything.
 
-\section{Examples of citations, figures, tables, references}
-\label{sec:others}
+\section{From Self-Play to Real Games}
+\label{sec:real}
 
-\subsection{Citations}
-Citations use \verb+natbib+. The documentation may be found at
-\begin{center}
-	\url{http://mirrors.ctan.org/macros/latex/contrib/natbib/natnotes.pdf}
-\end{center}
+\paragraph{The starting point.}
+Our base policy is \basepolicy \citep{douzeroresnet}, an open-source variant of DouZero \citep{zha2021douzero} with a residual network \citep{he2016resnet}.
+DouZero learns action values by deep Monte Carlo: three copies of the agent play one another, and the final score of each game is the training target.
+We use the released weights and do not run reinforcement learning ourselves.
+Our only change to this policy is supervised fine-tuning of the landlord's network on solved endgames.
+It answers in a few milliseconds and never looks ahead.
 
-Here is an example usage of the two main commands (\verb+citet+ and \verb+citep+): Some people thought a thing \citep{kour2014real, hadash2018estimate} but other people thought something else \citep{kour2014fast}. Many people have speculated that if we knew exactly why \citet{kour2014fast} thought this\dots
+\paragraph{What happened against real players.}
+Table~\ref{tab:real} is reserved for our real games.
+\todo{state which version and time budget played, the platform, the dates, how opponents were matched, and whether all games were kept}
+The agent did not play as well as its simulated results had led us to expect.
 
-\subsection{Figures}
-\lipsum[10]
-See Figure \ref{fig:fig1}. Here is how you add footnotes. \footnote{Sample of the first footnote.}
-\lipsum[11]
-
-\begin{figure}
-	\centering
-	\fbox{\rule[-.5cm]{4cm}{4cm} \rule[-.5cm]{4cm}{0cm}}
-	\caption{Sample figure caption.}
-	\label{fig:fig1}
-\end{figure}
-
-\subsection{Tables}
-See awesome Table~\ref{tab:table}.
-
-The documentation for \verb+booktabs+ (`Publication quality tables in LaTeX') is available from:
-\begin{center}
-	\url{https://www.ctan.org/pkg/booktabs}
-\end{center}
-
-
-\begin{table}
-	\caption{Sample table title}
-	\centering
-	\begin{tabular}{lll}
-		\toprule
-		\multicolumn{2}{c}{Part}                   \\
-		\cmidrule(r){1-2}
-		Name     & Description     & Size ($\mu$m) \\
-		\midrule
-		Dendrite & Input terminal  & $\sim$100     \\
-		Axon     & Output terminal & $\sim$10      \\
-		Soma     & Cell body       & up to $10^6$  \\
-		\bottomrule
-	\end{tabular}
-	\label{tab:table}
+\begin{table}[t]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\caption{Results against real players. All entries are placeholders until the real games are added. Win rates should be given with 95\% Wilson intervals and scores with standard errors. The script \texttt{research/real\_games.py} prints these rows from the saved games.}
+\label{tab:real}
+\begin{tabular}{llccc}
+\toprule
+version & role & games & win rate (\%) & score per game \\
+\midrule
+\tbd & landlord & \tbd & \tbd & \tbd \\
+\tbd & farmer & \tbd & \tbd & \tbd \\
+\tbd & all & \tbd & \tbd & \tbd \\
+\bottomrule
+\end{tabular}
 \end{table}
 
-\subsection{Lists}
+\paragraph{Why self-play may not transfer.}
+We see two possible reasons and cannot yet separate them.
+First, people do not play like the agent's own copies.
+Agents trained by self-play are known to do worse with human partners than with copies of themselves \citep{carroll2019utility,hu2020otherplay,strouse2021collaborating}, and a farmer has exactly this problem with a human teammate.
+Second, the agent may guess the hidden cards badly, and a search that starts from the wrong hands gives confident but wrong answers.
+The two are linked: our belief network learns from self-play games, so unfamiliar play can mislead it.
+The rest of this report describes how we improved the guesses in simulation.
+It does not show that they are equally good against people.
+
+\paragraph{Recording real games.}
+To replace impressions with data, the agent saves every game to a file and updates it after each command, so an interrupted game is not lost.
+A record holds our cards, all plays in order, the candidate moves with their estimated values, the number of sampled hands, manual overrides, the engine version and the search settings.
+The operator marks real games as such and enters the score shown on the table.
+Simulated and real results therefore stay separate, and each real game can be replayed later with a newer belief network.
+
+\section{An Agent Built around Belief}
+\label{sec:design}
+
+Figure~\ref{fig:overview} shows how the agent chooses a card play.
+The base policy proposes a few candidate moves.
+The belief network samples complete hidden hands that agree with everything seen so far.
+The search plays out every candidate on the same sampled hands and compares the average results.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\sffamily\footnotesize,
+  box/.style={draw=black, thin, align=center, minimum height=10mm, inner xsep=2.4mm},
+  arr/.style={-{Stealth[length=1.8mm]}, thin, black}]
+\node[box, fill=black!6] (state) {visible cards\\and play history};
+\node[box, fill=black!6, above right=1.5mm and 7mm of state] (policy) {base policy\\proposes moves};
+\node[box, fill=beliefcolor, text=white, below right=1.5mm and 7mm of state] (belief) {belief network\\samples hidden hands};
+\node[box, fill=black!6, right=48mm of state] (search) {play out each move\\on the same hands};
+\node[box, fill=black!6, right=7mm of search] (guard) {change the move only\\if clearly better};
+\draw[arr] (state.east) -- (policy.west);
+\draw[arr] (state.east) -- (belief.west);
+\draw[arr] (policy.east) -- (search.west);
+\draw[arr] (belief.east) -- (search.west);
+\draw[arr] (search) -- (guard);
+\end{tikzpicture}
+\caption{How the agent chooses a card play. The base policy proposes candidate moves, and the belief network (purple) samples hidden hands that fit the visible cards and the play history. Every candidate is played out on the same sampled hands. The base policy's first choice is kept unless another move is clearly better.}
+\label{fig:overview}
+\end{figure}
+
+\subsection{The First Belief Network: Residual Convolutions}
+
+Our first engine sampled hidden hands with hand-written rules.
+We replaced the rules with a small network that reads the last 32 plays with one-dimensional convolutions and residual connections, in the style of ResNet \citep{he2016resnet}.
+For each rank it predicts how many of the unseen cards belong to each opponent.
+A dynamic program then draws hands that respect the exact number of cards in every hand.
+This version treats the ranks as independent apart from the card counts.
+
+The second version added residual convolutions across the 15 ranks and predicted the ranks one after another, so that each prediction could depend on the earlier ones.
+We considered convolutions alone a poor match for the evidence in this game.
+A convolution mixes neighboring plays, whereas the informative play may be far back: a player who declined to beat a single king ten plays ago probably lacks a spare two.
+The relevant plays also differ by rank.
+What matters for the jokers is not what matters for the sevens.
+
+\subsection{The Current Belief Network: a Transformer}
+
+These two considerations point to attention \citep{vaswani2017attention}, which can connect any rank to any earlier play.
+The link between ranks and history appears to matter: we rejected an intermediate version that had attention among the ranks but not from ranks to plays.
+The current network keeps small convolutional layers at its input and adds attention on two axes:
+
 \begin{itemize}
-	\item Lorem ipsum dolor sit amet
-	\item consectetur adipiscing elit.
-	\item Aliquam dignissim blandit est, in dictum tortor gravida eget. In ac rutrum magna.
+\item \textbf{History.} Two self-attention layers relate the last 32 plays to one another. Each play carries its cards, its player and the number of cards left at that time.
+\item \textbf{Ranks.} In each of three blocks, the 15 ranks first attend to the history and then to one another. The first step finds the plays that matter for a rank, and the second captures structure across ranks, such as straights.
 \end{itemize}
 
+A small recurrent decoder then deals the hidden cards from the red joker down to the threes.
+High cards come first because they decide who controls the game.
+Let $k_r$ be the number of unseen cards of rank $r$ held by the next player, and let $s$ be the visible state.
+The network models
+\begin{equation}
+p(k \mid s) = \prod_{r} p\left(k_r \mid k_{>r}, s\right),
+\qquad
+p\left(k_r \mid k_{>r}, s\right) \propto h\left(k_r \mid k_{>r}, s\right) \exp\left(\delta_r(k_r)\right),
+\end{equation}
+where $h$ is the probability under random dealing and $\delta_r$ is the network output.
+The network thus learns only how the play history changes the odds of a random deal.
+Counts that would break the hand sizes or use a card twice have $h=0$, so every sample is a legal deal.
+The landlord's unplayed public cards are fixed in the landlord's hand.
+
+The network has 1.4 million parameters and is trained by maximum likelihood on self-play games, where the true hands are known.
+The final version uses 8.8 million states and then a further stage on 6.8 million, all from strong policies of the \basepolicy family.
+
+\subsection{Using the Belief in Search}
+
+The search is perfect information Monte Carlo \citep{ginsberg2001gib,long2010pimc}: sample hidden hands, evaluate each move as if the hands were known, and average.
+Its known weakness is strategy fusion \citep{frank1998search}, since it assumes that a player could act differently in situations that in fact look the same.
+We reduce the damage in three ways, but we do not remove it.
+Playouts use policies that see only their own cards.
+All candidates are compared on the same sampled hands, which lowers the variance of the comparison.
+The base policy's choice stands unless another move has a higher score, no lower win rate and a positive lower confidence bound over at least 24 hands.
+
+When few cards remain, a C++ solver computes exact results for each sampled hand.
+Exact solving assumes that both farmers know all cards, which real farmers do not.
+If the solver disagrees with the base policy, the agent checks the move with ordinary playouts before it changes a farmer's play.
+Separate small networks handle bidding and doubling, which this report does not evaluate.
+
+\section{What the Evidence Shows}
+\label{sec:evidence}
+
+\paragraph{Setup.}
+All results in this section come from simulated games against the base policy or an earlier version of our agent.
+Each deal is played twice with the sides swapped.
+The score is in points per farmer, where a win without bombs is worth one point, and $\pm$ is the standard error over deals.
+Our agent uses one second per move on one CPU core, while the base policy uses a few milliseconds.
+The comparison therefore measures what extra thinking time buys, not strength at equal cost.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\caption{Belief networks and the agents that used them. Information gain is the average number of bits per state by which the network improves on random dealing. The first network was measured on a different validation set, marked $^\dagger$. Scores are points per game $\pm$ standard error. Other parts of the agent also changed between rows, so the score columns do not isolate the belief network.}
+\label{tab:belief}
+\begin{tabular}{llccc}
+\toprule
+version & belief model & information gain & score vs.\ base policy & score vs.\ first engine \\
+ & & (bits per state) & (200 deals) & (100 deals) \\
+\midrule
+v0.0 & hand-written rules & -- & $-0.005 \pm 0.034$ & -- \\
+v1.0 & residual convolutions & $2.10^\dagger$ & $+0.138 \pm 0.038$ & $+0.130 \pm 0.061$ \\
+v2.1 & residual convolutions, rank by rank & 3.75 & $+0.113 \pm 0.031$ & $+0.105 \pm 0.088$ \\
+v2.5 & Transformer & 4.06 & $+0.173 \pm 0.038$ & $+0.305 \pm 0.081$ \\
+v2.10 & deeper Transformer, more data & 4.44 & $+0.158 \pm 0.041$ & $+0.105 \pm 0.092$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{The Transformer guesses better.}
+Table~\ref{tab:belief} lists the main belief networks.
+Replacing the convolutional network with the first Transformer raised the information gain from 3.75 to 4.06 bits per state, although the new network was 23\% smaller.
+The final version reaches 4.44 bits.
+It gives the true hidden hand about 22 times the probability that random dealing gives it, in geometric mean, compared with about 13 times for the last convolutional network.
+The final step combined a deeper network with more data, so we cannot credit the architecture alone.
+
+\paragraph{Better guesses help play, but the effect is small.}
+The cleanest test keeps the agent fixed and swaps only the belief network.
+When the first Transformer replaced the convolutional network, the score against the base policy moved from $+0.168 \pm 0.036$ to $+0.173 \pm 0.038$, which is no measurable change.
+Against our first engine it moved from $+0.135 \pm 0.098$ to $+0.305 \pm 0.081$.
+The final Transformer played directly against the first one in otherwise identical agents and won by $+0.082 \pm 0.036$ and $+0.040 \pm 0.034$ in two runs on the same 300 deals.
+That last test compares two Transformers, so it supports the added depth and data rather than the change of architecture.
+The case for the Transformer over convolutions thus rests mainly on the information gain.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.86\linewidth, height=5.4cm,
+  font=\sffamily\footnotesize,
+  symbolic x coords={v0.0,v1.0,v2.1,v2.2,v2.3,v2.5,v2.6,v2.7,v2.8,v2.9,v2.10},
+  xtick={v0.0,v1.0,v2.1,v2.2,v2.3,v2.5,v2.6,v2.7,v2.8,v2.9,v2.10}, ymin=-0.1, ymax=0.3, ytick={-0.1,0,0.1,0.2,0.3},
+  yticklabel style={/pgf/number format/fixed, /pgf/number format/precision=1},
+  ylabel={score vs. base policy}, xlabel={version},
+  grid=major, grid style={dashed, black!15}, tick align=outside, tick pos=left,
+  legend style={at={(0.98,0.05)}, anchor=south east, draw=none, fill=white, font=\sffamily\footnotesize, legend cell align=left},
+  error bars/y dir=both, error bars/y explicit]
+\addplot[only marks, mark=*, mark size=2.2pt, color=beliefcolor] coordinates {
+ (v1.0,0.1375) +- (0,0.0383) (v2.1,0.1125) +- (0,0.0312) (v2.5,0.1725) +- (0,0.0384) (v2.10,0.1575) +- (0,0.0414)};
+\addplot[only marks, mark=square*, mark size=2pt, color=black!55] coordinates {
+ (v0.0,-0.005) +- (0,0.0338) (v2.2,0.1325) +- (0,0.0278) (v2.3,0.1675) +- (0,0.0358) (v2.6,0.19) +- (0,0.0411)
+ (v2.7,0.2175) +- (0,0.0383) (v2.8,0.2025) +- (0,0.0385) (v2.9,0.1975) +- (0,0.0365)};
+\legend{new belief network, other changes}
+\end{axis}
+\end{tikzpicture}
+\caption{Score of each accepted version against the base policy on the same 200 deals, with one standard error. Versions v2.0 and v2.4 changed only bidding and doubling and are omitted. The first learned belief network brought the largest step. Later differences between neighboring versions are mostly within noise.}
+\label{fig:progress}
+\end{figure}
+
+\paragraph{The largest step was having a learned belief at all.}
+Figure~\ref{fig:progress} shows every accepted version that changed card play.
+The first engine searched with hand-written beliefs and only tied with the base policy.
+With the first learned belief network, the score rose to $+0.138 \pm 0.038$.
+Later versions improved the playouts, the solver and the belief network, and the final version scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ in two runs on the same deals.
+This agrees with our view that the hidden cards are the main obstacle, although it does not prove it.
+
+\paragraph{How far these results can be trusted.}
+We evaluated every version on the same 200 deals and rejected some versions partly because of them.
+These deals are therefore no longer an independent test, and the scores may be optimistic.
+Two runs with different seeds on the same deals are not independent samples of deals either.
+A final claim needs new deals, played once with the code frozen.
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Dou Dizhu agents.}
+DeltaDou \citep{jiang2019deltadou} combines self-play, tree search and Bayesian inference of the hidden cards, and reports expert human level.
+Other systems choose moves directly from a learned network.
+\citet{you2020cqn} decompose the large action space, DouZero \citep{zha2021douzero} learns action values by deep Monte Carlo, and PerfectDou \citep{yang2022perfectdou} lets the critic see all cards during training.
+Residual networks improve on the original DouZero architecture \citep{chen2023dourn,douzeroresnet}, and AlphaDou \citep{lei2024alphadou} adds bidding.
+We build on one of these policies instead of training a new one.
+
+\paragraph{Inferring hidden cards.}
+The idea that guessing the hidden cards matters is well established.
+DouZero+ \citep{zhao2022douzeroplus,zhao2024fulldouzeroplus} trains a recurrent network to predict the next player's hand and feeds the prediction to the policy, and GtDou \citep{kong2026gtdou} combines a Transformer over the play history with a hand-guessing module.
+In Skat, \citet{solinas2019improving} predict card locations from the play history, and \citet{rebstock2019policy} infer them from models of the players' policies.
+Learned Belief Search \citep{hu2021lbs} samples from an autoregressive belief model for search in Hanabi.
+Closest to our work, Ataraxos \citep{sokota2025ataraxos} trains an autoregressive Transformer that assigns the unseen Dou Dizhu cards in descending order of rank, uses it in search, and defeats both PerfectDou and DouZero.
+Our belief model shares these main ideas and differs in scale and setting: it predicts counts per rank as a correction to random dealing, is trained on games of a fixed released policy, and runs within one second on one CPU core.
+We have not played against Ataraxos or PerfectDou and make no claim about relative strength.
+
+\paragraph{Search with imperfect information.}
+Sampling the hidden cards and searching each sample has a long history in Bridge \citep{frank1998search,ginsberg2001gib}, and \citet{long2010pimc} study when it works.
+\citet{whitehouse2011determinization} compare it with information set tree search in Dou Dizhu.
+Search over an explicit common belief is better founded and has been used for Hanabi \citep{lerer2020improving} and for poker and other games \citep{brown2020rebel,schmid2023sog}.
+We use the simpler method because it fits the time budget, and we accept its known errors.
+
+\section{Conclusion and Discussion}
+
+We expected a small game to be an easy one.
+The size of the deck was the wrong guide, because the difficulty of Dou Dizhu lies less in how far a player must look ahead than in what the player does not know.
+Treating the hidden cards as the main problem also set our priorities.
+More simulations help only if they start from plausible hands, so the belief network came before faster search.
+
+The most important limitation is that our evidence comes from simulation.
+The belief network learns how strong programs play, and people may pass, take risks and cooperate differently.
+Its guesses may therefore be least reliable in real games.
+The records of real games allow a direct test: replay each game, ask the network for its belief at every move, and compare the prediction with the cards that were later played. Cards still in hand at the end stay unknown unless the platform reveals them.
+If the information gain is much lower than in self-play, the next step is to train the belief on human games, not to enlarge the network.
+Other limitations are the reused test deals, the unresolved strategy fusion and the lack of matches against other published agents.
 
 \bibliographystyle{unsrtnat}
-\bibliography{references}  %%% Uncomment this line and comment out the ``thebibliography'' section below to use the external .bib file (using bibtex) .
-
-
-%%% Uncomment this section and comment out the \bibliography{references} line above to use inline references.
-% \begin{thebibliography}{1}
-
-% 	\bibitem{kour2014real}
-% 	George Kour and Raid Saabne.
-% 	\newblock Real-time segmentation of on-line handwritten arabic script.
-% 	\newblock In {\em Frontiers in Handwriting Recognition (ICFHR), 2014 14th
-% 			International Conference on}, pages 417--422. IEEE, 2014.
-
-% 	\bibitem{kour2014fast}
-% 	George Kour and Raid Saabne.
-% 	\newblock Fast classification of handwritten on-line arabic characters.
-% 	\newblock In {\em Soft Computing and Pattern Recognition (SoCPaR), 2014 6th
-% 			International Conference of}, pages 312--318. IEEE, 2014.
-
-% 	\bibitem{hadash2018estimate}
-% 	Guy Hadash, Einat Kermany, Boaz Carmeli, Ofer Lavi, George Kour, and Alon
-% 	Jacovi.
-% 	\newblock Estimate and replace: A novel approach to integrating deep neural
-% 	networks with existing applications.
-% 	\newblock {\em arXiv preprint arXiv:1804.09028}, 2018.
-
-% \end{thebibliography}
-
+\bibliography{references}
 
 \end{document}

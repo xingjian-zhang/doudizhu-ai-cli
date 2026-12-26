@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import copy
+import math
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, TextIO
@@ -319,6 +320,30 @@ class _SessionSnapshot:
     ai_turn_details: dict[int, dict[str, Any]] = field(default_factory=dict)
 
 
+_ENGINE_VERSION: str | None = None
+
+
+def _engine_version() -> str:
+    """Git description of the running code, so a saved game can be traced to an engine version."""
+    global _ENGINE_VERSION
+    if _ENGINE_VERSION is None:
+        import subprocess
+        from pathlib import Path as _Path
+
+        try:
+            _ENGINE_VERSION = subprocess.run(
+                ["git", "describe", "--tags", "--always", "--dirty"],
+                cwd=_Path(__file__).resolve().parent,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            ).stdout.strip()
+        except Exception:
+            _ENGINE_VERSION = "unknown"
+    return _ENGINE_VERSION
+
+
 class InteractiveSession:
     """Stateful Dou Dizhu session supporting concise turn-by-turn terminal play."""
 
@@ -337,6 +362,7 @@ class InteractiveSession:
         card_format: str = "compact",
         live_file: Any = None,
         games_dir: Any = None,
+        source: str | None = None,
         seed: int | None = None,
         play_fn: Callable[..., dict[str, Any]] | None = None,
         bid_fn: Callable[..., dict[str, Any]] | None = None,
@@ -356,6 +382,7 @@ class InteractiveSession:
         self.card_format = str(card_format)
         self.live_file = _Path(live_file).expanduser() if live_file is not None else None
         self.games_dir = _Path(games_dir).expanduser() if games_dir is not None else None
+        self.source = source
         self.seed = seed
         self._play_fn = play_fn
         self._bid_fn = bid_fn
@@ -376,6 +403,9 @@ class InteractiveSession:
         self._game_events: list[dict[str, Any]] = []
         self._game_started_at: float | None = None
         self._game_saved: bool = False
+        self._game_path: Any = None
+        self._game_result: dict[str, Any] | None = None
+        self._save_warned: bool = False
         self.last_saved_game: Any = None
 
     def export_live_payload(self) -> dict[str, Any]:
@@ -450,11 +480,15 @@ class InteractiveSession:
             pass
 
     def _save_current_game(self, end_reason: str = "completed") -> Any:
-        """Persist the current round as a replay JSON for failure-mode analysis."""
-        if self.games_dir is None or self._state is None or self._game_saved:
+        """Persist the current round as a replay JSON for failure-mode analysis.
+
+        Each game owns one file. Later saves replace it, so an `undo` after the last move or a
+        late `result` corrects the record instead of leaving a stale one.
+        """
+        if self.games_dir is None or self._state is None:
             return None
         s = self._state
-        if end_reason != "completed" and not s.action_seq:
+        if end_reason != "completed" and not s.action_seq and self._game_path is None:
             return None
         try:
             import datetime as _dt
@@ -484,7 +518,7 @@ class InteractiveSession:
                     spring_tag = "ANTI-SPRING"
                 outcome_tag = "win" if we_won else "loss"
             else:
-                outcome_tag = "aborted"
+                outcome_tag = "in_progress" if end_reason == "in_progress" else "aborted"
 
             turns = []
             for idx, (pos, move) in enumerate(s.action_seq):
@@ -507,7 +541,16 @@ class InteractiveSession:
                 "saved_at": _time.time(),
                 "saved_iso": now.isoformat(timespec="seconds"),
                 "end_reason": end_reason,
+                "source": self.source,
+                "engine": _engine_version(),
                 "budget_sec": self.budget,
+                "search": {
+                    "mode": self.mode,
+                    "workers": self.workers,
+                    "top_k": self.top_k,
+                    "rollout_policy": self.rollout_policy,
+                    "seed": self.seed,
+                },
                 "position": SHORT_POS_NAME[s.my_pos],
                 "initial_hand": list(s.initial_hand),
                 "initial_hand_compact": format_compact(s.initial_hand),
@@ -525,23 +568,56 @@ class InteractiveSession:
                     "cards_left": {SHORT_POS_NAME[p]: s.cards_left[p] for p in POSITIONS},
                     "total_plies": len(s.action_seq),
                 },
+                "table_result": self._game_result,
                 "wp_history": list(s.wp_history),
                 "turns": turns,
                 "events": list(self._game_events),
             }
-            stamp = now.strftime("%Y%m%d_%H%M%S")
+            started = _dt.datetime.fromtimestamp(self._game_started_at or _time.time())
+            stamp = started.strftime("%Y%m%d_%H%M%S")
             base_name = f"{stamp}_{SHORT_POS_NAME[s.my_pos]}_{outcome_tag}"
+            old_path = self._game_path
             path = self.games_dir / f"{base_name}.json"
             seq_i = 1
-            while path.exists():
+            while path != old_path and path.exists():
                 path = self.games_dir / f"{base_name}_{seq_i}.json"
                 seq_i += 1
-            path.write_text(_json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            self._game_saved = True
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(_json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(path)
+            self._game_path = path
+            if old_path is not None and old_path != path:
+                old_path.unlink(missing_ok=True)
+            self._game_saved = end_reason != "in_progress"
             self.last_saved_game = path
             return path
-        except Exception:
+        except Exception as exc:
+            if not self._save_warned:
+                self._save_warned = True
+                print(f"WARNING: could not save game replay to {self.games_dir}: {exc}", file=sys.stderr)
             return None
+
+    def _autosave(self) -> None:
+        """Save after every command, so an interrupted process loses at most the current command."""
+        if self._state is None:
+            return
+        finished = self._state.game_over and self._state.winner is not None
+        self._save_current_game("completed" if finished else "in_progress")
+
+    def _cmd_result(self, tokens: list[str]) -> list[str]:
+        """Record the real table score, which includes the bidding and doubling multipliers."""
+        if self._state is None:
+            return ["ERR no game to score. Enter 'result' before 'reset' or the next 'new'."]
+        if not tokens:
+            return ["ERR usage: result <score> [note]"]
+        try:
+            score = float(tokens[0])
+        except ValueError:
+            return [f"ERR invalid score: {tokens[0]!r}"]
+        if not math.isfinite(score):
+            return [f"ERR invalid score: {tokens[0]!r}"]
+        self._game_result = {"score": score, "note": " ".join(tokens[1:])}
+        return [f"OK result {score:+g}"]
 
     # ------------------------------------------------------------------
     # State helpers
@@ -931,6 +1007,8 @@ class InteractiveSession:
         self._active = True
         self._game_started_at = _time.time()
         self._game_saved = False
+        self._game_path = None
+        self._game_result = None
         self._game_bids = list(self._pending_bids)
         self._game_double = self._pending_double
         self._pending_bids.clear()
@@ -1399,6 +1477,8 @@ class InteractiveSession:
         self._pending_bids.clear()
         self._pending_double = None
         self._game_saved = False
+        self._game_path = None
+        self._game_result = None
         return ["OK reset"]
 
     def _cmd_help(self) -> list[str]:
@@ -1413,6 +1493,7 @@ class InteractiveSession:
             "  double [<pos> <hand> [bottom3]]                   Recommend NO / 2X / 4X doubling",
             "  undo [n]                                          Revert last n turns",
             "  sync <my_hand> [L=n] [D=n] [U=n] [lead]           Resync hand / remaining counts",
+            "  result <score> [note]                             Record the real table score of this game",
             "  wp [on|off] / trend                               Show win-rate trend sparkline or toggle display",
             "  status | budget [sec] | verbose [on|off] | reset | quit",
             "Pass aliases: pass, p, -, 0, 过, 不要",
@@ -1470,6 +1551,8 @@ class InteractiveSession:
                 out_lines = self._cmd_budget(rest)
             elif cmd == "verbose":
                 out_lines = self._cmd_verbose(rest)
+            elif cmd == "result":
+                out_lines = self._cmd_result(rest)
             elif cmd == "reset":
                 out_lines = self._cmd_reset()
             else:
@@ -1481,6 +1564,8 @@ class InteractiveSession:
 
         if out_lines and out_lines[0].startswith("ERR "):
             self._last_error = out_lines[0][4:]
+        if not should_exit:
+            self._autosave()
         self._publish_live()
         return out_lines, should_exit
 
