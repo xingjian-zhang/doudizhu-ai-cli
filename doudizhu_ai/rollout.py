@@ -278,6 +278,48 @@ def _score(
     return out.view(-1).numpy()
 
 
+def _choose_student_top4_resnet(
+    g: _Games, seat: int, q: np.ndarray, cand: np.ndarray, sizes: np.ndarray,
+    registry: ModelRegistry, margin_8x: float = 0.30, top_k: int = 4,
+) -> np.ndarray:
+    """Use RolloutStudent to filter to Top-K (skipping ResNet when Student margin >= margin_8x)."""
+    owner = np.repeat(np.arange(len(q)), sizes)
+    s_vals = _score(g, seat, q, cand, owner, registry, "student")
+    chosen_q = np.zeros((len(q), 15), dtype=np.int16)
+
+    need_q_idx: list[int] = []
+    need_moves: list[np.ndarray] = []
+    need_sizes: list[int] = []
+
+    start = 0
+    for idx_in_q, size in enumerate(sizes):
+        v = s_vals[start : start + size]
+        m = cand[start : start + size]
+        order = np.argsort(-v, kind="stable")
+        if size == 1 or (float(v[order[0]] - v[order[1]]) >= margin_8x):
+            chosen_q[idx_in_q] = m[order[0]]
+        else:
+            k = min(top_k, int(size))
+            need_q_idx.append(idx_in_q)
+            need_moves.append(m[order[:k]])
+            need_sizes.append(k)
+        start += int(size)
+
+    if need_q_idx:
+        sub_q = q[np.array(need_q_idx, dtype=np.int64)]
+        sub_moves = np.concatenate(need_moves, axis=0)
+        sub_sizes = np.array(need_sizes, dtype=np.int64)
+        sub_owner = np.repeat(np.arange(len(sub_q)), sub_sizes)
+        r_vals = _score(g, seat, sub_q, sub_moves, sub_owner, registry, "resnet")
+        r_start = 0
+        for idx_in_q, k in zip(need_q_idx, need_sizes):
+            best = int(r_vals[r_start : r_start + k].argmax())
+            chosen_q[idx_in_q] = sub_moves[r_start + best]
+            r_start += k
+
+    return chosen_q
+
+
 def _choose(
     g: _Games, seat: int, registry: ModelRegistry, policy: str | bool
 ) -> np.ndarray:
@@ -305,11 +347,14 @@ def _choose(
     if len(q):
         cand = moves[~done[owner]]
         sizes = counts[q]
-        values = _score(g, seat, q, cand, np.repeat(np.arange(len(q)), sizes), registry, policy)
-        start = 0
-        for game, size in zip(q, sizes):
-            chosen[game] = cand[start + values[start:start + size].argmax()]
-            start += size
+        if policy == "student_top4_resnet":
+            chosen[q] = _choose_student_top4_resnet(g, seat, q, cand, sizes, registry)
+        else:
+            values = _score(g, seat, q, cand, np.repeat(np.arange(len(q)), sizes), registry, policy)
+            start = 0
+            for game, size in zip(q, sizes):
+                chosen[game] = cand[start + values[start:start + size].argmax()]
+                start += size
     return chosen
 
 
@@ -318,6 +363,10 @@ def _resolve_step_policy(rollout_policy: str, ply: int) -> str:
         return "resnet"
     if rollout_policy == "student":
         return "student"
+    if rollout_policy == "student_top4_hybrid":
+        return "student_top4_resnet" if ply <= 2 else "student"
+    if rollout_policy == "student_top4_all":
+        return "student_top4_resnet"
     if rollout_policy == "hybrid_student":
         return "resnet" if ply <= 2 else "student"
     if rollout_policy == "hybrid_student_1":

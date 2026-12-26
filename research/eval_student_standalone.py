@@ -161,10 +161,14 @@ def eval_val_agreement(student_dir: str, data_dir: str, val_shards: int = 4) -> 
         stu_reg = adp_reg = 0.0
 
         for path in shards:
+            if total >= 8000:
+                break
             d = np.load(path)
             idx = np.nonzero(d["seat"] == seat_id)[0]
             if len(idx) == 0:
                 continue
+            if total + len(idx) > 8000:
+                idx = idx[: 8000 - total]
             offsets = d["offsets"]
             for st_i in range(0, len(idx), 512):
                 b_idx = idx[st_i : st_i + 512]
@@ -310,6 +314,7 @@ def main() -> int:
     parser.add_argument("--data-dir", required=True)
     parser.add_argument("--deals", default=str(_REPO_ROOT / "research" / "deals_test200.json"))
     parser.add_argument("--procs", type=int, default=36)
+    parser.add_argument("--skip-val", action="store_true")
     parser.add_argument("--json-out", required=True)
     args = parser.parse_args()
 
@@ -320,9 +325,12 @@ def main() -> int:
     speed = bench_rollout_speed(args.student_dir, deals)
     print(json.dumps(speed, indent=2), flush=True)
 
-    print("2) Evaluating held-out val agreement (Student vs ADP vs ResNet teacher)...", flush=True)
-    val_agree = eval_val_agreement(args.student_dir, args.data_dir, val_shards=4)
-    print(json.dumps(val_agree, indent=2), flush=True)
+    if args.skip_val:
+        val_agree = {}
+    else:
+        print("2) Evaluating held-out val agreement (Student vs ADP vs ResNet teacher)...", flush=True)
+        val_agree = eval_val_agreement(args.student_dir, args.data_dir, val_shards=4)
+        print(json.dumps(val_agree, indent=2), flush=True)
 
     print(f"3) Running 200-deal symmetric self-play matches across {args.procs} CPUs...", flush=True)
     matches: dict[str, Any] = {}

@@ -100,15 +100,16 @@ def test_encoders_are_bit_exact(seed: int, plies: int) -> None:
     np.testing.assert_array_equal(z[0], z_ref[0])
     np.testing.assert_array_equal(x[0], x_ref[0, :-54])
 
-    r_ref, g_ref, a_ref, _ = encode_obs_student(state, actions)
-    r_bat, g_bat = rollout._encode_student(g, seat, q)
-    np.testing.assert_array_equal(r_bat[0], r_ref[0])
-    np.testing.assert_array_equal(g_bat[0], g_ref[0])
-    moves_s = np.stack([rollout.to_counts(a) for a in actions])
-    a_bat = encode_student_actions_counts(
-        np.repeat(g.hands[0, seat][np.newaxis], len(actions), axis=0), moves_s
-    )
-    np.testing.assert_array_equal(a_bat, a_ref)
+    for use_bot in (False, True):
+        r_ref, g_ref, a_ref, _ = encode_obs_student(state, actions, use_bottom=use_bot)
+        r_bat, g_bat = rollout._encode_student(g, seat, q, use_bottom=use_bot)
+        np.testing.assert_array_equal(r_bat[0], r_ref[0])
+        np.testing.assert_array_equal(g_bat[0], g_ref[0])
+        moves_s = np.stack([rollout.to_counts(a) for a in actions])
+        a_bat = encode_student_actions_counts(
+            np.repeat(g.hands[0, seat][np.newaxis], len(actions), axis=0), moves_s
+        )
+        np.testing.assert_array_equal(a_bat, a_ref)
 
 
 @pytest.mark.parametrize("position", POSITIONS)
@@ -159,7 +160,7 @@ def test_fast_student_matches_module() -> None:
         torch.testing.assert_close(fast(r_b, g_b, a_b, o_b), model(r_b, g_b, a_b, o_b), rtol=0, atol=1e-4)
 
 
-@pytest.mark.parametrize("policy", ["student", "hybrid_student"])
+@pytest.mark.parametrize("policy", ["student", "hybrid_student", "student_top4_hybrid", "student_top4_all"])
 def test_batch_matches_reference_student(registry: ModelRegistry, policy: str) -> None:
     """Batched student & hybrid_student rollouts must match single-game reference."""
     if not registry.has_student():
@@ -303,12 +304,13 @@ def test_replayed_state_matches_encoders(seed: int, plies: int) -> None:
     np.testing.assert_array_equal(z[0], z_ref[0])
     np.testing.assert_array_equal(x[0], x_ref[0, :-54])
 
-    r_ref, g_ref, a_ref, _ = encode_obs_student(state, actions)
-    r_bat, g_bat = rollout._encode_student(g, seat, q)
-    np.testing.assert_array_equal(r_bat[0], r_ref[0])
-    np.testing.assert_array_equal(g_bat[0], g_ref[0])
-    moves_s = np.stack([rollout.to_counts(a) for a in actions])
-    a_bat = encode_student_actions_counts(
-        np.repeat(g.hands[0, seat][np.newaxis], len(actions), axis=0), moves_s
-    )
-    np.testing.assert_array_equal(a_bat, a_ref)
+    for use_bot in (False, True):
+        r_ref, g_ref, a_ref, _ = encode_obs_student(state, actions, use_bottom=use_bot)
+        r_bat, g_bat = rollout._encode_student(g, seat, q, use_bottom=use_bot)
+        np.testing.assert_array_equal(r_bat[0], r_ref[0])
+        np.testing.assert_array_equal(g_bat[0], g_ref[0])
+        moves_s = np.stack([rollout.to_counts(a) for a in actions])
+        a_bat = encode_student_actions_counts(
+            np.repeat(g.hands[0, seat][np.newaxis], len(actions), axis=0), moves_s
+        )
+        np.testing.assert_array_equal(a_bat, a_ref)

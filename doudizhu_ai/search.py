@@ -281,6 +281,15 @@ def _choose_rollout_action(
     if rollout_policy == "student":
         return registry.best_action_student(sim_state, actions)
 
+    if rollout_policy == "student_top4_resnet":
+        scored_s = registry.score_actions_student(sim_state, actions)
+        order = sorted(range(len(scored_s)), key=lambda i: (-scored_s[i][1], i))
+        if len(order) == 1 or (scored_s[order[0]][1] - scored_s[order[1]][1]) >= 0.30:
+            return scored_s[order[0]][0]
+        top_acts = [scored_s[i][0] for i in order[:4]]
+        scored_r = registry.score_actions_resnet(sim_state, top_acts)
+        return max(scored_r, key=lambda x: x[1])[0]
+
     return registry.best_action_adp(sim_state, actions)
 
 
@@ -348,6 +357,10 @@ def _simulate_rollout_outcome(
             else:
                 if rollout_policy == "hybrid":
                     step_policy = "resnet" if ply <= 2 else "adp"
+                elif rollout_policy == "student_top4_hybrid":
+                    step_policy = "student_top4_resnet" if ply <= 2 else "student"
+                elif rollout_policy == "student_top4_all":
+                    step_policy = "student_top4_resnet"
                 elif rollout_policy == "hybrid_student":
                     step_policy = "resnet" if ply <= 2 else "student"
                 elif rollout_policy == "hybrid_student_1":
@@ -542,14 +555,17 @@ def _eval_play_world_batch(
         eff_policy = "resnet"
     elif rollout_policy == "adp_fast":
         eff_policy = "adp"
-    elif rollout_policy in ("student", "hybrid_student", "hybrid_student_1"):
+    elif rollout_policy in (
+        "student", "hybrid_student", "hybrid_student_1",
+        "student_top4_hybrid", "student_top4_all",
+    ):
         eff_policy = rollout_policy if reg.has_student() else (
             "adp" if rollout_policy == "student" else "hybrid"
         )
     else:
-        # Default "adp" hybrid rollout: use distilled Rollout Student when weights are available.
+        # Default "adp" rollout: use confidence-gated Student-Top4->ResNet (plies 0..2) + Student (3+)
         if reg.has_student():
-            eff_policy = os.environ.get("DOUDIZHU_ROLLOUT_MODE", "hybrid_student")
+            eff_policy = os.environ.get("DOUDIZHU_ROLLOUT_MODE", "student_top4_hybrid")
         else:
             eff_policy = "hybrid"
 
