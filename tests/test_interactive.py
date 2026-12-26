@@ -352,7 +352,7 @@ def test_real_subprocess_interactive_end_to_end():
 
     # Also verify `--plain` emits bare `PLAY <cards>` with zero WP decoration
     proc_plain = subprocess.run(
-        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload", "--plain"],
+        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload", "--plain", "--no-live"],
         input="new landlord 33445566778899TTJJ22 JJ2\nquit\n",
         text=True,
         capture_output=True,
@@ -362,3 +362,47 @@ def test_real_subprocess_interactive_end_to_end():
     assert proc_plain.returncode == 0
     plain_lines = [ln.strip() for ln in proc_plain.stdout.splitlines() if ln.strip()]
     assert plain_lines[1].startswith("PLAY ") and "WP" not in plain_lines[1]
+
+
+def test_live_file_and_watch_dashboard(tmp_path: Path) -> None:
+    import json
+    from rich.console import Console
+    from doudizhu_ai.ui import build_watch_dashboard
+
+    live_path = tmp_path / "live.json"
+    sess = InteractiveSession(
+        registry=ModelRegistry(),
+        budget=0.5,
+        show_wp=False,
+        live_file=live_path,
+        play_fn=_deterministic_play_fn,
+        bid_fn=_mock_bid_fn,
+    )
+    # Bid updates live.json
+    out, _ = sess.handle_line("bid classic BJRJ2222AAAAKKKQQJJ first")
+    assert out == ["BID CALL"]
+    assert live_path.exists()
+    data = json.loads(live_path.read_text(encoding="utf-8"))
+    assert data["event"] == "bid"
+    assert data["last_bid"]["label"] == "CALL"
+
+    # New landlord game updates live.json with play + unseen cards + wp_history
+    out, _ = sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")
+    assert out == ["PLAY 3"]
+    data = json.loads(live_path.read_text(encoding="utf-8"))
+    assert data["active"] is True
+    assert data["event"] == "play"
+    assert data["last_play"]["move"] == [3]
+    assert len(data["unseen"]) == 34
+
+    # Render watch dashboard cleanly (both idle None and active payload with multi-turn curve)
+    data["wp_history"] = [0.52, 0.38, 0.61, 0.84]
+    console = Console(width=78, no_color=True, record=True)
+    console.print(build_watch_dashboard(None, live_file=live_path))
+    console.print(build_watch_dashboard(data, live_file=live_path))
+    rendered = console.export_text()
+    assert "Waiting for Agent session" in rendered
+    assert "DOUDIZHU AI" in rendered
+    assert "Win-Rate Curve" in rendered
+    assert "Card Counter" in rendered
+    assert "PLAY" in rendered

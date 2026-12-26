@@ -179,7 +179,20 @@ Useful commands inside `interactive`:
 - `wp [on|off]` / `trend` — show full win-rate sparkline trajectory or toggle inline WP display
 - `undo [n]`, `sync <my_hand> [L=n] [D=n] [U=n] [lead]`, `status`, `budget [sec]`, `verbose [on|off]`, `reset`, `quit`
 
-### 7. Local Self-Play (`selfplay`)
+### 7. Split Agent + Human Live HUD (`watch`)
+Keep the Agent's terminal ultra-minimal (`--plain`, 1-line `PLAY <cards>` only) while watching a fixed, live-updating Rich dashboard (win-rate curve, Top-4 candidates table, hand, and visual card counter) in a second terminal or split pane:
+
+```bash
+# Terminal 1 (Agent — clean 1-line I/O, auto-writes ~/.doudizhu_ai/live.json)
+./bin/doudizhu-ai interactive --plain --budget 1.0
+
+# Terminal 2 (Human — fixed live-updating Rich HUD with win-rate curve & card counter)
+./bin/doudizhu-ai watch
+```
+
+Options: `--live-file <path>` (custom sync path on both `interactive` and `watch`), `--no-live` (disable snapshot writes in `interactive`).
+
+### 8. Local Self-Play (`selfplay`)
 ```bash
 ./bin/doudizhu-ai selfplay --games 10 --budget 0 --seed 42
 ```

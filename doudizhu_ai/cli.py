@@ -697,7 +697,36 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable '> ' interactive prompt even on a TTY",
     )
+    p_inter.add_argument(
+        "--live-file",
+        type=str,
+        default=None,
+        help="JSON snapshot path for `doudizhu-ai watch` (default: ~/.doudizhu_ai/live.json)",
+    )
+    p_inter.add_argument(
+        "--no-live",
+        action="store_true",
+        help="Disable writing live snapshot JSON for `doudizhu-ai watch`",
+    )
     p_inter.add_argument("--seed", type=int, default=None)
+
+    # watch (dedicated human Rich HUD spectator)
+    p_watch = sub.add_parser(
+        "watch",
+        help="Open a live Rich HUD spectator dashboard synced with `doudizhu-ai interactive`",
+    )
+    p_watch.add_argument(
+        "--live-file",
+        type=str,
+        default=None,
+        help="JSON snapshot path to watch (default: ~/.doudizhu_ai/live.json)",
+    )
+    p_watch.add_argument(
+        "--poll",
+        type=float,
+        default=0.15,
+        help="Polling interval in seconds (default: 0.15)",
+    )
 
     # selfplay
     p_sp = sub.add_parser("selfplay", help="Run local self-play games and print summary JSON")
@@ -722,11 +751,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve-stdio":
             return _serve_stdio(registry, preload=args.preload)
 
+        if args.command == "watch":
+            from doudizhu_ai.ui import DEFAULT_LIVE_FILE, run_watch
+
+            target = Path(args.live_file).expanduser() if args.live_file else DEFAULT_LIVE_FILE
+            return run_watch(live_file=target, poll_sec=max(0.05, float(args.poll)))
+
         if args.command == "interactive":
             from doudizhu_ai.session import InteractiveSession, run_interactive_repl
+            from doudizhu_ai.ui import DEFAULT_LIVE_FILE
 
             show_wp = not (args.no_wp or args.plain)
             use_color = False if (args.no_color or args.plain) else None
+            live_file = None if args.no_live else (Path(args.live_file).expanduser() if args.live_file else DEFAULT_LIVE_FILE)
             session = InteractiveSession(
                 registry=registry,
                 budget=args.budget,
@@ -737,6 +774,7 @@ def main(argv: list[str] | None = None) -> int:
                 verbose=args.verbose,
                 show_wp=show_wp,
                 card_format=args.card_format,
+                live_file=live_file,
                 seed=args.seed,
             )
             show_prompt = False if args.no_prompt else None

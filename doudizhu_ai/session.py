@@ -332,11 +332,14 @@ class InteractiveSession:
         show_wp: bool = True,
         use_color: bool = False,
         card_format: str = "compact",
+        live_file: Any = None,
         seed: int | None = None,
         play_fn: Callable[..., dict[str, Any]] | None = None,
         bid_fn: Callable[..., dict[str, Any]] | None = None,
         double_fn: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
+        from pathlib import Path as _Path
+
         self.registry = registry
         self.budget = float(budget)
         self.workers = int(workers)
@@ -347,6 +350,7 @@ class InteractiveSession:
         self.show_wp = bool(show_wp)
         self.use_color = bool(use_color)
         self.card_format = str(card_format)
+        self.live_file = _Path(live_file).expanduser() if live_file is not None else None
         self.seed = seed
         self._play_fn = play_fn
         self._bid_fn = bid_fn
@@ -355,6 +359,82 @@ class InteractiveSession:
         self._active: bool = False
         self._state: _SessionSnapshot | None = None
         self._history: list[_SessionSnapshot] = []
+        self._last_event: str = "idle"
+        self._last_play_meta: dict[str, Any] | None = None
+        self._last_bid_meta: dict[str, Any] | None = None
+        self._last_double_meta: dict[str, Any] | None = None
+        self._last_error: str | None = None
+
+    def export_live_payload(self) -> dict[str, Any]:
+        """Build a JSON-serializable snapshot for `doudizhu-ai watch`."""
+        import time as _time
+
+        payload: dict[str, Any] = {
+            "updated_at": _time.time(),
+            "event": self._last_event,
+            "active": self.active,
+            "budget": self.budget,
+            "workers": self.workers,
+            "last_play": self._last_play_meta,
+            "last_bid": self._last_bid_meta,
+            "last_double": self._last_double_meta,
+            "last_error": self._last_error,
+        }
+        if self.active and self._state is not None:
+            s = self._state
+            last_move, last_pos = _infer_last_move(s.action_seq, s.current_turn)
+            waiting = [SHORT_POS_NAME[p] for p in self._seats_until_my_turn(s)]
+            turn_status = (
+                f"game over ({s.winner})"
+                if s.game_over
+                else (f"waiting: {', '.join(waiting)}" if waiting else "your turn")
+            )
+            unseen = compute_unseen_cards(s.hand, s.played_cards)
+            payload.update(
+                {
+                    "my_pos": SHORT_POS_NAME[s.my_pos],
+                    "turn_status": turn_status,
+                    "cards_left": dict(s.cards_left),
+                    "hand": list(s.hand),
+                    "unseen": list(unseen),
+                    "three_landlord_cards": list(s.three_landlord_cards),
+                    "bomb_count": s.bomb_count,
+                    "base_score": s.base_score,
+                    "last_move": list(last_move),
+                    "last_move_pos": SHORT_POS_NAME[last_pos] if last_pos else None,
+                    "wp_history": list(s.wp_history),
+                    "game_over": s.game_over,
+                    "winner": s.winner,
+                }
+            )
+            if s.game_over and s.winner is not None:
+                scores = classic_terminal_score(
+                    winner=s.winner,
+                    bomb_count=s.bomb_count,
+                    landlord_moves=s.landlord_moves_count,
+                    peasant_moves=s.peasant_moves_count,
+                    base_score=s.base_score,
+                    multipliers=s.multipliers,
+                    max_multiplier=s.max_multiplier,
+                )
+                spring_tag = ""
+                if s.winner == "landlord" and s.peasant_moves_count == 0:
+                    spring_tag = "SPRING"
+                elif s.winner == "peasants" and s.landlord_moves_count == 1:
+                    spring_tag = "ANTI-SPRING"
+                payload["my_score"] = scores[s.my_pos]
+                payload["spring_tag"] = spring_tag
+        return payload
+
+    def _publish_live(self) -> None:
+        if self.live_file is None:
+            return
+        try:
+            from doudizhu_ai.ui import write_live_snapshot
+
+            write_live_snapshot(self.live_file, self.export_live_payload())
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # State helpers
@@ -601,6 +681,14 @@ class InteractiveSession:
 
         self._apply_move_to_snap(snap, snap.my_pos, move)
         snap.last_ai_result = result
+        self._last_event = "play"
+        self._last_play_meta = {
+            "move": list(move),
+            "wp": wp,
+            "prev_wp": prev_wp,
+            "wp_source": wp_src,
+            "result": result,
+        }
 
         raw_play = format_play_line(move, self.card_format)
         play_styled = _style(
@@ -1025,6 +1113,13 @@ class InteractiveSession:
         label = BID_ACTION_MAP.get(raw_act, raw_act.upper())
         head = _style(f"BID {label}", _ANSI_BOLD_CYAN, self.use_color)
         wp, wp_src = _extract_wp(result)
+        self._last_event = "bid"
+        self._last_bid_meta = {
+            "label": label,
+            "wp": wp,
+            "wp_source": wp_src,
+            "result": result,
+        }
         if self.show_wp and wp is not None:
             badge = _format_wp_badge(wp, None, wp_src, self.use_color)
             tele = _format_telemetry_tag(result, self.use_color)
@@ -1069,6 +1164,13 @@ class InteractiveSession:
         label = DOUBLE_ACTION_MAP.get(raw_act, raw_act.upper())
         head = _style(f"DOUBLE {label}", _ANSI_BOLD_CYAN, self.use_color)
         wp, wp_src = _extract_wp(result)
+        self._last_event = "double"
+        self._last_double_meta = {
+            "label": label,
+            "wp": wp,
+            "wp_source": wp_src,
+            "result": result,
+        }
         if self.show_wp and wp is not None:
             badge = _format_wp_badge(wp, None, wp_src, self.use_color)
             tele = _format_telemetry_tag(result, self.use_color)
@@ -1114,6 +1216,11 @@ class InteractiveSession:
         self._active = False
         self._state = None
         self._history.clear()
+        self._last_event = "idle"
+        self._last_play_meta = None
+        self._last_bid_meta = None
+        self._last_double_meta = None
+        self._last_error = None
         return ["OK reset"]
 
     def _cmd_help(self) -> list[str]:
@@ -1146,43 +1253,53 @@ class InteractiveSession:
         cmd = tokens[0].lower()
         rest = tokens[1:]
 
+        self._last_error = None
+        should_exit = False
         try:
             # During a game "Q" is a Queen, so the "q" shortcut only quits when none is active.
             if cmd in ("quit", "exit") or (cmd == "q" and not self.active):
-                return ["BYE"], True
-            if cmd in ("help", "?"):
-                return self._cmd_help(), False
-            if cmd == "new":
-                return self._cmd_new(rest), False
-            if cmd == "go":
-                return self._cmd_go(rest), False
-            if cmd == "rethink":
-                return self._cmd_rethink(rest), False
-            if cmd in ("me", "override"):
-                return self._cmd_me(rest), False
-            if cmd == "undo":
-                return self._cmd_undo(rest), False
-            if cmd == "sync":
-                return self._cmd_sync(rest), False
-            if cmd in ("status", "st"):
-                return self._cmd_status(), False
-            if cmd in ("wp", "trend"):
-                return self._cmd_wp(rest), False
-            if cmd == "bid":
-                return self._cmd_bid(rest), False
-            if cmd == "double":
-                return self._cmd_double(rest), False
-            if cmd == "budget":
-                return self._cmd_budget(rest), False
-            if cmd == "verbose":
-                return self._cmd_verbose(rest), False
-            if cmd == "reset":
-                return self._cmd_reset(), False
-
-            # Default: treat the entire line as opponent move(s) in turn order.
-            return self._cmd_opponent_moves(tokens), False
+                out_lines, should_exit = ["BYE"], True
+            elif cmd in ("help", "?"):
+                out_lines = self._cmd_help()
+            elif cmd == "new":
+                self._last_play_meta = None
+                self._last_event = "waiting"
+                out_lines = self._cmd_new(rest)
+            elif cmd == "go":
+                out_lines = self._cmd_go(rest)
+            elif cmd == "rethink":
+                out_lines = self._cmd_rethink(rest)
+            elif cmd in ("me", "override"):
+                out_lines = self._cmd_me(rest)
+            elif cmd == "undo":
+                out_lines = self._cmd_undo(rest)
+            elif cmd == "sync":
+                out_lines = self._cmd_sync(rest)
+            elif cmd in ("status", "st"):
+                out_lines = self._cmd_status()
+            elif cmd in ("wp", "trend"):
+                out_lines = self._cmd_wp(rest)
+            elif cmd == "bid":
+                out_lines = self._cmd_bid(rest)
+            elif cmd == "double":
+                out_lines = self._cmd_double(rest)
+            elif cmd == "budget":
+                out_lines = self._cmd_budget(rest)
+            elif cmd == "verbose":
+                out_lines = self._cmd_verbose(rest)
+            elif cmd == "reset":
+                out_lines = self._cmd_reset()
+            else:
+                # Default: treat the entire line as opponent move(s) in turn order.
+                out_lines = self._cmd_opponent_moves(tokens)
         except Exception as exc:
-            return [_style(f"ERR {exc}", _ANSI_BOLD_RED, self.use_color)], False
+            self._last_error = str(exc)
+            out_lines = [_style(f"ERR {exc}", _ANSI_BOLD_RED, self.use_color)]
+
+        if out_lines and out_lines[0].startswith("ERR "):
+            self._last_error = out_lines[0][4:]
+        self._publish_live()
+        return out_lines, should_exit
 
 
 def run_interactive_repl(
@@ -1210,6 +1327,8 @@ def run_interactive_repl(
         session.registry.load_resnet()
         session.registry.load_adp()
         session.registry.load_bid_sl()
+
+    session._publish_live()
 
     banner = (
         f"READY budget={session.budget:g}s workers={session.workers} "
