@@ -1,85 +1,68 @@
 ---
 name: doudizhu-ai
-description: Play or analyze Classic Dou Dizhu (欢乐斗地主) using the local doudizhu-ai CLI engine — bidding (call/rob or 0-3 score), 1x/2x/4x doubling, best-move search, legal-move checks, stateful interactive play for GUI/vision agents, persistent NDJSON stdio serving, or launching the split Rich HUD.
+description: Play a live game of Classic Dou Dizhu (欢乐斗地主) using the local doudizhu-ai CLI — handles bidding, doubling, and turn-by-turn card play so you can start playing immediately.
 ---
 
-Use the `doudizhu-ai` CLI (`./bin/doudizhu-ai` inside the `doudizhu-ai-cli` repo) for Classic Dou Dizhu decisions. It combines a 2.5 MB neural belief Transformer, a dual-teacher rollout student, an 11× C++17 exact endgame solver, and Classic-mode bidding/doubling nets on CPU.
+Use the local `doudizhu-ai` CLI in `interactive` mode to decide every bid, double, and card play. It tracks the full game state for you — just feed it what happens on the table and play whatever it outputs.
 
-## Setup check
+## 1. Start the engine
 
-Before first use on a machine (or after pulling changes to `cpp/endgame.cpp`), verify the virtualenv and native C++ library exist:
+Run once in the `doudizhu-ai-cli` repo and keep it open for the whole session:
 
 ```bash
-cd /path/to/doudizhu-ai-cli
-ls .venv/bin/python cpp/libendgame.* 2>/dev/null || echo "needs setup"
+./bin/doudizhu-ai interactive --plain --budget 1.0
 ```
 
-If missing, run the platform setup from `README.md` and compile `make -C cpp`. Without `libendgame.{so,dylib}`, exact endgame solving and fast C++ move generation silently fall back to slower Python.
+(Optional: if the user wants a live dashboard, they can run `./bin/doudizhu-ai watch` in a second terminal.)
 
-## Pick the right interface
+## 2. Card notation
 
-1. **Live game / GUI or vision agent (recommended)** — use `interactive --plain`:
-   ```bash
-   ./bin/doudizhu-ai interactive --plain --budget 1.0
-   ```
-   - Keeps full hand, played cards, remaining counts, bombs, spring flags, and undo history in memory.
-   - Outputs crisp single lines (`PLAY <compact>`, `BID CALL|ROB|PASS|0..3`, `DOUBLE NO|2X|4X`).
-   - Pair with a human-visible Rich dashboard in a second terminal via `./bin/doudizhu-ai watch` (auto-syncs through `~/.doudizhu_ai/live.json`).
-2. **Programmatic multi-turn JSON integration** — use `serve-stdio --preload`:
-   ```bash
-   ./bin/doudizhu-ai serve-stdio --preload
-   ```
-   - Eliminates ~1.5s PyTorch cold start across turns. Send one NDJSON request per line (`ping`, `legal`, `play`, `bid`, `double`, `quit`) on `stdin`; read `{"id": ..., "ok": true, "result": ...}` on `stdout`.
-3. **One-shot CLI query** — use `play`, `bid`, `double`, or `legal` with `--json '...'` (or `--input file.json` / `stdin`). All JSON goes to `stdout`; warnings/logs go strictly to `stderr`.
+- Ranks: `3 4 5 6 7 8 9 T J Q K A 2` (`T` = 10)
+- Jokers: `X` = small/black joker (小王), `D` = big/red joker (大王)
+- Pass: `pass` (or `p`, `-`, `0`, `过`, `不要`)
+- Write cards as one compact string, e.g. `33445566778899TTJJ22` or `34567`.
 
-## Card notation
+## 3. Play a round step by step
 
-Input accepts compact strings, space-separated tokens, token lists, or DouZero integer lists interchangeably:
+Clockwise turn order is always: `landlord` (`l`) → `down` (`d`, 下家农民) → `up` (`u`, 上家农民) → `landlord`.
 
-| Rank | Compact | Token | Int code |
-|---|---|---|---|
-| 3–9 | `3`–`9` | `"3"`–`"9"` | `3`–`9` |
-| 10 | `T` | `"10"` | `10` |
-| J / Q / K / A / 2 | `J` `Q` `K` `A` `2` | `"J"` `"Q"` `"K"` `"A"` `"2"` | `11` `12` `13` `14` `17` |
-| Small (Black) Joker | `X` | `"BJ"` | `20` |
-| Big (Red) Joker | `D` | `"RJ"` | `30` |
-| Pass | `pass` / `p` / `-` / `0` | `[]` | `[]` |
+### Step A — Bidding (17 cards)
+Send your 17 cards, your turn order (`first` / `second` / `third`), and any prior bids:
+```text
+bid classic 3456789TJQKA222XD first
+bid classic 3456789TJQKA222XD second call
+```
+(For 0–3 score bidding, replace `classic` with `score`, e.g. `bid score <hand17> second 1`.)
+→ Outputs `BID CALL`, `BID ROB`, `BID PASS` (or `BID 0`–`BID 3`). Execute that action.
 
-## Stateful `interactive` workflow
+### Step B — Doubling (after the 3 bottom cards are revealed)
+```text
+double landlord 33445566778899TTJJ22 JJ2
+double down 3456789TJQKA222XD JJ2
+```
+→ Outputs `DOUBLE NO`, `DOUBLE 2X`, or `DOUBLE 4X`. Execute that action.
 
-Clockwise turn order is always `landlord -> down -> up -> landlord` (aliases: `l`, `d`, `u`).
+### Step C — Start card play
+```text
+new landlord 33445566778899TTJJ22 JJ2
+new down 3456789TJQKA222XD JJ2
+```
+- If you are `landlord`, it immediately outputs `PLAY <cards>` — play those cards right away.
+- If you are `down` or `up`, wait for the earlier player(s) to move first.
 
-1. **Bidding (17 cards)**:
-   ```text
-   bid classic 3456789TJQKA222XD first
-   bid classic 3456789TJQKA222XD second call
-   bid score 3456789TJQKA222XD second 1
-   ```
-2. **Doubling (after bottom 3 cards are revealed)**:
-   ```text
-   double landlord 33445566778899TTJJ22 JJ2
-   ```
-3. **Start card play**:
-   ```text
-   new landlord 33445566778899TTJJ22 JJ2
-   new down 3456789TJQKA222XD JJ2
-   ```
-   `new landlord ...` immediately computes and applies your opening play unless `--wait` is appended.
-4. **Each turn**, feed the other two players' moves in turn order (either together on one line or one per line):
-   ```text
-   pass 2
-   ```
-   Invalid moves, missed passes, or deck overflows are atomically rejected without corrupting state.
-5. **Recovery & control commands** when OCR/vision misreads a move or the user overrides a play:
-   - `me <cards|pass>` — replace the engine's last auto-applied move with what was actually played.
-   - `undo [n]` — rewind `n` moves.
-   - `rethink [budget]` / `go [budget]` — re-search with a longer time budget (e.g. `rethink 3.0`).
-   - `sync <my_hand> [L=n] [D=n] [U=n] [lead]` — hard-resync hand and remaining counts after a desync.
-   - `status`, `wp [on|off]`, `trend`, `budget <sec>`, `reset`, `quit`.
+### Step D — Turn-by-turn loop
+Every time it comes back to your turn, send the other two players' moves in clockwise order (either on one line separated by a space, or one per line):
+```text
+pass 2
+34567 pass
+```
+→ Outputs `PLAY <cards>` (or `PLAY PASS`). Play that move on the table and repeat until the round ends.
 
-## JSON payloads & gotchas
+## 4. Quick fixes mid-game
 
-- **Read `best_action.compact` or `best_action.cards_str` in `play` responses**, not `best_action.cards` — `play` returns integer codes in `cards`, whereas `legal` returns string tokens in `actions[].cards`.
-- **Payload keys override CLI flags**: passing `"budget"`, `"mode"`, `"workers"`, or `"top_k"` inside the JSON object takes precedence over CLI flags.
-- **Time budget vs. process pool**: at `budget <= 0.05` (or `mode="fast"`), `play` returns the ~5 ms ResNet prior only. At `budget=1.0`, search runs single-process at ~125 worlds/s (zero spawn overhead). The multi-worker process pool spawns only when `budget >= 2.5s` and `workers > 1`, then stays warm across turns inside `interactive` and `serve-stdio`.
-- **Key environment toggles** (all weights load from `./weights/` by default): `DOUDIZHU_BELIEF_PATH=off`, `DOUDIZHU_STUDENT_DIR=off`, `DOUDIZHU_RESNET_SFT_DIR=off`, `DOUDIZHU_BID_DOUBLE_DIR=off` fall back to legacy baselines for ablation/debugging.
+- **You played something different than suggested**: `me <cards>` (or `me pass`)
+- **Entered a wrong move**: `undo` (or `undo 2`)
+- **Want deeper thinking on a key turn**: `rethink 3.0`
+- **State got out of sync**: `sync <my_hand> L=<n> D=<n> U=<n>` (add `lead` if it's your free lead)
+- **Check current state**: `status`
+- **Start next round / exit**: `new ...` (or `reset`), `quit`
