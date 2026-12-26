@@ -183,7 +183,14 @@ Useful commands inside `interactive`:
 - `bid [classic|score] <hand17> [first|second|third] [hist...]` — one-line `BID CALL` / `BID ROB` / `BID PASS` / `BID 3` with live win rate
 - `double [<pos> <hand> [bottom3]]` — one-line `DOUBLE NO` / `DOUBLE 2X` / `DOUBLE 4X` with live win rate
 - `wp [on|off]` / `trend` — show full win-rate sparkline trajectory or toggle inline WP display
+- `result <score> [note]` — record the real table score of the current game (enter it before `new` or `reset`)
 - `undo [n]`, `sync <my_hand> [L=n] [D=n] [U=n] [lead]`, `status`, `budget [sec]`, `verbose [on|off]`, `reset`, `quit`
+
+Every game is saved as one JSON file in `~/.doudizhu_ai/games/` (`--games-dir` changes the folder, `--no-save-games` turns it off). The file is updated after every command, so an interrupted game is kept. Pass `--source real` for games against real players and summarise them with:
+
+```bash
+.venv/bin/python research/real_games.py --source real
+```
 
 ### 7. Split Agent + Human Live HUD (`watch`)
 Keep the Agent's terminal ultra-minimal (`--plain`, 1-line `PLAY <cards>` only) while watching a fixed, live-updating Rich dashboard (win-rate curve, Top-4 candidates table, hand, and visual card counter) in a second terminal or split pane:

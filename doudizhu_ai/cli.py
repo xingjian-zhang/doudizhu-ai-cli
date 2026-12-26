@@ -719,6 +719,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable auto-saving completed game replays",
     )
+    p_inter.add_argument(
+        "--source",
+        type=str,
+        default=None,
+        help="Label stored in saved replays, e.g. 'real' for games against real players",
+    )
     p_inter.add_argument("--seed", type=int, default=None)
 
     # watch (dedicated human Rich HUD spectator)
@@ -789,6 +795,7 @@ def main(argv: list[str] | None = None) -> int:
                 card_format=args.card_format,
                 live_file=live_file,
                 games_dir=games_dir,
+                source=args.source,
                 seed=args.seed,
             )
             show_prompt = False if args.no_prompt else None

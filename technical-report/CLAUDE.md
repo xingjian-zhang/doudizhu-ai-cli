@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working on the 
 
 ## State of the report
 
-This folder holds the LaTeX source of the technical report on `doudizhu-ai`. It is still the unmodified upstream [arxiv-style](https://github.com/kourgeorge/arxiv-style) template: the title, authors, `\lipsum` body text and `references.bib` entries are all placeholders.
+This folder holds the LaTeX source of the technical report on `doudizhu-ai`. The text is a draft in the [arxiv-style](https://github.com/kourgeorge/arxiv-style) layout. `\tbd` and `\todo{...}` mark missing facts in red: authors and all real-game results. Never replace them with estimates.
+
+Sources of the numbers: `research/ledger.json` (scores, information gain), `research/hidden_hand_stats.py` (hidden hands before the first play), `doudizhu-ai selfplay --games 100 --budget 0 --seed 1` (plays per game), and `research/real_games.py --source real --latex` (rows of the real-game table; use `--mode fast` for the base policy and `--mode auto` for the final agent).
 
 ## Commands
 
@@ -15,7 +17,7 @@ latexmk -pdf -interaction=nonstopmode -halt-on-error template.tex   # full build
 latexmk -c template.tex                                             # remove intermediates, keep the PDF
 ```
 
-- The build overwrites `template.pdf`, which starts out as the upstream sample output. Add `-outdir=<dir>` to build elsewhere.
+- The build overwrites the tracked `template.pdf`. Add `-outdir=<dir>` to build elsewhere.
 - `.gitignore` covers LaTeX intermediates and `/build/`, but not PDFs: `orcid.pdf` and figures are build inputs, and `template.pdf` is tracked.
 - The warning `Font shape 'T1/ptm/m/scit' undefined` is expected with the template: `\shorttitle` is italic.
 - There are no tests or linters. To check a change, build and look in the `.log` for undefined references or citations.
@@ -31,4 +33,4 @@ latexmk -c template.tex                                             # remove int
 
 ## Submitting to arXiv
 
-Submit a self-contained `.tex`: build locally, paste the contents of the generated `.bbl` into the main file, and comment out `\bibliography{references}`. The `.bbl` already includes its own `thebibliography` environment, so replace the commented-out example block at the end of `template.tex` rather than nesting inside it.
+Submit a self-contained `.tex`: build locally, paste the contents of the generated `.bbl` into the main file, and comment out `\bibliography{references}`. The `.bbl` already includes its own `thebibliography` environment.

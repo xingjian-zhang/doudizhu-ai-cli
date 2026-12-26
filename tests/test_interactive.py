@@ -462,3 +462,98 @@ def test_auto_save_completed_and_aborted_games(tmp_path: Path) -> None:
     assert len(rec["turns"]) >= 4
     assert rec["turns"][0]["source"] == "ai"
     assert "candidates" in rec["turns"][0]
+
+
+def _logging_session(games_dir: Path, **kwargs: Any) -> InteractiveSession:
+    return InteractiveSession(
+        registry=ModelRegistry(),
+        budget=0.5,
+        show_wp=False,
+        games_dir=games_dir,
+        play_fn=_deterministic_play_fn,
+        **kwargs,
+    )
+
+
+def _only_record(games_dir: Path) -> dict[str, Any]:
+    import json
+
+    files = list(games_dir.iterdir())
+    assert len(files) == 1, files
+    return json.loads(files[0].read_text(encoding="utf-8"))
+
+
+def test_game_is_on_disk_before_it_ends(tmp_path: Path) -> None:
+    sess = _logging_session(tmp_path, source="real")
+    sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")
+    # No quit, reset or end of input: this is what survives a killed process.
+    rec = _only_record(tmp_path)
+    assert rec["end_reason"] == "in_progress"
+    assert rec["source"] == "real"
+    assert rec["engine"]
+    assert rec["search"]["mode"] == "auto"
+    assert rec["outcome"]["we_won"] is None
+
+
+def test_undo_after_the_last_move_corrects_the_saved_game(tmp_path: Path) -> None:
+    sess = _logging_session(tmp_path)
+    sess.handle_line("new down 3456789TJQKA222XD JJ2")
+    sess.handle_line("sync 3456789TJQKA222XD L=1")
+    out, _ = sess.handle_line("J")
+    assert "landlord" in out[0].lower()
+    rec = _only_record(tmp_path)
+    assert rec["end_reason"] == "completed"
+    assert rec["outcome"]["we_won"] is False
+
+    sess.handle_line("undo")
+    rec = _only_record(tmp_path)
+    assert rec["outcome"]["we_won"] is None
+    sess.handle_line("reset")
+    assert _only_record(tmp_path)["end_reason"] == "aborted"
+
+
+def test_result_records_the_table_score(tmp_path: Path) -> None:
+    sess = _logging_session(tmp_path)
+    assert sess.handle_line("result 12")[0][0].startswith("ERR ")
+    sess.handle_line("new down 3456789TJQKA222XD JJ2")
+    sess.handle_line("sync 3456789TJQKA222XD L=1")
+    sess.handle_line("J")
+    assert sess.handle_line("result nan")[0][0].startswith("ERR ")
+    assert sess.handle_line("result -12 doubled twice")[0] == ["OK result -12"]
+    assert _only_record(tmp_path)["table_result"] == {"score": -12.0, "note": "doubled twice"}
+    # The score belongs to that game only.
+    sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")
+    assert len(list(tmp_path.iterdir())) == 2
+    assert sess._game_result is None
+
+
+def test_save_failure_is_reported(tmp_path: Path, capsys: Any) -> None:
+    blocked = tmp_path / "file"
+    blocked.write_text("not a directory", encoding="utf-8")
+    sess = _logging_session(blocked)
+    out, _ = sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")
+    assert out[0].startswith("PLAY")
+    assert "could not save game replay" in capsys.readouterr().err
+
+
+def test_real_games_summary(tmp_path: Path) -> None:
+    import json
+    import sys
+
+    sess = _logging_session(tmp_path, source="real")
+    for score in ("-2", "-4"):
+        sess.handle_line("new down 3456789TJQKA222XD JJ2")
+        sess.handle_line("sync 3456789TJQKA222XD L=1")
+        sess.handle_line("J")
+        sess.handle_line(f"result {score}")
+    sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")  # unfinished: must not count
+    script = Path(__file__).resolve().parent.parent / "research" / "real_games.py"
+    cmd = [sys.executable, str(script), "--games-dir", str(tmp_path), "--source"]
+    report = json.loads(subprocess.run([*cmd, "real"], capture_output=True, text=True, check=True).stdout)
+    summary = report["farmer"]
+    assert report["unfinished_games"] == 1
+    assert report["landlord"]["games"] == 0
+    assert json.loads(subprocess.run([*cmd, "test"], capture_output=True, text=True, check=True).stdout)["all"]["games"] == 0
+    assert (summary["games"], summary["wins"]) == (2, 0)
+    assert summary["mean_score"] == -3.0
+    assert summary["score_se"] == 1.0

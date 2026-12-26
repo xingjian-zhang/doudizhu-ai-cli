@@ -10,8 +10,10 @@ Use the local `doudizhu-ai` CLI in `interactive` mode to decide every bid, doubl
 Run once in the `doudizhu-ai-cli` repo and keep it open for the whole session:
 
 ```bash
-./bin/doudizhu-ai interactive --plain --budget 1.0
+./bin/doudizhu-ai interactive --plain --budget 1.0 --source real
 ```
+
+`--source real` marks the saved replays as games against real players. Leave it out for practice or tests.
 
 (Optional: if the user wants a live dashboard, they can run `./bin/doudizhu-ai watch` in a second terminal.)
 
@@ -57,6 +59,13 @@ pass 2
 34567 pass
 ```
 → Outputs `PLAY <cards>` (or `PLAY PASS`). Play that move on the table and repeat until the round ends.
+
+### Step E — Record the table score
+When the round ends, before the next `new` or `reset`, enter the points you actually won or lost on the table, doubling included:
+```text
+result -12
+```
+Every game is saved to `~/.doudizhu_ai/games/`; the engine's own `my_score` leaves out bidding and doubling.
 
 ## 4. Quick fixes mid-game
 

@@ -1,6 +1,6 @@
 # Technical report
 
-LaTeX source of the technical report on `doudizhu-ai`. The text is still the template's placeholder.
+LaTeX source of the technical report on `doudizhu-ai`. The text is a first draft. Red `TBD` and `[TODO: ...]` marks show what is missing, mainly the results of real games.
 
 Build it inside this folder:
 
