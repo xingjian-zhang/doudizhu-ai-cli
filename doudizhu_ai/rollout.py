@@ -17,6 +17,10 @@ import torch
 
 from doudizhu_ai.cards import FULL_DECK, VALID_CARD_CODES, legal_actions
 from doudizhu_ai.models import _RESNET_FARMER_X, _RESNET_LANDLORD_X, ModelRegistry
+from doudizhu_ai.rollout_student import (
+    encode_student_actions_counts,
+    encode_student_state_counts,
+)
 
 SEATS: tuple[str, str, str] = ("landlord", "landlord_down", "landlord_up")  # play order
 _LANDLORD, _DOWN, _UP = 0, 1, 2
@@ -208,13 +212,57 @@ def _encode_adp(g: _Games, seat: int, q: np.ndarray) -> tuple[np.ndarray, np.nda
     return z.reshape(-1, 5, 162), x
 
 
+def _encode_student(
+    g: _Games, seat: int, q: np.ndarray, use_bottom: bool = False
+) -> tuple[np.ndarray, np.ndarray]:
+    """Encode games `q` for `FastRolloutStudent`: `(rank_nlc, global_feat)`."""
+    hand = g.hands[q, seat]
+    played = g.played[q]
+    last = g.last[q]
+    last_by = g.last_by_seat[q]
+    left = g.hands[q].sum(axis=2)
+    bombs = g.bombs[q]
+    seq15 = np.zeros((len(q), 15, 15), dtype=np.int16)
+    n = min(15, g.seq_len)
+    if n:
+        seq15[:, 15 - n :] = g.seq[q, g.seq_len - n : g.seq_len]
+    bottom = (
+        np.maximum(0, g.bottom[q] - played[:, _LANDLORD]) if use_bottom else None
+    )
+    return encode_student_state_counts(
+        hand, played, last, last_by, seq15, left, bombs, bottom=bottom
+    )
+
+
 def _score(
     g: _Games, seat: int, q: np.ndarray, moves: np.ndarray, owner: np.ndarray,
-    registry: ModelRegistry, use_resnet: bool,
+    registry: ModelRegistry, policy: str | bool,
 ) -> np.ndarray:
-    """Model value of each move; `owner[i]` indexes the game in `q` that move i belongs to."""
+    """Model value of each move; `owner[i]` indexes the game in `q` that move i belongs to.
+
+    `policy` may be `"resnet"`, `"adp"`, `"student"` (or bool `use_resnet` for backward compat).
+    """
+    if isinstance(policy, bool):
+        mode = "resnet" if policy else "adp"
+    else:
+        mode = policy
+
+    if mode == "student":
+        fast_m = registry.fast_student(SEATS[seat])
+        use_bot = bool(getattr(fast_m, "use_bottom", False))
+        r_nlc, g_feat = _encode_student(g, seat, q, use_bottom=use_bot)
+        hands_q = g.hands[q, seat]
+        a_feat = encode_student_actions_counts(hands_q[owner], moves)
+        out = fast_m(
+            torch.from_numpy(r_nlc),
+            torch.from_numpy(g_feat),
+            torch.from_numpy(a_feat),
+            torch.from_numpy(owner),
+        )
+        return out.view(-1).numpy()
+
     actions = _encode_cards(moves)
-    if use_resnet:
+    if mode == "resnet":
         state_z, x = _encode_resnet(g, seat, q)
         z = np.empty((len(moves), 40, 54), dtype=np.float32)
         z[:, 0] = actions
@@ -231,7 +279,7 @@ def _score(
 
 
 def _choose(
-    g: _Games, seat: int, registry: ModelRegistry, use_resnet: bool
+    g: _Games, seat: int, registry: ModelRegistry, policy: str | bool
 ) -> np.ndarray:
     """One move per live game: forced move, else go out (bomb first), else best model score."""
     n = len(g.ids)
@@ -257,12 +305,26 @@ def _choose(
     if len(q):
         cand = moves[~done[owner]]
         sizes = counts[q]
-        values = _score(g, seat, q, cand, np.repeat(np.arange(len(q)), sizes), registry, use_resnet)
+        values = _score(g, seat, q, cand, np.repeat(np.arange(len(q)), sizes), registry, policy)
         start = 0
         for game, size in zip(q, sizes):
             chosen[game] = cand[start + values[start:start + size].argmax()]
             start += size
     return chosen
+
+
+def _resolve_step_policy(rollout_policy: str, ply: int) -> str:
+    if rollout_policy == "resnet":
+        return "resnet"
+    if rollout_policy == "student":
+        return "student"
+    if rollout_policy == "hybrid_student":
+        return "resnet" if ply <= 2 else "student"
+    if rollout_policy == "hybrid_student_1":
+        return "resnet" if ply <= 1 else "student"
+    if rollout_policy == "hybrid":
+        return "resnet" if ply <= 2 else "adp"
+    return "adp"
 
 
 @torch.inference_mode()
@@ -299,8 +361,8 @@ def simulate_batch(
         if ply == 0 and first_actions is not None:
             moves = np.stack([to_counts(a) for a in first_actions])
         else:
-            use_resnet = rollout_policy == "resnet" or (rollout_policy == "hybrid" and ply <= 2)
-            moves = _choose(g, seat, registry, use_resnet)
+            step_policy = _resolve_step_policy(rollout_policy, ply)
+            moves = _choose(g, seat, registry, step_policy)
         g.play(seat, moves)
 
         won = ~g.hands[:, seat].any(axis=1)

@@ -494,6 +494,7 @@ class ModelRegistry:
         adp_dir: str | Path | None = None,
         bid_sl_path: str | Path | None = None,
         bid_double_dir: str | Path | None = None,
+        student_dir: str | Path | None = None,
     ) -> None:
         self.resnet_dir = (
             Path(resnet_dir)
@@ -528,14 +529,25 @@ class ModelRegistry:
             self.bid_double_dir = Path(bd_raw)
         else:
             self.bid_double_dir = _LOCAL_WEIGHTS_DIR / "bid_double"
+        self.student_dir = (
+            Path(student_dir)
+            if student_dir is not None
+            else _resolve_default_path(
+                "DOUDIZHU_STUDENT_DIR",
+                _LOCAL_WEIGHTS_DIR / "student",
+                _LOCAL_WEIGHTS_DIR / "student",
+            )
+        )
 
         self._resnet: dict[str, ResnetModel] | None = None
         self._adp: dict[str, nn.Module] | None = None
         self._bid_sl: BidSLNet2 | None = None
         self._bid17: Bid17Net | None = None
         self._double20: Double20Net | None = None
+        self._student: dict[str, nn.Module] | None = None
         self._fast_resnet: dict[str, FastResnet] = {}
         self._fast_adp: dict[str, FastAdp] = {}
+        self._fast_student: dict[str, object] = {}
 
     def load_resnet(self) -> dict[str, ResnetModel]:
         if self._resnet is not None:
@@ -590,6 +602,41 @@ class ModelRegistry:
         if position not in self._fast_adp:
             self._fast_adp[position] = FastAdp(self.load_adp()[position])
         return self._fast_adp[position]
+
+    def has_student(self) -> bool:
+        """Return True when all three seat checkpoints for the Rollout Student exist."""
+        return all((self.student_dir / f"{pos}.ckpt").is_file() for pos in POSITIONS)
+
+    def load_student(self) -> dict[str, nn.Module]:
+        if self._student is not None:
+            return self._student
+        from doudizhu_ai.rollout_student import RolloutStudentNet
+
+        models: dict[str, nn.Module] = {}
+        for pos in POSITIONS:
+            raw = _load_checkpoint(self.student_dir / f"{pos}.ckpt")
+            if isinstance(raw, dict) and "state_dict" in raw:
+                cfg = raw.get("config", {})
+                sd = raw["state_dict"]
+            else:
+                cfg = {}
+                sd = raw
+            model = RolloutStudentNet(**cfg)
+            cast_sd = {
+                k: (v.float() if v.is_floating_point() else v) for k, v in sd.items()
+            }
+            model.load_state_dict(cast_sd)
+            model.eval()
+            models[pos] = model
+        self._student = models
+        return self._student
+
+    def fast_student(self, position: str):
+        if position not in self._fast_student:
+            from doudizhu_ai.rollout_student import FastRolloutStudent
+
+            self._fast_student[position] = FastRolloutStudent(self.load_student()[position])
+        return self._fast_student[position]
 
     def load_bid_sl(self) -> BidSLNet2:
         if self._bid_sl is not None:
@@ -727,6 +774,66 @@ class ModelRegistry:
         with torch.no_grad():
             vals = models[state.position](
                 torch.from_numpy(z_batch), torch.from_numpy(x_batch)
+            )
+            best_idx = int(torch.argmax(vals, dim=0).item())
+        return list(cand_actions[best_idx])
+
+    def score_actions_student(
+        self,
+        state: GameState,
+        actions: list[list[int]] | None = None,
+    ) -> list[tuple[list[int], float]]:
+        """Score legal actions using the distilled Rollout Student network."""
+        cand_actions = (
+            legal_actions(state.hand, state.last_move) if actions is None else list(actions)
+        )
+        if not cand_actions:
+            return []
+        from doudizhu_ai.rollout_student import encode_obs_student
+
+        model = self.fast_student(state.position)
+        r_nlc, g, a, owner = encode_obs_student(
+            state, cand_actions, use_bottom=bool(getattr(model, "use_bottom", False))
+        )
+        with torch.no_grad():
+            vals = (
+                model(
+                    torch.from_numpy(r_nlc),
+                    torch.from_numpy(g),
+                    torch.from_numpy(a),
+                    torch.from_numpy(owner),
+                )
+                .squeeze(-1)
+                .cpu()
+                .numpy()
+            )
+        return [(list(act), float(v)) for act, v in zip(cand_actions, vals)]
+
+    def best_action_student(
+        self,
+        state: GameState,
+        actions: list[list[int]] | None = None,
+    ) -> list[int]:
+        """Return the argmax action under the distilled Rollout Student."""
+        cand_actions = (
+            legal_actions(state.hand, state.last_move) if actions is None else list(actions)
+        )
+        if not cand_actions:
+            return []
+        if len(cand_actions) == 1:
+            return list(cand_actions[0])
+        from doudizhu_ai.rollout_student import encode_obs_student
+
+        model = self.fast_student(state.position)
+        r_nlc, g, a, owner = encode_obs_student(
+            state, cand_actions, use_bottom=bool(getattr(model, "use_bottom", False))
+        )
+        with torch.no_grad():
+            vals = model(
+                torch.from_numpy(r_nlc),
+                torch.from_numpy(g),
+                torch.from_numpy(a),
+                torch.from_numpy(owner),
             )
             best_idx = int(torch.argmax(vals, dim=0).item())
         return list(cand_actions[best_idx])

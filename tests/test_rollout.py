@@ -14,6 +14,12 @@ from doudizhu_ai import search as search_mod
 from doudizhu_ai.belief import sample_determinizations
 from doudizhu_ai.cards import FULL_DECK, legal_actions
 from doudizhu_ai.models import ModelRegistry, encode_obs_adp, encode_obs_resnet
+from doudizhu_ai.rollout_student import (
+    FastRolloutStudent,
+    RolloutStudentNet,
+    encode_obs_student,
+    encode_student_actions_counts,
+)
 from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState
 
 
@@ -94,6 +100,16 @@ def test_encoders_are_bit_exact(seed: int, plies: int) -> None:
     np.testing.assert_array_equal(z[0], z_ref[0])
     np.testing.assert_array_equal(x[0], x_ref[0, :-54])
 
+    r_ref, g_ref, a_ref, _ = encode_obs_student(state, actions)
+    r_bat, g_bat = rollout._encode_student(g, seat, q)
+    np.testing.assert_array_equal(r_bat[0], r_ref[0])
+    np.testing.assert_array_equal(g_bat[0], g_ref[0])
+    moves_s = np.stack([rollout.to_counts(a) for a in actions])
+    a_bat = encode_student_actions_counts(
+        np.repeat(g.hands[0, seat][np.newaxis], len(actions), axis=0), moves_s
+    )
+    np.testing.assert_array_equal(a_bat, a_ref)
+
 
 @pytest.mark.parametrize("position", POSITIONS)
 def test_fast_models_match_modules(registry: ModelRegistry, position: str) -> None:
@@ -119,6 +135,37 @@ def test_fast_models_match_modules(registry: ModelRegistry, position: str) -> No
             torch.cat(state_zs), firsts, torch.cat(xs)[:, -54:], torch.tensor(owner)
         )
         torch.testing.assert_close(got, expected, rtol=0, atol=1e-4)
+
+
+def test_fast_student_matches_module() -> None:
+    """FastRolloutStudent must match RolloutStudentNet.eval() across multi-state batches."""
+    torch.manual_seed(0)
+    model = RolloutStudentNet(c_hid=32, c_out=16, num_blocks=2, s_hid=64, h_dim=32)
+    rs, gs, acts, owners = [], [], [], []
+    for i, (seed, plies) in enumerate(STATES[:4]):
+        state, _ = _play_random(seed, plies)
+        actions = legal_actions(state.hand, state.last_move)
+        r_i, g_i, a_i, _ = encode_obs_student(state, actions)
+        rs.append(torch.from_numpy(r_i))
+        gs.append(torch.from_numpy(g_i))
+        acts.append(torch.from_numpy(a_i))
+        owners.append(torch.full((len(actions),), i, dtype=torch.long))
+    r_b, g_b, a_b, o_b = torch.cat(rs), torch.cat(gs), torch.cat(acts), torch.cat(owners)
+    model.train()
+    _ = model(r_b, g_b, a_b, o_b)
+    model.eval()
+    fast = FastRolloutStudent(model)
+    with torch.no_grad():
+        torch.testing.assert_close(fast(r_b, g_b, a_b, o_b), model(r_b, g_b, a_b, o_b), rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("policy", ["student", "hybrid_student"])
+def test_batch_matches_reference_student(registry: ModelRegistry, policy: str) -> None:
+    """Batched student & hybrid_student rollouts must match single-game reference."""
+    if not registry.has_student():
+        pytest.skip("No rollout student weights installed in weights/student/")
+    for seed, plies in STATES[::4]:
+        _assert_same_outcomes(_play_random(seed, plies)[0], registry, policy)
 
 
 def test_batch_moves_match_python_generator() -> None:
@@ -255,3 +302,13 @@ def test_replayed_state_matches_encoders(seed: int, plies: int) -> None:
     z, x = rollout._encode_adp(g, seat, q)
     np.testing.assert_array_equal(z[0], z_ref[0])
     np.testing.assert_array_equal(x[0], x_ref[0, :-54])
+
+    r_ref, g_ref, a_ref, _ = encode_obs_student(state, actions)
+    r_bat, g_bat = rollout._encode_student(g, seat, q)
+    np.testing.assert_array_equal(r_bat[0], r_ref[0])
+    np.testing.assert_array_equal(g_bat[0], g_ref[0])
+    moves_s = np.stack([rollout.to_counts(a) for a in actions])
+    a_bat = encode_student_actions_counts(
+        np.repeat(g.hands[0, seat][np.newaxis], len(actions), axis=0), moves_s
+    )
+    np.testing.assert_array_equal(a_bat, a_ref)

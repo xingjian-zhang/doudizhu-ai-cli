@@ -115,6 +115,8 @@ def _worker_init(registry_kwargs: dict[str, Any], preload_policy: str) -> None:
     if reg.has_bid_double():
         reg.load_bid17()
         reg.load_double20()
+    if reg.has_student():
+        reg.load_student()
     _ = preload_policy
     _WORKER_REGISTRY = reg
 
@@ -122,7 +124,7 @@ def _worker_init(registry_kwargs: dict[str, Any], preload_policy: str) -> None:
 def _extract_registry_kwargs(registry: ModelRegistry) -> dict[str, Any]:
     """Extract checkpoint path overrides from a ModelRegistry for worker processes."""
     kwargs: dict[str, Any] = {}
-    for attr in ("resnet_dir", "adp_dir", "bid_sl_path"):
+    for attr in ("resnet_dir", "adp_dir", "bid_sl_path", "student_dir"):
         val = getattr(registry, attr, None)
         if val is not None:
             kwargs[attr] = str(val)
@@ -276,6 +278,9 @@ def _choose_rollout_action(
         scored = registry.score_actions_resnet(sim_state, actions)
         return max(scored, key=lambda x: x[1])[0]
 
+    if rollout_policy == "student":
+        return registry.best_action_student(sim_state, actions)
+
     return registry.best_action_adp(sim_state, actions)
 
 
@@ -343,6 +348,10 @@ def _simulate_rollout_outcome(
             else:
                 if rollout_policy == "hybrid":
                     step_policy = "resnet" if ply <= 2 else "adp"
+                elif rollout_policy == "hybrid_student":
+                    step_policy = "resnet" if ply <= 2 else "student"
+                elif rollout_policy == "hybrid_student_1":
+                    step_policy = "resnet" if ply <= 1 else "student"
                 else:
                     step_policy = rollout_policy
                 chosen = _choose_rollout_action(sim_state, actions, registry, step_policy)
@@ -469,6 +478,8 @@ def _run_until_deadline(
         if _is_real_registry(registry):
             registry.load_adp()
             registry.load_resnet()
+            if registry.has_student():
+                registry.load_student()
         while size := task_size():
             chunk = next_worlds(size)
             started = time.perf_counter()
@@ -527,11 +538,20 @@ def _eval_play_world_batch(
     base_score = state_payload["base_score"]
     multipliers = state_payload["multipliers"]
     max_mult = state_payload["max_multiplier"]
-    eff_policy = (
-        "resnet"
-        if rollout_policy == "resnet"
-        else ("adp" if rollout_policy == "adp_fast" else "hybrid")
-    )
+    if rollout_policy == "resnet":
+        eff_policy = "resnet"
+    elif rollout_policy == "adp_fast":
+        eff_policy = "adp"
+    elif rollout_policy in ("student", "hybrid_student", "hybrid_student_1"):
+        eff_policy = rollout_policy if reg.has_student() else (
+            "adp" if rollout_policy == "student" else "hybrid"
+        )
+    else:
+        # Default "adp" hybrid rollout: use distilled Rollout Student when weights are available.
+        if reg.has_student():
+            eff_policy = os.environ.get("DOUDIZHU_ROLLOUT_MODE", "hybrid_student")
+        else:
+            eff_policy = "hybrid"
 
     outcomes = _simulate_games(
         worlds=[world for world in worlds for _ in candidate_actions],
