@@ -330,7 +330,7 @@ def test_real_subprocess_interactive_end_to_end():
     ) + "\n"
 
     proc = subprocess.run(
-        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload"],
+        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload", "--no-save-games"],
         input=script,
         text=True,
         capture_output=True,
@@ -351,7 +351,7 @@ def test_real_subprocess_interactive_end_to_end():
 
     # Also verify `--plain` emits bare `PLAY <cards>` with zero WP decoration
     proc_plain = subprocess.run(
-        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload", "--plain", "--no-live"],
+        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload", "--plain", "--no-live", "--no-save-games"],
         input="new landlord 33445566778899TTJJ22 JJ2\nquit\n",
         text=True,
         capture_output=True,
@@ -430,3 +430,35 @@ def test_interactive_bid_and_double_default_instant_when_nets_present() -> None:
     sess.handle_line("double landlord BJRJ2222AAAAKKKQQJJ345 345")
     assert seen_budgets["bid"] == 0.0
     assert seen_budgets["double"] == 0.0
+
+
+def test_auto_save_completed_and_aborted_games(tmp_path: Path) -> None:
+    import json
+
+    games_dir = tmp_path / "games"
+    sess = InteractiveSession(
+        registry=ModelRegistry(),
+        budget=0.5,
+        show_wp=False,
+        games_dir=games_dir,
+        play_fn=_deterministic_play_fn,
+        bid_fn=_mock_bid_fn,
+        double_fn=_mock_double_fn,
+    )
+    sess.handle_line("bid classic BJRJ2222AAAAKKKQQJJ first")
+    sess.handle_line("double landlord BJRJ2222AAAAKKKQQJJ345 345")
+    sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")
+    sess.handle_line("pass pass")
+    # Reset mid-game -> saves aborted replay automatically
+    sess.handle_line("reset")
+    saved = list(games_dir.glob("*.json"))
+    assert len(saved) == 1
+    rec = json.loads(saved[0].read_text(encoding="utf-8"))
+    assert rec["schema"] == "doudizhu_game_log.v1"
+    assert rec["end_reason"] == "aborted"
+    assert rec["position"] == "landlord"
+    assert len(rec["bids"]) == 1
+    assert rec["double"]["decision"] == "4X"
+    assert len(rec["turns"]) >= 4
+    assert rec["turns"][0]["source"] == "ai"
+    assert "candidates" in rec["turns"][0]

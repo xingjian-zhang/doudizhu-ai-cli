@@ -708,6 +708,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable writing live snapshot JSON for `doudizhu-ai watch`",
     )
+    p_inter.add_argument(
+        "--games-dir",
+        type=str,
+        default=None,
+        help="Directory to auto-save completed game replays (default: ~/.doudizhu_ai/games)",
+    )
+    p_inter.add_argument(
+        "--no-save-games",
+        action="store_true",
+        help="Disable auto-saving completed game replays",
+    )
     p_inter.add_argument("--seed", type=int, default=None)
 
     # watch (dedicated human Rich HUD spectator)
@@ -764,6 +775,8 @@ def main(argv: list[str] | None = None) -> int:
             show_wp = not (args.no_wp or args.plain)
             use_color = False if (args.no_color or args.plain) else None
             live_file = None if args.no_live else (Path(args.live_file).expanduser() if args.live_file else DEFAULT_LIVE_FILE)
+            default_games_dir = Path.home() / ".doudizhu_ai" / "games"
+            games_dir = None if args.no_save_games else (Path(args.games_dir).expanduser() if args.games_dir else default_games_dir)
             session = InteractiveSession(
                 registry=registry,
                 budget=args.budget,
@@ -775,6 +788,7 @@ def main(argv: list[str] | None = None) -> int:
                 show_wp=show_wp,
                 card_format=args.card_format,
                 live_file=live_file,
+                games_dir=games_dir,
                 seed=args.seed,
             )
             show_prompt = False if args.no_prompt else None

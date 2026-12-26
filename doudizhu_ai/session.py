@@ -315,6 +315,8 @@ class _SessionSnapshot:
     winner: str | None
     last_ai_result: dict[str, Any] | None
     wp_history: list[float] = field(default_factory=list)
+    initial_hand: list[int] = field(default_factory=list)
+    ai_turn_details: dict[int, dict[str, Any]] = field(default_factory=dict)
 
 
 class InteractiveSession:
@@ -334,6 +336,7 @@ class InteractiveSession:
         use_color: bool = False,
         card_format: str = "compact",
         live_file: Any = None,
+        games_dir: Any = None,
         seed: int | None = None,
         play_fn: Callable[..., dict[str, Any]] | None = None,
         bid_fn: Callable[..., dict[str, Any]] | None = None,
@@ -352,6 +355,7 @@ class InteractiveSession:
         self.use_color = bool(use_color)
         self.card_format = str(card_format)
         self.live_file = _Path(live_file).expanduser() if live_file is not None else None
+        self.games_dir = _Path(games_dir).expanduser() if games_dir is not None else None
         self.seed = seed
         self._play_fn = play_fn
         self._bid_fn = bid_fn
@@ -365,6 +369,14 @@ class InteractiveSession:
         self._last_bid_meta: dict[str, Any] | None = None
         self._last_double_meta: dict[str, Any] | None = None
         self._last_error: str | None = None
+        self._pending_bids: list[dict[str, Any]] = []
+        self._pending_double: dict[str, Any] | None = None
+        self._game_bids: list[dict[str, Any]] = []
+        self._game_double: dict[str, Any] | None = None
+        self._game_events: list[dict[str, Any]] = []
+        self._game_started_at: float | None = None
+        self._game_saved: bool = False
+        self.last_saved_game: Any = None
 
     def export_live_payload(self) -> dict[str, Any]:
         """Build a JSON-serializable snapshot for `doudizhu-ai watch`."""
@@ -436,6 +448,100 @@ class InteractiveSession:
             write_live_snapshot(self.live_file, self.export_live_payload())
         except Exception:
             pass
+
+    def _save_current_game(self, end_reason: str = "completed") -> Any:
+        """Persist the current round as a replay JSON for failure-mode analysis."""
+        if self.games_dir is None or self._state is None or self._game_saved:
+            return None
+        s = self._state
+        if end_reason != "completed" and not s.action_seq:
+            return None
+        try:
+            import datetime as _dt
+            import json as _json
+            import time as _time
+
+            self.games_dir.mkdir(parents=True, exist_ok=True)
+            now = _dt.datetime.now()
+            my_score: float | None = None
+            we_won: bool | None = None
+            spring_tag = ""
+            if s.game_over and s.winner is not None:
+                scores = classic_terminal_score(
+                    winner=s.winner,
+                    bomb_count=s.bomb_count,
+                    landlord_moves=s.landlord_moves_count,
+                    peasant_moves=s.peasant_moves_count,
+                    base_score=s.base_score,
+                    multipliers=s.multipliers,
+                    max_multiplier=s.max_multiplier,
+                )
+                my_score = float(scores[s.my_pos])
+                we_won = my_score > 0.0
+                if s.winner == "landlord" and s.peasant_moves_count == 0:
+                    spring_tag = "SPRING"
+                elif s.winner == "peasants" and s.landlord_moves_count == 1:
+                    spring_tag = "ANTI-SPRING"
+                outcome_tag = "win" if we_won else "loss"
+            else:
+                outcome_tag = "aborted"
+
+            turns = []
+            for idx, (pos, move) in enumerate(s.action_seq):
+                entry: dict[str, Any] = {
+                    "ply": idx + 1,
+                    "pos": SHORT_POS_NAME[pos],
+                    "cards": list(move),
+                    "compact": format_compact(move) if move else "PASS",
+                    "source": "opponent" if pos != s.my_pos else "me_override",
+                }
+                ai_det = s.ai_turn_details.get(idx)
+                if ai_det is not None:
+                    entry["source"] = "ai"
+                    entry.update(ai_det)
+                turns.append(entry)
+
+            record = {
+                "schema": "doudizhu_game_log.v1",
+                "started_at": self._game_started_at,
+                "saved_at": _time.time(),
+                "saved_iso": now.isoformat(timespec="seconds"),
+                "end_reason": end_reason,
+                "budget_sec": self.budget,
+                "position": SHORT_POS_NAME[s.my_pos],
+                "initial_hand": list(s.initial_hand),
+                "initial_hand_compact": format_compact(s.initial_hand),
+                "three_landlord_cards": list(s.three_landlord_cards),
+                "three_landlord_cards_compact": format_compact(s.three_landlord_cards),
+                "bids": list(self._game_bids),
+                "double": self._game_double,
+                "outcome": {
+                    "game_over": s.game_over,
+                    "winner": s.winner,
+                    "we_won": we_won,
+                    "my_score": my_score,
+                    "bombs": s.bomb_count,
+                    "spring_tag": spring_tag,
+                    "cards_left": {SHORT_POS_NAME[p]: s.cards_left[p] for p in POSITIONS},
+                    "total_plies": len(s.action_seq),
+                },
+                "wp_history": list(s.wp_history),
+                "turns": turns,
+                "events": list(self._game_events),
+            }
+            stamp = now.strftime("%Y%m%d_%H%M%S")
+            base_name = f"{stamp}_{SHORT_POS_NAME[s.my_pos]}_{outcome_tag}"
+            path = self.games_dir / f"{base_name}.json"
+            seq_i = 1
+            while path.exists():
+                path = self.games_dir / f"{base_name}_{seq_i}.json"
+                seq_i += 1
+            path.write_text(_json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self._game_saved = True
+            self.last_saved_game = path
+            return path
+        except Exception:
+            return None
 
     # ------------------------------------------------------------------
     # State helpers
@@ -690,7 +796,27 @@ class InteractiveSession:
         if wp is not None:
             snap.wp_history.append(wp)
 
+        ply_idx = len(snap.action_seq)
         self._apply_move_to_snap(snap, snap.my_pos, move)
+        stats = result.get("stats", {}) or {}
+        cands_summary = [
+            {
+                "compact": c.get("compact") or (format_compact(c.get("cards", [])) if c.get("cards") else "PASS"),
+                "base_score": c.get("base_score"),
+                "search_adp": c.get("search_adp"),
+                "search_wp": c.get("search_wp"),
+            }
+            for c in (result.get("candidates") or [])[:4]
+        ]
+        snap.ai_turn_details[ply_idx] = {
+            "strategy": result.get("strategy_used", ""),
+            "wp": wp,
+            "wp_source": wp_src,
+            "elapsed_ms": stats.get("elapsed_ms"),
+            "worlds_evaluated": stats.get("worlds_evaluated", 0),
+            "simulations_run": stats.get("simulations_run", 0),
+            "candidates": cands_summary,
+        }
         snap.last_ai_result = result
         self._last_event = "play"
         self._last_play_meta = {
@@ -719,6 +845,7 @@ class InteractiveSession:
         if self.verbose:
             lines.append(self._format_verbose_play(result))
         if snap.game_over:
+            self._save_current_game("completed")
             lines.append(self._format_game_over(snap))
         return lines
 
@@ -774,6 +901,11 @@ class InteractiveSession:
                             f"ERR hand + bottom3 exceeds deck count for {CARD_TO_STR[c]}"
                         ]
 
+        if self._state is not None and not self._game_saved:
+            self._save_current_game("aborted")
+
+        import time as _time
+
         snap = _SessionSnapshot(
             my_pos=pos,
             hand=hand,
@@ -791,11 +923,19 @@ class InteractiveSession:
             game_over=False,
             winner=None,
             last_ai_result=None,
+            initial_hand=list(hand),
         )
 
         self._history.clear()
         self._state = snap
         self._active = True
+        self._game_started_at = _time.time()
+        self._game_saved = False
+        self._game_bids = list(self._pending_bids)
+        self._game_double = self._pending_double
+        self._pending_bids.clear()
+        self._pending_double = None
+        self._game_events = []
 
         if pos == "landlord" and not wait_only:
             self._push_history()
@@ -830,6 +970,7 @@ class InteractiveSession:
             if candidate.game_over:
                 self._push_history()
                 self._state = candidate
+                self._save_current_game("completed")
                 return [self._format_game_over(candidate)]
 
         # Commit opponent moves (save pre-turn snapshot so `undo` reverts the entire round).
@@ -875,6 +1016,8 @@ class InteractiveSession:
 
     def _rewind_last_action(self, snap: _SessionSnapshot) -> _SessionSnapshot:
         """Undo a single action from `snap.action_seq`."""
+        ply_idx = len(snap.action_seq) - 1
+        snap.ai_turn_details.pop(ply_idx, None)
         pos, move = snap.action_seq.pop()
         if move:
             # Remove from end of played_cards[pos]
@@ -1131,6 +1274,14 @@ class InteractiveSession:
             "wp_source": wp_src,
             "result": result,
         }
+        self._pending_bids.append({
+            "rule": rule_mode,
+            "seat": seat,
+            "hand": format_compact(hand17),
+            "decision": label,
+            "wp": wp,
+            "strategy": result.get("strategy_used", ""),
+        })
         if self.show_wp and wp is not None:
             badge = _format_wp_badge(wp, None, wp_src, self.use_color)
             tele = _format_telemetry_tag(result, self.use_color)
@@ -1182,6 +1333,17 @@ class InteractiveSession:
             "wp_source": wp_src,
             "result": result,
         }
+        dbl_rec = {
+            "pos": SHORT_POS_NAME[state.position],
+            "decision": label,
+            "multiplier": result.get("multiplier", 1),
+            "wp": wp,
+            "strategy": result.get("strategy_used", ""),
+        }
+        if self._active and self._state is not None and not self._state.action_seq:
+            self._game_double = dbl_rec
+        else:
+            self._pending_double = dbl_rec
         if self.show_wp and wp is not None:
             badge = _format_wp_badge(wp, None, wp_src, self.use_color)
             tele = _format_telemetry_tag(result, self.use_color)
@@ -1224,6 +1386,8 @@ class InteractiveSession:
         return [f"OK verbose={'on' if self.verbose else 'off'}"]
 
     def _cmd_reset(self) -> list[str]:
+        if self._state is not None and not self._game_saved:
+            self._save_current_game("aborted")
         self._active = False
         self._state = None
         self._history.clear()
@@ -1232,6 +1396,9 @@ class InteractiveSession:
         self._last_bid_meta = None
         self._last_double_meta = None
         self._last_error = None
+        self._pending_bids.clear()
+        self._pending_double = None
+        self._game_saved = False
         return ["OK reset"]
 
     def _cmd_help(self) -> list[str]:
@@ -1269,6 +1436,8 @@ class InteractiveSession:
         try:
             # During a game "Q" is a Queen, so the "q" shortcut only quits when none is active.
             if cmd in ("quit", "exit") or (cmd == "q" and not self.active):
+                if self._state is not None and not self._game_saved:
+                    self._save_current_game("aborted")
                 out_lines, should_exit = ["BYE"], True
             elif cmd in ("help", "?"):
                 out_lines = self._cmd_help()
@@ -1281,10 +1450,13 @@ class InteractiveSession:
             elif cmd == "rethink":
                 out_lines = self._cmd_rethink(rest)
             elif cmd in ("me", "override"):
+                self._game_events.append({"cmd": "me", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
                 out_lines = self._cmd_me(rest)
             elif cmd == "undo":
+                self._game_events.append({"cmd": "undo", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
                 out_lines = self._cmd_undo(rest)
             elif cmd == "sync":
+                self._game_events.append({"cmd": "sync", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
                 out_lines = self._cmd_sync(rest)
             elif cmd in ("status", "st"):
                 out_lines = self._cmd_status()
@@ -1367,4 +1539,6 @@ def run_interactive_repl(
         if should_exit:
             break
 
+    if session._state is not None and not session._game_saved:
+        session._save_current_game("aborted")
     return 0
