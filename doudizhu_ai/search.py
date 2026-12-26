@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import atexit
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+import logging
 import math
 import multiprocessing as mp
 import os
@@ -41,15 +42,33 @@ from doudizhu_ai.cards import (
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.state import NEXT_POS, GameState, classic_terminal_score
 
+logger = logging.getLogger("doudizhu_ai.search")
+
+
+_ENDGAME_WARNED = False
+
 
 def _load_endgame_fns() -> tuple[Any, Any] | None:
-    """Import endgame solver lazily; returns None if C++ library is not yet built."""
-    try:
-        from doudizhu_ai.endgame import is_endgame_eligible, solve_perfect_endgame
+    """Return the endgame solver functions, or None if the C++ library cannot be loaded.
 
-        return is_endgame_eligible, solve_perfect_endgame
-    except (ImportError, OSError):
+    The library is loaded here, not on first solve, so callers can fall back to rollouts.
+    """
+    global _ENDGAME_WARNED
+    try:
+        from doudizhu_ai.endgame import (
+            _load_library,
+            is_endgame_eligible,
+            solve_perfect_endgame,
+        )
+
+        _load_library()
+    except (ImportError, OSError) as exc:
+        if not _ENDGAME_WARNED:
+            _ENDGAME_WARNED = True
+            logger.warning("Exact endgame solver unavailable; using rollouts instead: %s", exc)
         return None
+    return is_endgame_eligible, solve_perfect_endgame
+
 
 
 def estimate_win_rate_from_resnet(base_score: float) -> float:
