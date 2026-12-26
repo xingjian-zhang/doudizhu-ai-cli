@@ -1,0 +1,319 @@
+"""Batched card-play rollouts.
+
+`simulate_batch` plays many games in lockstep: every game starts with the same seat to
+move, so at each ply all live games need the same model and share one forward pass.
+It follows the same rules and policy as the one-game reference implementation,
+`search._simulate_rollout_outcome`, and the tests hold the two together.
+
+Cards are count vectors over the 15 ranks (3..A, 2, small joker, big joker).
+"""
+
+from __future__ import annotations
+
+from typing import Sequence
+
+import numpy as np
+import torch
+
+from doudizhu_ai.cards import FULL_DECK, VALID_CARD_CODES, legal_actions
+from doudizhu_ai.models import _RESNET_FARMER_X, _RESNET_LANDLORD_X, ModelRegistry
+
+SEATS: tuple[str, str, str] = ("landlord", "landlord_down", "landlord_up")  # play order
+_LANDLORD, _DOWN, _UP = 0, 1, 2
+
+_CODES = np.array(VALID_CARD_CODES)
+_CODE_TO_RANK = np.full(31, -1)
+_CODE_TO_RANK[_CODES] = np.arange(15)
+_SMALL_JOKER, _BIG_JOKER = 13, 14
+
+# Row c has c leading ones: the per-rank part of the 54-dim card encoding.
+_THERMOMETER = np.array([[c > j for j in range(4)] for c in range(5)], dtype=np.float32)
+
+
+def to_counts(cards: Sequence[int]) -> np.ndarray:
+    if not len(cards):
+        return np.zeros(15, dtype=np.int16)
+    return np.bincount(_CODE_TO_RANK[np.asarray(cards)], minlength=15).astype(np.int16)
+
+
+_DECK_COUNTS = to_counts(FULL_DECK)
+
+
+def _encode_cards(counts: np.ndarray) -> np.ndarray:
+    """Count vectors (..., 15) -> 54-dim encodings, equal to `models._cards2array`."""
+    shape = counts.shape[:-1]
+    out = np.empty(shape + (54,), dtype=np.float32)
+    out[..., :52] = _THERMOMETER[counts[..., :13]].reshape(shape + (52,))
+    out[..., 52:] = counts[..., 13:]
+    return out
+
+
+def _one_hot(n: np.ndarray, size: int) -> np.ndarray:
+    """Row i has a one at n[i] - 1; all zeros when n[i] is outside 1..size."""
+    out = np.zeros((len(n), size), dtype=np.float32)
+    rows = np.nonzero((n >= 1) & (n <= size))[0]
+    out[rows, n[rows] - 1] = 1.0
+    return out
+
+
+def _is_bomb(moves: np.ndarray) -> np.ndarray:
+    size = moves.sum(axis=1)
+    four = (size == 4) & (moves.max(axis=1) == 4)
+    rocket = (size == 2) & (moves[:, _SMALL_JOKER] > 0) & (moves[:, _BIG_JOKER] > 0)
+    return four | rocket
+
+
+def _legal_moves(hands: np.ndarray, lasts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Legal moves of every game as (moves, offsets); game g owns moves[offsets[g]:offsets[g+1]]."""
+    from doudizhu_ai.endgame import generate_legal_moves_batch
+
+    batch = generate_legal_moves_batch(hands, lasts)
+    if batch is not None:
+        return batch
+    rows: list[np.ndarray] = []
+    offsets = [0]
+    for hand, last in zip(hands, lasts):
+        moves = legal_actions(np.repeat(_CODES, hand).tolist(), np.repeat(_CODES, last).tolist())
+        rows.extend(to_counts(m) for m in moves)
+        offsets.append(len(rows))
+    return np.array(rows, dtype=np.int16).reshape(-1, 15), np.array(offsets)
+
+
+class _Games:
+    """State of the live games. Every array has one row per game."""
+
+    def __init__(
+        self,
+        worlds: Sequence[dict[str, list[int]]],
+        three_landlord_cards: Sequence[Sequence[int]],
+        played_cards: dict[str, list[int]],
+        action_seq: Sequence[tuple[str, list[int]]],
+        last_move: Sequence[int],
+        last_move_pos: str | None,
+        bomb_count: int,
+        landlord_moves_count: int,
+        peasant_moves_count: int,
+        max_plies: int,
+    ) -> None:
+        n = len(worlds)
+
+        def tile(row: np.ndarray) -> np.ndarray:
+            return np.repeat(row[np.newaxis], n, axis=0)
+
+        self.ids = np.arange(n)
+        self.hands = np.stack([[to_counts(w[p]) for p in SEATS] for w in worlds])
+        self.bottom = np.stack([to_counts(c) for c in three_landlord_cards])
+        self.played = tile(np.stack([to_counts(played_cards.get(p, [])) for p in SEATS]))
+        # Moves so far, oldest first; `seq_len` is shared because games run in lockstep.
+        self.seq_len = len(action_seq)
+        self.seq = np.zeros((n, self.seq_len + max_plies, 15), dtype=np.int16)
+        last_by_seat = np.zeros((3, 15), dtype=np.int16)
+        for i, (p, cards) in enumerate(action_seq):
+            self.seq[:, i] = last_by_seat[SEATS.index(p)] = to_counts(cards)
+        # As in GameState.last_move_by_player, a bare last_move counts only until a move is made.
+        self._bare_last_move = not action_seq
+        if self._bare_last_move and len(last_move) and last_move_pos in SEATS:
+            last_by_seat[SEATS.index(last_move_pos)] = to_counts(last_move)
+        self.last_by_seat = tile(last_by_seat)
+        self.last = tile(to_counts(last_move))
+        self.last_seat = np.full(n, SEATS.index(last_move_pos) if last_move_pos else -1)
+        self.bombs = np.full(n, bomb_count)
+        self.landlord_moves = np.full(n, landlord_moves_count)
+        self.peasant_moves = np.full(n, peasant_moves_count)
+
+    _ROWS = (
+        "ids", "hands", "bottom", "played", "seq", "last_by_seat", "last", "last_seat",
+        "bombs", "landlord_moves", "peasant_moves",
+    )
+
+    def keep(self, mask: np.ndarray) -> None:
+        for name in self._ROWS:
+            setattr(self, name, getattr(self, name)[mask])
+
+    def play(self, seat: int, moves: np.ndarray) -> None:
+        played = moves.any(axis=1)
+        self.hands[:, seat] -= moves
+        self.played[:, seat] += moves
+        self.seq[:, self.seq_len] = moves
+        self.seq_len += 1
+        if self._bare_last_move:
+            self.last_by_seat[:] = 0
+            self._bare_last_move = False
+        self.last_by_seat[:, seat] = moves
+        self.last = np.where(played[:, np.newaxis], moves, self.last)
+        self.last_seat = np.where(played, seat, self.last_seat)
+        self.bombs = self.bombs + _is_bomb(moves)
+        if seat == _LANDLORD:
+            self.landlord_moves = self.landlord_moves + played
+        else:
+            self.peasant_moves = self.peasant_moves + played
+
+    def start_turn(self, seat: int) -> None:
+        """Everyone else passed: `seat` leads freely."""
+        free = self.last_seat == seat
+        self.last[free] = 0
+        self.last_seat[free] = -1
+
+    def outcome(self, i: int, winner: int) -> tuple[str, int, int, int]:
+        return (
+            SEATS[winner], int(self.bombs[i]), int(self.landlord_moves[i]), int(self.peasant_moves[i])
+        )
+
+
+def _encode_resnet(g: _Games, seat: int, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`encode_obs_resnet` for games `q`, without the action channel: (Q, 39, 54), (15,)."""
+    hand, played = g.hands[q, seat], g.played[q]
+    left = g.hands[q].sum(axis=2)
+    z = np.full((len(q), 39, 54), -1.0, dtype=np.float32)
+    z[:, 0] = np.hstack((
+        _one_hot(left[:, _LANDLORD], 20), _one_hot(left[:, _UP], 17), _one_hot(left[:, _DOWN], 17)
+    ))
+    z[:, 1] = _encode_cards(hand)
+    z[:, 2] = _encode_cards(_DECK_COUNTS - hand - played.sum(axis=1))
+    z[:, 3] = _encode_cards(np.maximum(0, g.bottom[q] - played[:, _LANDLORD]))
+    z[:, 4] = _encode_cards(played[:, _LANDLORD])
+    z[:, 5] = _encode_cards(played[:, _UP])
+    z[:, 6] = _encode_cards(played[:, _DOWN])
+    n = min(32, g.seq_len)
+    if n:  # newest first, padded on the left
+        z[:, 39 - n:] = _encode_cards(g.seq[q, g.seq_len - n:g.seq_len][:, ::-1])
+    return z, _RESNET_LANDLORD_X if seat == _LANDLORD else _RESNET_FARMER_X
+
+
+def _encode_adp(g: _Games, seat: int, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`encode_obs_adp` for games `q`, without the action columns: (Q, 5, 162), (Q, F - 54)."""
+    hand, played = g.hands[q, seat], g.played[q]
+    left = g.hands[q].sum(axis=2)
+    other = _DECK_COUNTS - hand - played.sum(axis=1)
+    bombs = _one_hot(np.minimum(g.bombs[q], 14) + 1, 15)
+    if seat == _LANDLORD:
+        x = np.hstack((
+            _encode_cards(hand), _encode_cards(other), _encode_cards(g.last[q]),
+            _encode_cards(played[:, _UP]), _encode_cards(played[:, _DOWN]),
+            _one_hot(left[:, _UP], 17), _one_hot(left[:, _DOWN], 17), bombs,
+        ))
+    else:
+        mate = _UP if seat == _DOWN else _DOWN
+        x = np.hstack((
+            _encode_cards(hand), _encode_cards(other),
+            _encode_cards(played[:, _LANDLORD]), _encode_cards(played[:, mate]),
+            _encode_cards(g.last[q]),
+            _encode_cards(g.last_by_seat[q, _LANDLORD]), _encode_cards(g.last_by_seat[q, mate]),
+            _one_hot(left[:, _LANDLORD], 20), _one_hot(left[:, mate], 17), bombs,
+        ))
+    z = np.zeros((len(q), 15, 54), dtype=np.float32)
+    n = min(15, g.seq_len)
+    if n:
+        z[:, 15 - n:] = _encode_cards(g.seq[q, g.seq_len - n:g.seq_len])
+    return z.reshape(-1, 5, 162), x
+
+
+def _score(
+    g: _Games, seat: int, q: np.ndarray, moves: np.ndarray, owner: np.ndarray,
+    registry: ModelRegistry, use_resnet: bool,
+) -> np.ndarray:
+    """Model value of each move; `owner[i]` indexes the game in `q` that move i belongs to."""
+    actions = _encode_cards(moves)
+    if use_resnet:
+        state_z, x = _encode_resnet(g, seat, q)
+        z = np.empty((len(moves), 40, 54), dtype=np.float32)
+        z[:, 0] = actions
+        z[:, 1:] = state_z[owner]
+        x_batch = np.repeat(x[np.newaxis], len(moves), axis=0)
+        out = registry.fast_resnet(SEATS[seat])(torch.from_numpy(z), torch.from_numpy(x_batch))
+    else:
+        z, x = _encode_adp(g, seat, q)
+        out = registry.fast_adp(SEATS[seat])(
+            torch.from_numpy(z), torch.from_numpy(x),
+            torch.from_numpy(actions), torch.from_numpy(owner),
+        )
+    return out.view(-1).numpy()
+
+
+def _choose(
+    g: _Games, seat: int, registry: ModelRegistry, use_resnet: bool
+) -> np.ndarray:
+    """One move per live game: forced move, else go out (bomb first), else best model score."""
+    n = len(g.ids)
+    hands = g.hands[:, seat]
+    moves, offsets = _legal_moves(hands, g.last)
+    counts = np.diff(offsets)
+    owner = np.repeat(np.arange(n), counts)
+    chosen = np.zeros((n, 15), dtype=np.int16)
+    done = counts == 0
+    single = counts == 1
+    chosen[single] = moves[offsets[:-1][single]]
+    done |= single
+
+    goes_out = np.nonzero(moves.sum(axis=1) == hands.sum(axis=1)[owner])[0]
+    if len(goes_out):
+        bombs = _is_bomb(moves[goes_out])
+        for i, bomb in zip(goes_out, bombs):
+            if not done[owner[i]] or bomb:
+                chosen[owner[i]] = moves[i]
+                done[owner[i]] = True
+
+    q = np.nonzero(~done)[0]
+    if len(q):
+        cand = moves[~done[owner]]
+        sizes = counts[q]
+        values = _score(g, seat, q, cand, np.repeat(np.arange(len(q)), sizes), registry, use_resnet)
+        start = 0
+        for game, size in zip(q, sizes):
+            chosen[game] = cand[start + values[start:start + size].argmax()]
+            start += size
+    return chosen
+
+
+@torch.inference_mode()
+def simulate_batch(
+    worlds: Sequence[dict[str, list[int]]],
+    start_pos: str,
+    three_landlord_cards: Sequence[Sequence[int]],
+    played_cards: dict[str, list[int]],
+    action_seq: Sequence[tuple[str, list[int]]],
+    last_move: Sequence[int],
+    last_move_pos: str | None,
+    bomb_count: int,
+    landlord_moves_count: int,
+    peasant_moves_count: int,
+    first_actions: Sequence[Sequence[int]] | None,
+    registry: ModelRegistry,
+    rollout_policy: str = "adp",
+    max_plies: int = 200,
+) -> list[tuple[str, int, int, int]]:
+    """Play every game to the end; returns `(winner, bombs, landlord_moves, peasant_moves)` each.
+
+    `worlds`, `three_landlord_cards` and `first_actions` have one entry per game; the public
+    history is shared. `rollout_policy` is "adp", "resnet", or "hybrid" (ResNet for plies 0-2).
+    """
+    if not worlds:
+        return []
+    g = _Games(
+        worlds, three_landlord_cards, played_cards, action_seq, last_move, last_move_pos,
+        bomb_count, landlord_moves_count, peasant_moves_count, max_plies,
+    )
+    results: list[tuple[str, int, int, int] | None] = [None] * len(worlds)
+    seat = SEATS.index(start_pos)
+    for ply in range(max_plies):
+        if ply == 0 and first_actions is not None:
+            moves = np.stack([to_counts(a) for a in first_actions])
+        else:
+            use_resnet = rollout_policy == "resnet" or (rollout_policy == "hybrid" and ply <= 2)
+            moves = _choose(g, seat, registry, use_resnet)
+        g.play(seat, moves)
+
+        won = ~g.hands[:, seat].any(axis=1)
+        if won.any():
+            for i in np.nonzero(won)[0]:
+                results[g.ids[i]] = g.outcome(i, seat)
+            g.keep(~won)
+            if not len(g.ids):
+                break
+        seat = (seat + 1) % 3
+        g.start_turn(seat)
+
+    # Not reachable in a valid game: call it for whoever has the fewest cards left.
+    for i, game in enumerate(g.ids):
+        results[game] = g.outcome(i, int(g.hands[i].sum(axis=1).argmin()))
+    return results  # type: ignore[return-value]

@@ -17,7 +17,7 @@ make -C cpp        # required; rerun after editing cpp/endgame.cpp
 .venv/bin/pytest -q                                              # ~30s
 .venv/bin/pytest -q tests/test_core.py::test_classic_terminal_score
 # The files are independent; running them concurrently takes about half the time
-for f in core endgame interactive search; do .venv/bin/pytest -q tests/test_$f.py & done; wait
+for f in core endgame interactive rollout search; do .venv/bin/pytest -q tests/test_$f.py & done; wait
 
 # Run
 ./bin/doudizhu-ai legal --json '{"hand":"34567","last_move":""}'
@@ -29,7 +29,7 @@ for f in core endgame interactive search; do .venv/bin/pytest -q tests/test_$f.p
 
 - No linter or formatter is configured.
 - `bin/doudizhu-ai` uses `.venv/bin/python` if present, otherwise the system `python3`.
-- Without the compiled library, `tests/test_endgame.py` fails, and `play` logs a warning and uses rollouts instead of exact endgame solving.
+- Without the compiled library, `tests/test_endgame.py` and part of `tests/test_rollout.py` fail, `play` logs a warning and uses rollouts instead of exact endgame solving, and rollouts generate moves in Python, which is slower. After pulling a change to `endgame.cpp`, rebuild it.
 - Two tests in `test_core.py` (move generation vs. DouZero, ResNet encoding vs. AlphaDou) skip unless upstream repos exist under `/home/antigravity/doudizhu-poc`. `test_endgame.py` uses `DOUZERO_ROOT` for its optional upstream comparison.
 - Endgame-speed and budgeted-search tests depend on wall-clock time; rerun a failure alone before trusting it.
 
@@ -44,11 +44,13 @@ for f in core endgame interactive search; do .venv/bin/pytest -q tests/test_$f.p
 3. **PIMC:** ResNet prunes to top-K. If only one candidate survives the score gap, the prior's move is returned without rollouts. Otherwise every candidate is rolled out on the same sampled worlds (common random numbers) in a process pool.
 4. The ResNet's first choice is kept unless an alternative beats it on score, win rate, and a paired lower confidence bound over at least 24 worlds.
 
-`strategy_used` in the output (`forced_single_legal`, `base_resnet`, `endgame_exact`, `pimc_rollout`) shows which path ran. `search_bid` and `search_double` share the process pool and `_simulate_rollout_outcome`.
+`strategy_used` in the output (`forced_single_legal`, `base_resnet`, `endgame_exact`, `pimc_rollout`) shows which path ran. `search_bid` and `search_double` share the process pool, `_run_until_deadline` (which sizes tasks from measured speed) and the batched rollouts in `rollout.py`.
 
 ### Invariants across files
 
 - **Move rules are implemented twice**, in `cards.py` and `cpp/endgame.cpp`. Change both; fuzz tests in `test_endgame.py` compare them.
+- **Rollouts are implemented twice:** `rollout.simulate_batch` plays many games in lockstep and is what searches use; `_simulate_rollout_outcome` in `search.py` plays one and is the reference (and the path for registry subclasses and mocks). `rollout.py` also has its own observation encoders. Change both; `test_rollout.py` compares them.
+- **`FastResnet` and `FastAdp`** in `models.py` recompute the forward passes of the PyTorch modules and must follow any change to them.
 - **The ctypes signature** in `endgame.py` must match the `extern "C"` functions in `endgame.cpp`.
 - **Scoring:** `classic_terminal_score` in `state.py` is the reference. The solver implements bombs and spring itself, returns a per-farmer-unit score from the landlord's side, and knows nothing of individual doubling multipliers; `_endgame_landlord_score_to_player_score` in `search.py` applies those and the `max_multiplier` cap.
 - **Observation encoders** in `models.py` must match the upstream training code bit for bit, including the odd constants in `_RESNET_*_X`. The ResNet upstream comparison is one of the skipped tests, so a passing suite does not validate an encoder change.

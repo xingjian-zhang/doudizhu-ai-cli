@@ -1376,6 +1376,48 @@ int generate_legal_moves_c(
     return num_moves;
 }
 
+// Legal moves for many games. `hands` and `lasts` hold n_games rows of 15 rank counts.
+// Moves are written to `out` as rank-count rows; game g owns rows offsets[g]..offsets[g+1].
+// Returns the number of moves, -1 on invalid input, or -2 if out_cap (in rows) is too small.
+int generate_legal_moves_batch_c(
+    const uint8_t* hands, const uint8_t* lasts, int32_t n_games,
+    uint8_t* out, int32_t out_cap, int32_t* offsets
+) {
+    using namespace ddz;
+    if (!hands || !lasts || !out || !offsets || n_games < 0) return -1;
+
+    std::vector<Move> moves;
+    moves.reserve(256);
+    int32_t total = 0;
+    offsets[0] = 0;
+    for (int32_t g = 0; g < n_games; ++g) {
+        const uint8_t* hand = hands + g * NUM_RANKS;
+        const uint8_t* last = lasts + g * NUM_RANKS;
+        int hand_len = 0, last_len = 0;
+        for (int r = 0; r < NUM_RANKS; ++r) {
+            const int limit = r >= RANK_BJ ? 1 : 4;
+            if (hand[r] > limit || last[r] > limit) return -1;
+            hand_len += hand[r];
+            last_len += last[r];
+        }
+        DetectedMove dm{};
+        dm.type = MT_PASS;
+        if (last_len > 0) {
+            dm = detect_move_type(last, last_len);
+            if (dm.type == MT_WRONG) return -1;
+        }
+        moves.clear();
+        generate_moves(hand, hand_len, dm.type, dm.rank, dm.len, moves);
+        if (static_cast<int64_t>(total) + static_cast<int64_t>(moves.size()) > out_cap) return -2;
+        for (const Move& m : moves) {
+            uint8_t* row = out + static_cast<size_t>(total++) * NUM_RANKS;
+            for (int r = 0; r < NUM_RANKS; ++r) row[r] = static_cast<uint8_t>(bit_get(m.bits, r));
+        }
+        offsets[g + 1] = total;
+    }
+    return total;
+}
+
 int solve_endgame(
     const int32_t* hand0, int32_t len0,
     const int32_t* hand1, int32_t len1,

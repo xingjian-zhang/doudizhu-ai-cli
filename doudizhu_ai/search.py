@@ -25,7 +25,7 @@ import random
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from doudizhu_ai.belief import (
     POSITIONS,
@@ -40,6 +40,7 @@ from doudizhu_ai.cards import (
     legal_actions,
 )
 from doudizhu_ai.models import ModelRegistry
+from doudizhu_ai.rollout import simulate_batch
 from doudizhu_ai.state import NEXT_POS, GameState, classic_terminal_score
 
 logger = logging.getLogger("doudizhu_ai.search")
@@ -290,7 +291,7 @@ def _simulate_rollout_outcome(
 ) -> tuple[str, int, int, int]:
     """Play a sampled world to terminal and return `(winner_pos, bomb_count, L_moves, P_moves)`.
 
-    Reuses a single mutable GameState object across plies to minimize allocation overhead.
+    One game at a time: the reference for `rollout.simulate_batch`, which searches use instead.
     """
     hands = {p: list(world[p]) for p in POSITIONS}
     played = {p: list(played_cards.get(p, [])) for p in POSITIONS}
@@ -395,6 +396,99 @@ def _score_outcome_for_pos(
 # ---------------------------------------------------------------------------
 
 
+def _simulate_games(
+    worlds: list[dict[str, list[int]]],
+    three_landlord_cards: list[list[int]],
+    first_actions: list[list[int]] | None,
+    registry: ModelRegistry,
+    **shared: Any,
+) -> list[tuple[str, int, int, int]]:
+    """Roll out one game per entry of `worlds`; batched unless `registry` is a test double."""
+    if _is_real_registry(registry):
+        return simulate_batch(
+            worlds=worlds,
+            three_landlord_cards=three_landlord_cards,
+            first_actions=first_actions,
+            registry=registry,
+            **shared,
+        )
+    return [
+        _simulate_rollout_outcome(
+            world=world,
+            three_landlord_cards=three_landlord_cards[i],
+            first_action=first_actions[i] if first_actions is not None else None,
+            registry=registry,
+            **shared,
+        )
+        for i, world in enumerate(worlds)
+    ]
+
+
+# Aim for tasks of about this length: long enough to batch well, short enough to stop on time.
+_TARGET_TASK_SEC = 0.15
+_MAX_WORLDS_PER_TASK = 64
+# Pool tasks finish at slightly different times, so aim to be done this much early.
+_POOL_DEADLINE_MARGIN_SEC = 0.05
+
+
+def _run_until_deadline(
+    fn: Callable[..., Any],
+    make_args: Callable[[list[Any]], tuple[Any, ...]],
+    next_worlds: Callable[[int], list[Any]],
+    pool: ProcessPoolExecutor | None,
+    workers: int,
+    deadline: float,
+    registry: ModelRegistry,
+) -> Iterator[Any]:
+    """Yield `fn(*make_args(worlds))` for fresh worlds until `deadline`, in `pool` or in-process.
+
+    Task size follows the measured speed, so batches grow quickly and shrink near the deadline.
+    """
+    if pool is not None:
+        deadline -= _POOL_DEADLINE_MARGIN_SEC
+    rate: float | None = None  # worlds per second in one task
+
+    def task_size() -> int:
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0.0:
+            return 0
+        if rate is None:
+            return 1 if pool is None else 2
+        size = int(rate * min(_TARGET_TASK_SEC, 0.9 * remaining))
+        if size < 1 and remaining > 0.12:
+            size = 1  # the first task includes one-off loading, so its speed is an underestimate
+        return min(size, _MAX_WORLDS_PER_TASK)
+
+    if pool is None:
+        if _is_real_registry(registry):
+            registry.load_adp()
+            registry.load_resnet()
+        while size := task_size():
+            chunk = next_worlds(size)
+            started = time.perf_counter()
+            result = fn(*make_args(chunk), registry=registry)
+            rate = size / max(time.perf_counter() - started, 1e-6)
+            yield result
+        return
+
+    in_flight: dict[Any, tuple[int, float]] = {}
+
+    def submit() -> None:
+        if size := task_size():
+            args = make_args(next_worlds(size))
+            in_flight[pool.submit(fn, *args)] = (size, time.perf_counter())
+
+    for _ in range(workers):
+        submit()
+    while in_flight:
+        fut = next(as_completed(list(in_flight)))
+        size, started = in_flight.pop(fut)
+        result = fut.result()
+        rate = size / max(time.perf_counter() - started, 1e-6)
+        submit()
+        yield result
+
+
 def _eval_play_world_batch(
     state_payload: dict[str, Any],
     worlds: list[dict[str, list[int]]],
@@ -433,29 +527,27 @@ def _eval_play_world_batch(
         else ("adp" if rollout_policy == "adp_fast" else "hybrid")
     )
 
-    batch_results: list[list[tuple[float, float]]] = []
-    for world in worlds:
-        world_evals: list[tuple[float, float]] = []
-        for cand in candidate_actions:
-            outcome = _simulate_rollout_outcome(
-                world=world,
-                start_pos=pos,
-                three_landlord_cards=three_l,
-                played_cards=played,
-                action_seq=seq,
-                last_move=last_move,
-                last_move_pos=last_move_pos,
-                bomb_count=bombs,
-                landlord_moves_count=l_moves,
-                peasant_moves_count=p_moves,
-                first_action=cand,
-                registry=reg,
-                rollout_policy=eff_policy,
-            )
-            sc = _score_outcome_for_pos(outcome, pos, base_score, multipliers, max_mult)
-            world_evals.append((sc, 1.0 if sc > 0.0 else 0.0))
-        batch_results.append(world_evals)
-    return batch_results
+    outcomes = _simulate_games(
+        worlds=[world for world in worlds for _ in candidate_actions],
+        three_landlord_cards=[three_l] * (len(worlds) * len(candidate_actions)),
+        first_actions=candidate_actions * len(worlds),
+        registry=reg,
+        start_pos=pos,
+        played_cards=played,
+        action_seq=seq,
+        last_move=last_move,
+        last_move_pos=last_move_pos,
+        bomb_count=bombs,
+        landlord_moves_count=l_moves,
+        peasant_moves_count=p_moves,
+        rollout_policy=eff_policy,
+    )
+    evals: list[tuple[float, float]] = []
+    for outcome in outcomes:
+        sc = _score_outcome_for_pos(outcome, pos, base_score, multipliers, max_mult)
+        evals.append((sc, 1.0 if sc > 0.0 else 0.0))
+    k = len(candidate_actions)
+    return [evals[i : i + k] for i in range(0, len(evals), k)]
 
 
 def _eval_double_world_batch(
@@ -478,26 +570,21 @@ def _eval_double_world_batch(
     l_moves = state_payload["landlord_moves_count"]
     p_moves = state_payload["peasant_moves_count"]
 
-    outcomes: list[tuple[str, int, int, int]] = []
-    for world in worlds:
-        outcomes.append(
-            _simulate_rollout_outcome(
-                world=world,
-                start_pos=start_pos,
-                three_landlord_cards=three_l,
-                played_cards=played,
-                action_seq=seq,
-                last_move=last_move,
-                last_move_pos=last_move_pos,
-                bomb_count=bombs,
-                landlord_moves_count=l_moves,
-                peasant_moves_count=p_moves,
-                first_action=None,
-                registry=reg,
-                rollout_policy="adp",
-            )
-        )
-    return outcomes
+    return _simulate_games(
+        worlds=worlds,
+        three_landlord_cards=[three_l] * len(worlds),
+        first_actions=None,
+        registry=reg,
+        start_pos=start_pos,
+        played_cards=played,
+        action_seq=seq,
+        last_move=last_move,
+        last_move_pos=last_move_pos,
+        bomb_count=bombs,
+        landlord_moves_count=l_moves,
+        peasant_moves_count=p_moves,
+        rollout_policy="adp",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1032,96 +1119,19 @@ def search_play(
         world_idx += k
         return chunk
 
-    if pool is not None:
-        # Parallel CRN evaluation: each task evaluates 1 world (or 2 for long budgets) across all K candidates.
-        worlds_per_task = 1 if rem_sec < 3.5 else 2
-        in_flight: dict[Any, int] = {}
-
-        # Prime workers.
-        for _ in range(workers):
-            if time.perf_counter() >= deadline - 0.05:
-                break
-            chunk = _next_worlds(worlds_per_task)
-            fut = pool.submit(
-                _eval_play_world_batch,
-                state_payload,
-                chunk,
-                cand_actions,
-                rollout_policy,
-            )
-            in_flight[fut] = len(chunk)
-
-        while in_flight:
-            for fut in as_completed(list(in_flight.keys())):
-                batch_evals = fut.result()
-                del in_flight[fut]
-                for w_evals in batch_evals:
-                    worlds_evaluated += 1
-                    simulations_run += num_cands
-                    w_sc_row: list[float] = []
-                    for i, (sc, wp) in enumerate(w_evals):
-                        sum_score[i] += sc
-                        sum_win[i] += wp
-                        rollout_counts[i] += 1
-                        w_sc_row.append(sc)
-                    world_scores_matrix.append(w_sc_row)
-
-                # Refill this worker if sufficient budget remains.
-                if time.perf_counter() < deadline - 0.12:
-                    chunk = _next_worlds(worlds_per_task)
-                    nfut = pool.submit(
-                        _eval_play_world_batch,
-                        state_payload,
-                        chunk,
-                        cand_actions,
-                        rollout_policy,
-                    )
-                    in_flight[nfut] = len(chunk)
-                # Break inner loop to re-check updated in_flight keys cleanly.
-                break
-    else:
-        # In-process single-worker CRN loop (zero spawn overhead for short budgets).
-        eff_policy = (
-            "resnet"
-            if rollout_policy == "resnet"
-            else ("adp" if rollout_policy == "adp_fast" else "hybrid")
-        )
-        while time.perf_counter() < deadline:
-            w = _next_worlds(1)[0]
-            w_evals: list[tuple[float, float]] = []
-            aborted = False
-            for cand in cand_actions:
-                if worlds_evaluated > 0 and time.perf_counter() >= deadline:
-                    aborted = True
-                    break
-                outcome = _simulate_rollout_outcome(
-                    world=w,
-                    start_pos=state.position,
-                    three_landlord_cards=state.three_landlord_cards,
-                    played_cards=state.played_cards,
-                    action_seq=state.action_seq,
-                    last_move=state.last_move,
-                    last_move_pos=state.last_move_pos,
-                    bomb_count=state.bomb_count,
-                    landlord_moves_count=state.landlord_moves_count,
-                    peasant_moves_count=state.peasant_moves_count,
-                    first_action=cand,
-                    registry=registry,
-                    rollout_policy=eff_policy,
-                )
-                sc = _score_outcome_for_pos(
-                    outcome,
-                    state.position,
-                    state.base_score,
-                    state.multipliers,
-                    state.max_multiplier,
-                )
-                w_evals.append((sc, 1.0 if sc > 0.0 else 0.0))
-            if aborted:
-                break
+    for batch_evals in _run_until_deadline(
+        fn=_eval_play_world_batch,
+        make_args=lambda chunk: (state_payload, chunk, cand_actions, rollout_policy),
+        next_worlds=_next_worlds,
+        pool=pool,
+        workers=workers,
+        deadline=deadline,
+        registry=registry,
+    ):
+        for w_evals in batch_evals:
             worlds_evaluated += 1
-            simulations_run += len(w_evals)
-            w_sc_row = []
+            simulations_run += num_cands
+            w_sc_row: list[float] = []
             for i, (sc, wp) in enumerate(w_evals):
                 sum_score[i] += sc
                 sum_win[i] += wp
@@ -1474,70 +1484,65 @@ def _eval_bid_world_batch(
 
     other_seats = [s for s in (0, 1, 2) if s != my_seat]
     default_mult = {"landlord": 1, "landlord_down": 1, "landlord_up": 1}
-    empty_played = {p: [] for p in POSITIONS}
 
-    per_world_out: list[list[tuple[float, float, float]]] = []
-    rollouts_executed = 0
-
-    for w in worlds:
+    # Resolve the bidding for every world and action first, so each distinct landlord seat
+    # is simulated only once per world.
+    resolutions: list[list[tuple[int | None, int]]] = []
+    game_index: dict[tuple[int, int], int] = {}  # (world, landlord seat) -> game
+    games: list[dict[str, list[int]]] = []
+    bottoms: list[list[int]] = []
+    for w_idx, w in enumerate(worlds):
         hands17: dict[int, list[int]] = w["hands17"]
-        bottom: list[int] = w["bottom"]
-
         sl_by_seat = {my_seat: my_sl}
         for s in other_seats:
             sl_by_seat[s] = float(reg.score_bid_sl(hands17[s]))
-
-        # Resolve bidding for every candidate action first so we only simulate each
-        # distinct landlord_seat ONCE per world!
-        resolutions: list[tuple[int | None, int]] = [
+        resolved = [
             _resolve_bidding_outcome(my_seat, act, parsed_history, rule_mode, sl_by_seat)
             for act in legal_actions_list
         ]
+        resolutions.append(resolved)
+        for l_seat, b_score in resolved:
+            if l_seat is None or b_score <= 0 or (w_idx, l_seat) in game_index:
+                continue
+            game_index[w_idx, l_seat] = len(games)
+            games.append({
+                "landlord": sorted(hands17[l_seat] + w["bottom"]),
+                "landlord_down": list(hands17[(l_seat + 1) % 3]),
+                "landlord_up": list(hands17[(l_seat + 2) % 3]),
+            })
+            bottoms.append(w["bottom"])
 
-        rollout_cache: dict[int, tuple[str, int, int, int]] = {}
+    outcomes = _simulate_games(
+        worlds=games,
+        three_landlord_cards=bottoms,
+        first_actions=None,
+        registry=reg,
+        start_pos="landlord",
+        played_cards={p: [] for p in POSITIONS},
+        action_seq=[],
+        last_move=[],
+        last_move_pos=None,
+        bomb_count=0,
+        landlord_moves_count=0,
+        peasant_moves_count=0,
+        rollout_policy="adp",
+    )
+
+    per_world_out: list[list[tuple[float, float, float]]] = []
+    for w_idx, resolved in enumerate(resolutions):
         world_metrics: list[tuple[float, float, float]] = []
-
-        for l_seat, b_score in resolutions:
+        for l_seat, b_score in resolved:
             if l_seat is None or b_score <= 0:
                 world_metrics.append((0.0, 0.0, 0.0))
                 continue
-
-            outcome = rollout_cache.get(l_seat)
-            if outcome is None:
-                down_seat = (l_seat + 1) % 3
-                up_seat = (l_seat + 2) % 3
-                play_world = {
-                    "landlord": sorted(hands17[l_seat] + bottom),
-                    "landlord_down": list(hands17[down_seat]),
-                    "landlord_up": list(hands17[up_seat]),
-                }
-                outcome = _simulate_rollout_outcome(
-                    world=play_world,
-                    start_pos="landlord",
-                    three_landlord_cards=bottom,
-                    played_cards=empty_played,
-                    action_seq=[],
-                    last_move=[],
-                    last_move_pos=None,
-                    bomb_count=0,
-                    landlord_moves_count=0,
-                    peasant_moves_count=0,
-                    first_action=None,
-                    registry=reg,
-                    rollout_policy="adp",
-                )
-                rollout_cache[l_seat] = outcome
-                rollouts_executed += 1
-
-            my_role = _seat_to_role(my_seat, l_seat)
-            sc = _score_outcome_for_pos(outcome, my_role, b_score, default_mult, None)
-            win = 1.0 if sc > 0.0 else 0.0
-            is_l = 1.0 if my_seat == l_seat else 0.0
-            world_metrics.append((sc, win, is_l))
-
+            outcome = outcomes[game_index[w_idx, l_seat]]
+            sc = _score_outcome_for_pos(
+                outcome, _seat_to_role(my_seat, l_seat), b_score, default_mult, None
+            )
+            world_metrics.append((sc, 1.0 if sc > 0.0 else 0.0, 1.0 if my_seat == l_seat else 0.0))
         per_world_out.append(world_metrics)
 
-    return per_world_out, rollouts_executed
+    return per_world_out, len(games)
 
 
 def search_bid(
@@ -1631,63 +1636,22 @@ def search_bid(
         world_idx += k
         return chunk
 
-    if pool is not None:
-        worlds_per_task = 2 if rem_sec < 4.0 else 4
-        in_flight: dict[Any, int] = {}
-
-        for _ in range(workers):
-            if time.perf_counter() >= deadline - 0.05:
-                break
-            chunk = _next_bid_worlds(worlds_per_task)
-            fut = pool.submit(
-                _eval_bid_world_batch,
-                my_seat,
-                my_sl,
-                parsed_history,
-                rule_norm,
-                legal_acts,
-                chunk,
-            )
-            in_flight[fut] = len(chunk)
-
-        while in_flight:
-            for fut in as_completed(list(in_flight.keys())):
-                per_world_metrics, n_rollouts = fut.result()
-                del in_flight[fut]
-                simulations_run += n_rollouts
-                for wm in per_world_metrics:
-                    worlds_evaluated += 1
-                    for i, (sc, win, is_l) in enumerate(wm):
-                        sum_adp[i] += sc
-                        sum_win[i] += win
-                        sum_landlord[i] += is_l
-
-                if time.perf_counter() < deadline - 0.12:
-                    chunk = _next_bid_worlds(worlds_per_task)
-                    nfut = pool.submit(
-                        _eval_bid_world_batch,
-                        my_seat,
-                        my_sl,
-                        parsed_history,
-                        rule_norm,
-                        legal_acts,
-                        chunk,
-                    )
-                    in_flight[nfut] = len(chunk)
-                break
-    else:
-        while time.perf_counter() < deadline:
-            chunk = _next_bid_worlds(1)
-            per_world_metrics, n_rollouts = _eval_bid_world_batch(
-                my_seat, my_sl, parsed_history, rule_norm, legal_acts, chunk, registry=registry
-            )
-            simulations_run += n_rollouts
-            for wm in per_world_metrics:
-                worlds_evaluated += 1
-                for i, (sc, win, is_l) in enumerate(wm):
-                    sum_adp[i] += sc
-                    sum_win[i] += win
-                    sum_landlord[i] += is_l
+    for per_world_metrics, n_rollouts in _run_until_deadline(
+        fn=_eval_bid_world_batch,
+        make_args=lambda chunk: (my_seat, my_sl, parsed_history, rule_norm, legal_acts, chunk),
+        next_worlds=_next_bid_worlds,
+        pool=pool,
+        workers=workers,
+        deadline=deadline,
+        registry=registry,
+    ):
+        simulations_run += n_rollouts
+        for wm in per_world_metrics:
+            worlds_evaluated += 1
+            for i, (sc, win, is_l) in enumerate(wm):
+                sum_adp[i] += sc
+                sum_win[i] += win
+                sum_landlord[i] += is_l
 
     cands_out = []
     for i, act in enumerate(legal_acts):
@@ -1835,32 +1799,16 @@ def search_double(
 
     all_outcomes: list[tuple[str, int, int, int]] = []
 
-    if pool is not None:
-        worlds_per_task = 4 if rem_sec < 4.0 else 6
-        in_flight: dict[Any, int] = {}
-
-        for _ in range(workers):
-            if time.perf_counter() >= deadline - 0.05:
-                break
-            chunk = _next_worlds(worlds_per_task)
-            fut = pool.submit(_eval_double_world_batch, state_payload, chunk)
-            in_flight[fut] = len(chunk)
-
-        while in_flight:
-            for fut in as_completed(list(in_flight.keys())):
-                batch_outcomes = fut.result()
-                del in_flight[fut]
-                all_outcomes.extend(batch_outcomes)
-
-                if time.perf_counter() < deadline - 0.12:
-                    chunk = _next_worlds(worlds_per_task)
-                    nfut = pool.submit(_eval_double_world_batch, state_payload, chunk)
-                    in_flight[nfut] = len(chunk)
-                break
-    else:
-        while time.perf_counter() < deadline:
-            chunk = _next_worlds(1)
-            all_outcomes.extend(_eval_double_world_batch(state_payload, chunk, registry=registry))
+    for batch_outcomes in _run_until_deadline(
+        fn=_eval_double_world_batch,
+        make_args=lambda chunk: (state_payload, chunk),
+        next_worlds=_next_worlds,
+        pool=pool,
+        workers=workers,
+        deadline=deadline,
+        registry=registry,
+    ):
+        all_outcomes.extend(batch_outcomes)
 
     n_worlds = len(all_outcomes)
     if n_worlds == 0:

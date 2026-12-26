@@ -8,12 +8,17 @@ Auto-loads `libendgame.dylib` on macOS and `libendgame.so` on Linux.
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
+
+import numpy as np
+
+logger = logging.getLogger("doudizhu_ai.endgame")
 
 POS_TO_INT: dict[str, int] = {
     "landlord": 0,
@@ -107,6 +112,15 @@ def _load_library() -> ctypes.CDLL:
             c_i32_p, ctypes.c_int32,  # out_offsets, out_moves_cap
         ]
         lib.generate_legal_moves_c.restype = ctypes.c_int32
+
+        # Absent from libraries built before it was added.
+        if hasattr(lib, "generate_legal_moves_batch_c"):
+            lib.generate_legal_moves_batch_c.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32,  # hands, lasts, n_games
+                ctypes.c_void_p, ctypes.c_int32,  # out, out_cap (rows)
+                ctypes.c_void_p,                  # offsets
+            ]
+            lib.generate_legal_moves_batch_c.restype = ctypes.c_int32
 
         lib.solve_endgame.argtypes = [
             c_i32_p, ctypes.c_int32,  # hand0, len0
@@ -203,6 +217,44 @@ def generate_legal_moves_cpp(
             e = out_offsets[i + 1]
             moves.append([out_cards[j] for j in range(s, e)])
         return moves
+
+
+_BATCH_WARNED = False
+
+
+def generate_legal_moves_batch(
+    hands: np.ndarray, lasts: np.ndarray
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Legal moves for many games, as rank counts.
+
+    `hands` and `lasts` are (G, 15) counts; an all-zero `lasts` row means leading freely.
+    Returns `(moves, offsets)` where game g owns `moves[offsets[g]:offsets[g + 1]]`, or None
+    when the C++ library is missing or too old, so the caller can use the Python generator.
+    """
+    global _BATCH_WARNED
+    try:
+        fn = _load_library().generate_legal_moves_batch_c
+    except (OSError, AttributeError):
+        if not _BATCH_WARNED:
+            _BATCH_WARNED = True
+            logger.warning(
+                "C++ batch move generator unavailable; using Python. Run `make -C cpp` to build it."
+            )
+        return None
+    hands_u8 = np.ascontiguousarray(hands, dtype=np.uint8)
+    lasts_u8 = np.ascontiguousarray(lasts, dtype=np.uint8)
+    offsets = np.empty(len(hands_u8) + 1, dtype=np.int32)
+    cap = 64 * len(hands_u8) + 1024
+    while True:
+        out = np.empty((cap, 15), dtype=np.uint8)
+        n = fn(hands_u8.ctypes.data, lasts_u8.ctypes.data, len(hands_u8),
+               out.ctypes.data, cap, offsets.ctypes.data)
+        if n == -2:
+            cap *= 4
+            continue
+        if n < 0:
+            raise ValueError(f"Invalid input to generate_legal_moves_batch_c (rc={n})")
+        return out[:n].astype(np.int16), offsets
 
 
 def solve_perfect_endgame(
