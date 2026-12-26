@@ -271,6 +271,93 @@ def _gather_batch(
     )
 
 
+class AdpGpuTeacher:
+    """Bit-exact GPU DouZero-ADP teacher for on-the-fly Dual-Teacher Classic-ADP distillation."""
+
+    def __init__(self, seat_id: int, device: torch.device) -> None:
+        from doudizhu_ai.models import ModelRegistry
+
+        self.seat_id = seat_id
+        self.device = device
+        self.deck = torch.tensor([4] * 13 + [1, 1], dtype=torch.int16, device=device)
+        self.therm = torch.tensor(
+            [[c > j for j in range(4)] for c in range(5)], dtype=torch.float32, device=device
+        )
+        reg = ModelRegistry()
+        self.model = reg.load_adp()[SEATS[seat_id]].to(device).eval()
+        for p in self.model.parameters():
+            p.requires_grad = False
+        self.scale = 4.0 if seat_id == 0 else 2.0
+
+    def _cards54(self, c: torch.Tensor) -> torch.Tensor:
+        cl = torch.clamp(c.long(), 0, 4)
+        sh = cl.shape[:-1]
+        out = torch.empty(sh + (54,), dtype=torch.float32, device=self.device)
+        out[..., :52] = self.therm[cl[..., :13]].reshape(sh + (52,))
+        out[..., 52:] = c[..., 13:].float()
+        return out
+
+    def _oh(self, n: torch.Tensor, size: int) -> torch.Tensor:
+        out = torch.zeros((n.shape[0], size), dtype=torch.float32, device=self.device)
+        valid = (n >= 1) & (n <= size)
+        rows = torch.nonzero(valid, as_tuple=False).squeeze(-1)
+        if rows.numel() > 0:
+            out[rows, n[rows].long() - 1] = 1.0
+        return out
+
+    def _oh_bomb(self, b: torch.Tensor) -> torch.Tensor:
+        out = torch.zeros((b.shape[0], 15), dtype=torch.float32, device=self.device)
+        idx = torch.clamp(b.long(), 0, 14)
+        out[torch.arange(b.shape[0], device=self.device), idx] = 1.0
+        return out
+
+    @torch.inference_mode()
+    def score_scaled(
+        self,
+        hand: torch.Tensor,
+        played: torch.Tensor,
+        last: torch.Tensor,
+        last_by: torch.Tensor,
+        seq15: torch.Tensor,
+        left: torch.Tensor,
+        bombs: torch.Tensor,
+        moves: torch.Tensor,
+        owner: torch.Tensor,
+    ) -> torch.Tensor:
+        b = hand.shape[0]
+        hand_i = hand.to(torch.int16)
+        played_i = played.to(torch.int16)
+        other_i = torch.clamp(self.deck - hand_i - played_i.sum(dim=1), 0, 4)
+        z = self._cards54(seq15.to(torch.int16)).reshape(b, 5, 162)
+        if self.seat_id == 0:
+            x_na = torch.cat([
+                self._cards54(hand_i), self._cards54(other_i), self._cards54(last.to(torch.int16)),
+                self._cards54(played_i[:, 2]), self._cards54(played_i[:, 1]),
+                self._oh(left[:, 2], 17), self._oh(left[:, 1], 17), self._oh_bomb(bombs),
+            ], dim=-1)
+        else:
+            mate = 2 if self.seat_id == 1 else 1
+            lb_i = last_by.to(torch.int16)
+            x_na = torch.cat([
+                self._cards54(hand_i), self._cards54(other_i),
+                self._cards54(played_i[:, 0]), self._cards54(played_i[:, mate]),
+                self._cards54(last.to(torch.int16)),
+                self._cards54(lb_i[:, 0]), self._cards54(lb_i[:, mate]),
+                self._oh(left[:, 0], 20), self._oh(left[:, mate], 17), self._oh_bomb(bombs),
+            ], dim=-1)
+        lstm_o, _ = self.model.lstm(z)
+        h_s = lstm_o[:, -1, :].index_select(0, owner)
+        x_full = torch.cat([x_na.index_select(0, owner), self._cards54(moves.to(torch.int16))], dim=-1)
+        h = F.relu(self.model.dense1(torch.cat([h_s, x_full], dim=-1)))
+        h = F.relu(self.model.dense2(h))
+        h = F.relu(self.model.dense3(h))
+        h = F.relu(self.model.dense4(h))
+        h = F.relu(self.model.dense5(h))
+        raw = self.model.dense6(h).squeeze(-1)
+        # Soft-bounded Classic-ADP score mapped onto ResNet_8x scale ([-2.5, +2.5])
+        return 2.5 * torch.tanh(raw / (2.5 * self.scale))
+
+
 def _segmented_kl_loss(
     pred_8x: torch.Tensor,
     target_8x: torch.Tensor,
@@ -411,6 +498,8 @@ def main() -> int:
     parser.add_argument("--tau-broad", type=float, default=0.20)
     parser.add_argument("--w-broad", type=float, default=0.5)
     parser.add_argument("--w-mse", type=float, default=1.0)
+    parser.add_argument("--adp-weight", type=float, default=0.0)
+    parser.add_argument("--adp-bomb-weight", type=float, default=0.45)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -460,6 +549,9 @@ def main() -> int:
     print(f"Model params: {n_params:,} ({n_params * 4 / 1e6:.2f} MB fp32, {n_params * 2 / 1e6:.2f} MB fp16)", flush=True)
 
     enc = GpuEncoder(device)
+    adp_teacher = AdpGpuTeacher(seat_id, device) if args.adp_weight > 0.0 else None
+    if adp_teacher is not None:
+        print(f"Dual-Teacher Classic-ADP enabled: w={args.adp_weight:.2f}, bomb_w={args.adp_bomb_weight:.2f}", flush=True)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     steps_per_epoch = math.ceil(train_ds.n_states / args.batch_size)
     total_steps = steps_per_epoch * args.epochs
@@ -505,6 +597,19 @@ def main() -> int:
                 hand, played, last, last_by, seq15, left, bombs, moves, owner, bottom=bot_t
             )
             target_8x = scores_t * 8.0
+            if adp_teacher is not None:
+                adp_8x = adp_teacher.score_scaled(
+                    hand, played, last, last_by, seq15, left, bombs, moves, owner
+                )
+                has_bomb = (bombs.index_select(0, owner) > 0) | (moves.max(dim=1).values == 4) | (
+                    (moves[:, 13] > 0) & (moves[:, 14] > 0)
+                )
+                w_a = torch.where(
+                    has_bomb,
+                    torch.full_like(target_8x, args.adp_bomb_weight),
+                    torch.full_like(target_8x, args.adp_weight),
+                )
+                target_8x = (1.0 - w_a) * target_8x + w_a * adp_8x
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=torch.float16, enabled=(device.type == "cuda")):

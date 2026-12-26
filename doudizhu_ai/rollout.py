@@ -348,7 +348,9 @@ def _choose(
         cand = moves[~done[owner]]
         sizes = counts[q]
         if policy == "student_top4_resnet":
-            chosen[q] = _choose_student_top4_resnet(g, seat, q, cand, sizes, registry)
+            chosen[q] = _choose_student_top4_resnet(g, seat, q, cand, sizes, registry, margin_8x=0.30, top_k=4)
+        elif policy == "student_top3_resnet":
+            chosen[q] = _choose_student_top4_resnet(g, seat, q, cand, sizes, registry, margin_8x=0.18, top_k=3)
         else:
             values = _score(g, seat, q, cand, np.repeat(np.arange(len(q)), sizes), registry, policy)
             start = 0
@@ -367,6 +369,14 @@ def _resolve_step_policy(rollout_policy: str, ply: int) -> str:
         return "student_top4_resnet" if ply <= 2 else "student"
     if rollout_policy == "student_top4_all":
         return "student_top4_resnet"
+    if rollout_policy == "student_top3_hybrid":
+        return "student_top3_resnet" if ply <= 2 else "student"
+    if rollout_policy == "student_top3_ply4":
+        return "student_top3_resnet" if ply <= 4 else "student"
+    if rollout_policy == "student_top3_ply6":
+        return "student_top3_resnet" if ply <= 6 else "student"
+    if rollout_policy == "student_top3_all":
+        return "student_top3_resnet"
     if rollout_policy == "hybrid_student":
         return "resnet" if ply <= 2 else "student"
     if rollout_policy == "hybrid_student_1":

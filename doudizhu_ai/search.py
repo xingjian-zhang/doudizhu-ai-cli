@@ -281,12 +281,14 @@ def _choose_rollout_action(
     if rollout_policy == "student":
         return registry.best_action_student(sim_state, actions)
 
-    if rollout_policy == "student_top4_resnet":
+    if rollout_policy in ("student_top4_resnet", "student_top3_resnet"):
+        margin = 0.30 if rollout_policy == "student_top4_resnet" else 0.18
+        tk = 4 if rollout_policy == "student_top4_resnet" else 3
         scored_s = registry.score_actions_student(sim_state, actions)
         order = sorted(range(len(scored_s)), key=lambda i: (-scored_s[i][1], i))
-        if len(order) == 1 or (scored_s[order[0]][1] - scored_s[order[1]][1]) >= 0.30:
+        if len(order) == 1 or (scored_s[order[0]][1] - scored_s[order[1]][1]) >= margin:
             return scored_s[order[0]][0]
-        top_acts = [scored_s[i][0] for i in order[:4]]
+        top_acts = [scored_s[i][0] for i in order[:tk]]
         scored_r = registry.score_actions_resnet(sim_state, top_acts)
         return max(scored_r, key=lambda x: x[1])[0]
 
@@ -361,6 +363,14 @@ def _simulate_rollout_outcome(
                     step_policy = "student_top4_resnet" if ply <= 2 else "student"
                 elif rollout_policy == "student_top4_all":
                     step_policy = "student_top4_resnet"
+                elif rollout_policy == "student_top3_hybrid":
+                    step_policy = "student_top3_resnet" if ply <= 2 else "student"
+                elif rollout_policy == "student_top3_ply4":
+                    step_policy = "student_top3_resnet" if ply <= 4 else "student"
+                elif rollout_policy == "student_top3_ply6":
+                    step_policy = "student_top3_resnet" if ply <= 6 else "student"
+                elif rollout_policy == "student_top3_all":
+                    step_policy = "student_top3_resnet"
                 elif rollout_policy == "hybrid_student":
                     step_policy = "resnet" if ply <= 2 else "student"
                 elif rollout_policy == "hybrid_student_1":
@@ -558,6 +568,7 @@ def _eval_play_world_batch(
     elif rollout_policy in (
         "student", "hybrid_student", "hybrid_student_1",
         "student_top4_hybrid", "student_top4_all",
+        "student_top3_hybrid", "student_top3_ply4", "student_top3_ply6", "student_top3_all",
     ):
         eff_policy = rollout_policy if reg.has_student() else (
             "adp" if rollout_policy == "student" else "hybrid"
@@ -1230,7 +1241,9 @@ def search_play(
     raw_wps = [sum_win[i] / max(1, rollout_counts[i]) for i in range(num_cands)]
     prior_adps = [cand_base_scores[i] * resnet_to_adp for i in range(num_cands)]
     w_count = len(world_scores_matrix)
-    prior_n = 18.0
+    prior_alpha = float(os.environ.get("DOUDIZHU_PIMC_PRIOR_ALPHA", "0.0"))
+    prior_n = max(18.0, prior_alpha * float(w_count))
+    z_base = float(os.environ.get("DOUDIZHU_PIMC_Z_LCB", "1.85"))
     cand0_is_bomb = is_bomb_or_rocket(cand_actions[0])
 
     ranked_items = []
@@ -1254,7 +1267,7 @@ def search_play(
             post_mean_d = (w_count * mean_d + prior_n * prior_d) / (w_count + prior_n)
             post_se_d = se_d * (w_count / (w_count + prior_n))
             # Require stronger confidence to override a non-bomb with a high-variance bomb.
-            z_lcb = 2.2 if (is_bomb_or_rocket(cand_actions[i]) and not cand0_is_bomb) else 1.85
+            z_lcb = max(2.2, z_base + 0.35) if (is_bomb_or_rocket(cand_actions[i]) and not cand0_is_bomb) else z_base
             lcb = post_mean_d - z_lcb * post_se_d
             rank_key = lcb if lcb > 0.0 else (-1e-3 + lcb)
 
