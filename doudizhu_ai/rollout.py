@@ -287,48 +287,6 @@ def _score(
     return out.view(-1).numpy()
 
 
-def _choose_student_top4_resnet(
-    g: _Games, seat: int, q: np.ndarray, cand: np.ndarray, sizes: np.ndarray,
-    registry: ModelRegistry, margin_8x: float = 0.30, top_k: int = 4,
-) -> np.ndarray:
-    """Use RolloutStudent to filter to Top-K (skipping ResNet when Student margin >= margin_8x)."""
-    owner = np.repeat(np.arange(len(q)), sizes)
-    s_vals = _score(g, seat, q, cand, owner, registry, "student")
-    chosen_q = np.zeros((len(q), 15), dtype=np.int16)
-
-    need_q_idx: list[int] = []
-    need_moves: list[np.ndarray] = []
-    need_sizes: list[int] = []
-
-    start = 0
-    for idx_in_q, size in enumerate(sizes):
-        v = s_vals[start : start + size]
-        m = cand[start : start + size]
-        order = np.argsort(-v, kind="stable")
-        if size == 1 or (float(v[order[0]] - v[order[1]]) >= margin_8x):
-            chosen_q[idx_in_q] = m[order[0]]
-        else:
-            k = min(top_k, int(size))
-            need_q_idx.append(idx_in_q)
-            need_moves.append(m[order[:k]])
-            need_sizes.append(k)
-        start += int(size)
-
-    if need_q_idx:
-        sub_q = q[np.array(need_q_idx, dtype=np.int64)]
-        sub_moves = np.concatenate(need_moves, axis=0)
-        sub_sizes = np.array(need_sizes, dtype=np.int64)
-        sub_owner = np.repeat(np.arange(len(sub_q)), sub_sizes)
-        r_vals = _score(g, seat, sub_q, sub_moves, sub_owner, registry, "resnet")
-        r_start = 0
-        for idx_in_q, k in zip(need_q_idx, need_sizes):
-            best = int(r_vals[r_start : r_start + k].argmax())
-            chosen_q[idx_in_q] = sub_moves[r_start + best]
-            r_start += k
-
-    return chosen_q
-
-
 def _choose_resnet_sgt8_topk(
     g: _Games,
     seat: int,
@@ -410,11 +368,7 @@ def _choose(
     if len(q):
         cand = moves[~done[owner]]
         sizes = counts[q]
-        if policy == "student_top4_resnet":
-            chosen[q] = _choose_student_top4_resnet(g, seat, q, cand, sizes, registry, margin_8x=0.30, top_k=4)
-        elif policy == "student_top3_resnet":
-            chosen[q] = _choose_student_top4_resnet(g, seat, q, cand, sizes, registry, margin_8x=0.18, top_k=3)
-        elif policy == "resnet_sgt8_top8":
+        if policy == "resnet_sgt8_top8":
             chosen[q] = _choose_resnet_sgt8_topk(g, seat, q, cand, sizes, registry, top_k=8)
         else:
             values = _score(g, seat, q, cand, np.repeat(np.arange(len(q)), sizes), registry, policy)
@@ -430,27 +384,19 @@ def _resolve_step_policy(rollout_policy: str, ply: int) -> str:
         return "resnet"
     if rollout_policy == "student":
         return "student"
-    if rollout_policy == "student_top4_hybrid":
-        return "student_top4_resnet" if ply <= 2 else "student"
-    if rollout_policy == "student_top4_all":
-        return "student_top4_resnet"
-    if rollout_policy == "student_top3_hybrid":
-        return "student_top3_resnet" if ply <= 2 else "student"
-    if rollout_policy == "student_top3_ply4":
-        return "student_top3_resnet" if ply <= 4 else "student"
-    if rollout_policy == "student_top3_ply6":
-        return "student_top3_resnet" if ply <= 6 else "student"
-    if rollout_policy == "student_top3_all":
-        return "student_top3_resnet"
     if rollout_policy == "hybrid_student_top8":
         return "resnet_sgt8_top8" if ply <= 2 else "student"
     if rollout_policy == "hybrid_student":
         return "resnet" if ply <= 2 else "student"
-    if rollout_policy == "hybrid_student_1":
-        return "resnet" if ply <= 1 else "student"
     if rollout_policy == "hybrid":
         return "resnet" if ply <= 2 else "adp"
     return "adp"
+
+
+def _eff_bombs_from_abs_score(abs_score: int) -> int:
+    """Smallest bomb count b such that 2**b >= abs_score (preserves non-power-of-2 caps)."""
+    mult = max(1, abs_score)
+    return (mult - 1).bit_length()
 
 
 @torch.inference_mode()
@@ -505,11 +451,16 @@ def simulate_batch(
             solve_leaf = None
             solve_leaf_batch = None
 
+    leaf_failed = np.zeros(len(worlds), dtype=bool)
     for ply in range(max_plies):
         if solve_leaf is not None and ply >= 3:
             tot = g.hands.sum(axis=(1, 2))
             mn = g.hands.sum(axis=2).min(axis=1)
-            elig = np.nonzero((tot <= endgame_leaf_max_cards) & (mn <= endgame_leaf_min_hand))[0]
+            elig = np.nonzero(
+                (~leaf_failed[g.ids])
+                & (tot <= endgame_leaf_max_cards)
+                & (mn <= endgame_leaf_min_hand)
+            )[0]
             if len(elig):
                 done_mask = np.zeros(len(g.ids), dtype=bool)
                 batch_res = (
@@ -534,10 +485,11 @@ def simulate_batch(
                         if solved_b[k_i]:
                             sc_v = int(scores_b[k_i])
                             winner = "landlord" if sc_v > 0 else "peasants"
-                            mult = max(1, abs(sc_v))
-                            eff_bombs = mult.bit_length() - 1
+                            eff_bombs = _eff_bombs_from_abs_score(abs(sc_v))
                             results[g.ids[idx]] = (winner, eff_bombs, 2, 2)
                             done_mask[idx] = True
+                        else:
+                            leaf_failed[g.ids[idx]] = True
                 else:
                     for idx in elig:
                         hdict = {SEATS[p]: np.repeat(_CODES, g.hands[idx, p]).tolist() for p in range(3)}
@@ -558,10 +510,11 @@ def simulate_batch(
                         )
                         if r.solved:
                             winner = "landlord" if r.landlord_score > 0 else "peasants"
-                            mult = max(1, int(round(abs(r.landlord_score))))
-                            eff_bombs = mult.bit_length() - 1
+                            eff_bombs = _eff_bombs_from_abs_score(int(round(abs(r.landlord_score))))
                             results[g.ids[idx]] = (winner, eff_bombs, 2, 2)
                             done_mask[idx] = True
+                        else:
+                            leaf_failed[g.ids[idx]] = True
                 if done_mask.any():
                     g.keep(~done_mask)
                     if not len(g.ids):

@@ -233,8 +233,10 @@ def play_from_state(
     top_k: int,
     rng: random.Random,
     telemetry: SearchTelemetry,
+    opponent_registry: ModelRegistry | None = None,
 ) -> dict[str, Any]:
     g = start_game.clone()
+    opp_reg = opponent_registry if opponent_registry is not None else registry
     while True:
         state = g.to_state()
         is_search_turn = (
@@ -255,7 +257,7 @@ def play_from_state(
             telemetry.record(res)
             chosen = list(res["best_action"]["cards"])
         else:
-            chosen = choose_resnet_action(state, registry)
+            chosen = choose_resnet_action(state, opp_reg)
 
         winner = g.step(chosen)
         if winner is not None:
@@ -427,6 +429,8 @@ def main() -> int:
 
     rng = random.Random(args.seed)
     registry = ModelRegistry()
+    orig_registry = ModelRegistry(resnet_sft_dir="off", student_dir="off")
+    orig_registry.load_resnet()
 
     print(f"Warming up models and {args.workers}-worker spawn pool...", flush=True)
     warm_sec = warmup_pool(registry, args.workers, deals[0])
@@ -450,10 +454,10 @@ def main() -> int:
         for i in range(args.deals):
             g0 = game_from_deal(deals[i])
             r_ll = play_from_state(
-                g0, "landlord", registry, args.budget, args.workers, args.top_k, rng, full_tel
+                g0, "landlord", registry, args.budget, args.workers, args.top_k, rng, full_tel, orig_registry
             )
             r_fm = play_from_state(
-                g0, "peasants", registry, args.budget, args.workers, args.top_k, rng, full_tel
+                g0, "peasants", registry, args.budget, args.workers, args.top_k, rng, full_tel, orig_registry
             )
             full_ll.append(r_ll)
             full_fm.append(r_fm)
@@ -487,7 +491,7 @@ def main() -> int:
             flush=True,
         )
         puzzles = extract_endgame_states(
-            endgame_pool, args.deals, args.endgame_max_cards, registry
+            endgame_pool, args.deals, args.endgame_max_cards, orig_registry
         )
         avg_cards = statistics.mean(
             sum(len(g.hands[p]) for p in POSITIONS) for _, g in puzzles
@@ -506,10 +510,10 @@ def main() -> int:
 
         for idx, (src_deal_idx, eg_game) in enumerate(puzzles):
             r_ll = play_from_state(
-                eg_game, "landlord", registry, args.endgame_budget, args.workers, args.top_k, rng, eg_tel
+                eg_game, "landlord", registry, args.endgame_budget, args.workers, args.top_k, rng, eg_tel, orig_registry
             )
             r_fm = play_from_state(
-                eg_game, "peasants", registry, args.endgame_budget, args.workers, args.top_k, rng, eg_tel
+                eg_game, "peasants", registry, args.endgame_budget, args.workers, args.top_k, rng, eg_tel, orig_registry
             )
             eg_ll.append(r_ll)
             eg_fm.append(r_fm)

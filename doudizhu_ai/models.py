@@ -578,6 +578,8 @@ class ModelRegistry:
         )
         if resnet_sft_dir is not None:
             sft_raw = str(resnet_sft_dir)
+        elif resnet_dir is not None:
+            sft_raw = "off"
         else:
             sft_raw = os.environ.get("DOUDIZHU_RESNET_SFT_DIR", "").strip()
         if sft_raw.lower() in ("off", "none", "disabled"):
@@ -612,14 +614,23 @@ class ModelRegistry:
             self.bid_double_dir = Path(bd_raw)
         else:
             self.bid_double_dir = _LOCAL_WEIGHTS_DIR / "bid_double"
-        self.student_dir = (
-            Path(student_dir)
-            if student_dir is not None
-            else _resolve_default_path(
-                "DOUDIZHU_STUDENT_DIR",
-                _LOCAL_WEIGHTS_DIR / "student",
-                _LOCAL_WEIGHTS_DIR / "student",
-            )
+        if student_dir is not None:
+            stu_raw = str(student_dir)
+        else:
+            stu_raw = os.environ.get("DOUDIZHU_STUDENT_DIR", "").strip()
+        if stu_raw.lower() in ("off", "none", "disabled"):
+            self.student_dir: Path | None = None
+        elif stu_raw:
+            self.student_dir = Path(stu_raw)
+        else:
+            self.student_dir = _LOCAL_WEIGHTS_DIR / "student"
+
+        self._has_student: bool = self.student_dir is not None and all(
+            (self.student_dir / f"{pos}.ckpt").is_file() for pos in POSITIONS
+        )
+        self._has_bid_double: bool = self.bid_double_dir is not None and (
+            (self.bid_double_dir / "bid17.ckpt").is_file()
+            and (self.bid_double_dir / "double20.ckpt").is_file()
         )
 
         self._resnet: dict[str, ResnetModel] | None = None
@@ -694,11 +705,13 @@ class ModelRegistry:
 
     def has_student(self) -> bool:
         """Return True when all three seat checkpoints for the Rollout Student exist."""
-        return all((self.student_dir / f"{pos}.ckpt").is_file() for pos in POSITIONS)
+        return self._has_student
 
     def load_student(self) -> dict[str, nn.Module]:
         if self._student is not None:
             return self._student
+        if self.student_dir is None:
+            raise FileNotFoundError("RolloutStudentNet is disabled (student_dir is None)")
         from doudizhu_ai.rollout_student import RolloutStudentNet
 
         models: dict[str, nn.Module] = {}
@@ -739,12 +752,7 @@ class ModelRegistry:
 
     def has_bid_double(self) -> bool:
         """Return True if Classic-Mode Bid17Net & Double20Net weights are enabled and present."""
-        if self.bid_double_dir is None:
-            return False
-        return (
-            (self.bid_double_dir / "bid17.ckpt").is_file()
-            and (self.bid_double_dir / "double20.ckpt").is_file()
-        )
+        return self._has_bid_double
 
     def load_bid17(self) -> Bid17Net:
         if self._bid17 is not None:

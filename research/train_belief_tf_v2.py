@@ -3,7 +3,6 @@
 
 Trains on all 5.64M states (pool_v1 + belief_pool_v2 + belief_pool_resnet, strictly holding out
 the last 4 shards of pool_v1 = val_mix and last 4 shards of belief_pool_resnet = val_res).
-Metrics match `research/train_belief_ar_v3.py` bit-for-bit for exact apples-to-apples comparison.
 """
 
 from __future__ import annotations

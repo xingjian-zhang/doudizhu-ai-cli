@@ -112,9 +112,6 @@ def _worker_init(registry_kwargs: dict[str, Any], preload_policy: str) -> None:
     reg = _MR(**registry_kwargs) if registry_kwargs else _MR()
     reg.load_adp()
     reg.load_resnet()
-    if reg.has_bid_double():
-        reg.load_bid17()
-        reg.load_double20()
     if reg.has_student():
         reg.load_student()
     _ = preload_policy
@@ -124,10 +121,13 @@ def _worker_init(registry_kwargs: dict[str, Any], preload_policy: str) -> None:
 def _extract_registry_kwargs(registry: ModelRegistry) -> dict[str, Any]:
     """Extract checkpoint path overrides from a ModelRegistry for worker processes."""
     kwargs: dict[str, Any] = {}
-    for attr in ("resnet_dir", "adp_dir", "bid_sl_path", "student_dir"):
+    for attr in ("resnet_dir", "adp_dir", "bid_sl_path"):
         val = getattr(registry, attr, None)
         if val is not None:
             kwargs[attr] = str(val)
+    if hasattr(registry, "student_dir"):
+        stu = getattr(registry, "student_dir")
+        kwargs["student_dir"] = "off" if stu is None else str(stu)
     if hasattr(registry, "bid_double_dir"):
         bd = getattr(registry, "bid_double_dir")
         kwargs["bid_double_dir"] = "off" if bd is None else str(bd)
@@ -284,16 +284,15 @@ def _choose_rollout_action(
     if rollout_policy == "student":
         return registry.best_action_student(sim_state, actions)
 
-    if rollout_policy in ("student_top4_resnet", "student_top3_resnet"):
-        margin = 0.30 if rollout_policy == "student_top4_resnet" else 0.18
-        tk = 4 if rollout_policy == "student_top4_resnet" else 3
-        scored_s = registry.score_actions_student(sim_state, actions)
-        order = sorted(range(len(scored_s)), key=lambda i: (-scored_s[i][1], i))
-        if len(order) == 1 or (scored_s[order[0]][1] - scored_s[order[1]][1]) >= margin:
-            return scored_s[order[0]][0]
-        top_acts = [scored_s[i][0] for i in order[:tk]]
-        scored_r = registry.score_actions_resnet(sim_state, top_acts)
-        return max(scored_r, key=lambda x: x[1])[0]
+    if rollout_policy == "resnet_sgt8_top8":
+        if registry.has_student() and len(actions) > 8:
+            scored_s = registry.score_actions_student(sim_state, actions)
+            order = sorted(range(len(scored_s)), key=lambda i: (-scored_s[i][1], i))
+            top_acts = [scored_s[i][0] for i in order[:8]]
+            scored_r = registry.score_actions_resnet(sim_state, top_acts)
+            return max(scored_r, key=lambda x: x[1])[0]
+        scored = registry.score_actions_resnet(sim_state, actions)
+        return max(scored, key=lambda x: x[1])[0]
 
     return registry.best_action_adp(sim_state, actions)
 
@@ -313,6 +312,9 @@ def _simulate_rollout_outcome(
     registry: ModelRegistry,
     rollout_policy: str = "adp",
     max_plies: int = 200,
+    endgame_leaf_max_cards: int = 0,
+    endgame_leaf_min_hand: int = 0,
+    max_multiplier: int = 0,
 ) -> tuple[str, int, int, int]:
     """Play a sampled world to terminal and return `(winner_pos, bomb_count, L_moves, P_moves)`.
 
@@ -330,6 +332,17 @@ def _simulate_rollout_outcome(
     l_moves = landlord_moves_count
     p_moves = peasant_moves_count
 
+    solve_leaf = None
+    if endgame_leaf_max_cards > 0:
+        try:
+            from doudizhu_ai.endgame import _load_library, solve_perfect_endgame
+            from doudizhu_ai.rollout import _eff_bombs_from_abs_score
+
+            _load_library()
+            solve_leaf = solve_perfect_endgame
+        except Exception:
+            solve_leaf = None
+
     sim_state = GameState(
         position=pos,
         hand=hands[pos],
@@ -344,7 +357,31 @@ def _simulate_rollout_outcome(
         peasant_moves_count=p_moves,
     )
 
+    leaf_failed = False
     for ply in range(max_plies):
+        if solve_leaf is not None and ply >= 3 and not leaf_failed:
+            tot_cards = cards_left["landlord"] + cards_left["landlord_down"] + cards_left["landlord_up"]
+            min_hand = min(cards_left["landlord"], cards_left["landlord_down"], cards_left["landlord_up"])
+            if tot_cards <= endgame_leaf_max_cards and min_hand <= endgame_leaf_min_hand:
+                r = solve_leaf(
+                    hands=hands,
+                    current_pos=pos,
+                    last_move=cur_last,
+                    last_move_pos=cur_last_pos,
+                    bomb_count=bombs,
+                    landlord_moves=l_moves,
+                    peasant_moves=p_moves,
+                    base_score=1,
+                    max_multiplier=max_multiplier,
+                    max_nodes=30_000,
+                    time_limit_ms=5,
+                )
+                if r.solved:
+                    winner = "landlord" if r.landlord_score > 0 else "peasants"
+                    eff_bombs = _eff_bombs_from_abs_score(int(round(abs(r.landlord_score))))
+                    return winner, eff_bombs, 2, 2
+                leaf_failed = True
+
         if ply == 0 and first_action is not None:
             chosen = sorted(first_action)
         else:
@@ -362,22 +399,10 @@ def _simulate_rollout_outcome(
             else:
                 if rollout_policy == "hybrid":
                     step_policy = "resnet" if ply <= 2 else "adp"
-                elif rollout_policy == "student_top4_hybrid":
-                    step_policy = "student_top4_resnet" if ply <= 2 else "student"
-                elif rollout_policy == "student_top4_all":
-                    step_policy = "student_top4_resnet"
-                elif rollout_policy == "student_top3_hybrid":
-                    step_policy = "student_top3_resnet" if ply <= 2 else "student"
-                elif rollout_policy == "student_top3_ply4":
-                    step_policy = "student_top3_resnet" if ply <= 4 else "student"
-                elif rollout_policy == "student_top3_ply6":
-                    step_policy = "student_top3_resnet" if ply <= 6 else "student"
-                elif rollout_policy == "student_top3_all":
-                    step_policy = "student_top3_resnet"
                 elif rollout_policy == "hybrid_student":
                     step_policy = "resnet" if ply <= 2 else "student"
-                elif rollout_policy == "hybrid_student_1":
-                    step_policy = "resnet" if ply <= 1 else "student"
+                elif rollout_policy == "hybrid_student_top8":
+                    step_policy = "resnet_sgt8_top8" if ply <= 2 else "student"
                 else:
                     step_policy = rollout_policy
                 chosen = _choose_rollout_action(sim_state, actions, registry, step_policy)
@@ -465,6 +490,9 @@ def _simulate_games(
             three_landlord_cards=three_landlord_cards[i],
             first_action=first_actions[i] if first_actions is not None else None,
             registry=registry,
+            endgame_leaf_max_cards=endgame_leaf_max_cards,
+            endgame_leaf_min_hand=endgame_leaf_min_hand,
+            max_multiplier=max_multiplier,
             **shared,
         )
         for i, world in enumerate(worlds)
@@ -574,11 +602,7 @@ def _eval_play_world_batch(
         eff_policy = "resnet"
     elif rollout_policy == "adp_fast":
         eff_policy = "adp"
-    elif rollout_policy in (
-        "student", "hybrid_student", "hybrid_student_top8", "hybrid_student_1",
-        "student_top4_hybrid", "student_top4_all",
-        "student_top3_hybrid", "student_top3_ply4", "student_top3_ply6", "student_top3_all",
-    ):
+    elif rollout_policy in ("student", "hybrid_student", "hybrid_student_top8"):
         eff_policy = rollout_policy if reg.has_student() else (
             "adp" if rollout_policy == "student" else "hybrid"
         )
@@ -586,10 +610,7 @@ def _eval_play_world_batch(
         # Default "adp" rollout:
         #   - Plies 0..2: exact Shared-State FastResnet (Student Top-8 pre-filter ONLY on >8-move leads)
         #   - Plies 3+: Dual-Teacher Classic-ADP Student (+ batched C++ endgame leaf <=16 on Landlord).
-        if reg.has_student():
-            eff_policy = os.environ.get("DOUDIZHU_ROLLOUT_MODE", "hybrid_student_top8")
-        else:
-            eff_policy = "hybrid"
+        eff_policy = "hybrid_student_top8" if reg.has_student() else "hybrid"
 
     eg_leaf_max = int(state_payload.get("endgame_leaf_max_cards", 0))
     eg_leaf_min = int(state_payload.get("endgame_leaf_min_hand", 0))
@@ -960,15 +981,9 @@ def search_play(
         # Sample stratified endgame world batch (zero-bias 2-level RJ/BJ stratification
         # on the single endgame batch: 24w consensus early-stop, 48w normal cap, up to 96w on razor-close splits).
         max_endgame_worlds = 96 if budget_sec >= 0.8 else 48
-        prev_strat = os.environ.get("DOUDIZHU_BELIEF_STRATIFIED")
-        os.environ["DOUDIZHU_BELIEF_STRATIFIED"] = "1"
-        try:
-            eg_worlds, belief_info = sample_determinizations(state, max_endgame_worlds, rng=rng)
-        finally:
-            if prev_strat is None:
-                os.environ.pop("DOUDIZHU_BELIEF_STRATIFIED", None)
-            else:
-                os.environ["DOUDIZHU_BELIEF_STRATIFIED"] = prev_strat
+        eg_worlds, belief_info = sample_determinizations(
+            state, max_endgame_worlds, rng=rng, stratified=True
+        )
 
         eg_sum_score = [0.0] * eg_num_cands
         eg_sum_win = [0.0] * eg_num_cands
@@ -1128,13 +1143,16 @@ def search_play(
             #     by eg_z when imperfect-information PIMC independently agrees (>+0.5 sigma).
             if mode != "endgame" and _is_real_registry(registry) and len(ranked_items) >= 2:
                 def _verify_endgame_pair_pimc(alt_cards: list[int], ver_sec: float) -> tuple[float, float, int]:
-                    ver_end = min(deadline - 0.02, time.perf_counter() + ver_sec)
-                    if ver_end <= time.perf_counter() + 0.02:
+                    if deadline - time.perf_counter() <= 0.04:
                         return 0.0, 1.0, 0
-                    registry.load_adp()
                     registry.load_resnet()
                     if registry.has_student():
                         registry.load_student()
+                    else:
+                        registry.load_adp()
+                    ver_end = min(deadline - 0.02, time.perf_counter() + ver_sec)
+                    if ver_end <= time.perf_counter() + 0.02:
+                        return 0.0, 1.0, 0
                     ver_payload = {
                         "position": state.position,
                         "three_landlord_cards": list(state.three_landlord_cards),
@@ -1287,7 +1305,6 @@ def search_play(
     rollout_counts = [0] * num_cands
     diffs_vs_0: list[list[float]] = [[] for _ in range(num_cands)]
     wp_diffs_vs_0: list[list[float]] = [[] for _ in range(num_cands)]
-    wp0_history: list[float] = []
     worlds_evaluated = 0
     simulations_run = 0
 
@@ -1364,7 +1381,6 @@ def search_play(
             sum_score[0] += sc0
             sum_win[0] += wp0
             rollout_counts[0] += 1
-            wp0_history.append(wp0)
             for j in range(1, k_act):
                 ci = cur_active[j]
                 sc_j, wp_j = w_evals[j]
@@ -1509,9 +1525,8 @@ def search_play(
             wds = wp_diffs_vs_0[i]
             n_d = len(ds)
             mean_d = sum(ds) / max(1, n_d)
-            wp0_paired = sum(wp0_history[:n_d]) / max(1, n_d)
-            wpi_paired = wp0_paired + sum(wds) / max(1, n_d)
-            if n_d < 24 or mean_d <= 0.0 or wpi_paired < wp0_paired - 1e-9:
+            mean_wd = sum(wds) / max(1, n_d)
+            if n_d < 24 or mean_d <= 0.0 or mean_wd < -1e-9:
                 # Insufficient CRN sample size or fails strict paired ADP/WP dominance guard.
                 rank_key = -1.0 + (prior_adps[i] - prior_adps[0])
             else:
@@ -1823,16 +1838,6 @@ def _eval_bid_world_batch(
 
     other_seats = [s for s in (0, 1, 2) if s != my_seat]
     default_mult = {"landlord": 1, "landlord_down": 1, "landlord_up": 1}
-    use_bid_double = (
-        rule_mode == "classic"
-        and hasattr(reg, "has_bid_double")
-        and reg.has_bid_double()
-    )
-    my_classic_ll = (
-        float(reg.score_bid17_classic(worlds[0]["hands17"][my_seat])["ll_unit_adp"])
-        if (use_bid_double and worlds)
-        else None
-    )
 
     # Resolve the bidding for every world and action first, so each distinct landlord seat
     # is simulated only once per world.
@@ -1843,17 +1848,11 @@ def _eval_bid_world_batch(
     for w_idx, w in enumerate(worlds):
         hands17: dict[int, list[int]] = w["hands17"]
         sl_by_seat = {my_seat: my_sl}
-        classic_by_seat: dict[int, float] | None = None
-        if use_bid_double and my_classic_ll is not None:
-            classic_by_seat = {my_seat: my_classic_ll}
-            for s in other_seats:
-                classic_by_seat[s] = float(reg.score_bid17_classic(hands17[s])["ll_unit_adp"])
-        else:
-            for s in other_seats:
-                sl_by_seat[s] = float(reg.score_bid_sl(hands17[s]))
+        for s in other_seats:
+            sl_by_seat[s] = float(reg.score_bid_sl(hands17[s]))
         resolved = [
             _resolve_bidding_outcome(
-                my_seat, act, parsed_history, rule_mode, sl_by_seat, classic_by_seat
+                my_seat, act, parsed_history, rule_mode, sl_by_seat, None
             )
             for act in legal_actions_list
         ]
@@ -1869,62 +1868,21 @@ def _eval_bid_world_batch(
             })
             bottoms.append(w["bottom"])
 
-    # For Classic Mode with Bid17Net + Double20Net, evaluate every unique (world, landlord_seat)
-    # via the unbiased 3-player zero-sum Double20Net estimator (`R^2 = 0.44` vs exact ResNet
-    # Classic playouts, ~30x faster than ADP rollouts), allowing hundreds of worlds per decision.
-    use_d20_world_eval = use_bid_double
-    if not use_d20_world_eval:
-        outcomes = _simulate_games(
-            worlds=games,
-            three_landlord_cards=bottoms,
-            first_actions=None,
-            registry=reg,
-            start_pos="landlord",
-            played_cards={p: [] for p in POSITIONS},
-            action_seq=[],
-            last_move=[],
-            last_move_pos=None,
-            bomb_count=0,
-            landlord_moves_count=0,
-            peasant_moves_count=0,
-            rollout_policy="adp",
-        )
-    else:
-        outcomes = []
-
-    d20_cache: dict[tuple[int, int], tuple[float, float]] = {}
-    if use_d20_world_eval and games:
-        from doudizhu_ai.bid_double_net import _to_counts, predict_double20_batch
-        import numpy as _np
-
-        n_g = len(games)
-        hands_arr = _np.empty((3 * n_g, 15), dtype=_np.int16)
-        bots_arr = _np.empty((3 * n_g, 15), dtype=_np.int16)
-        roles_arr = _np.empty(3 * n_g, dtype=_np.int64)
-        for g_idx, g in enumerate(games):
-            bc = _to_counts(bottoms[g_idx])
-            base = 3 * g_idx
-            hands_arr[base] = _to_counts(g["landlord"])
-            hands_arr[base + 1] = _to_counts(g["landlord_down"])
-            hands_arr[base + 2] = _to_counts(g["landlord_up"])
-            bots_arr[base : base + 3] = bc
-            roles_arr[base] = 0
-            roles_arr[base + 1] = 1
-            roles_arr[base + 2] = 2
-        evs, wps, _ = predict_double20_batch(reg.load_double20(), hands_arr, bots_arr, roles_arr)
-        for (w_idx, l_seat), g_idx in game_index.items():
-            base = 3 * g_idx
-            est_ll_u = (
-                0.722 * float(evs[base])
-                - 0.545 * (float(evs[base + 1]) + float(evs[base + 2]))
-                + 0.234
-            )
-            est_ll_wp = (
-                0.50 * float(wps[base])
-                + 0.25 * (1.0 - float(wps[base + 1]))
-                + 0.25 * (1.0 - float(wps[base + 2]))
-            )
-            d20_cache[w_idx, l_seat] = (est_ll_u, est_ll_wp)
+    outcomes = _simulate_games(
+        worlds=games,
+        three_landlord_cards=bottoms,
+        first_actions=None,
+        registry=reg,
+        start_pos="landlord",
+        played_cards={p: [] for p in POSITIONS},
+        action_seq=[],
+        last_move=[],
+        last_move_pos=None,
+        bomb_count=0,
+        landlord_moves_count=0,
+        peasant_moves_count=0,
+        rollout_policy="adp",
+    )
 
     per_world_out: list[list[tuple[float, float, float]]] = []
     for w_idx, resolved in enumerate(resolutions):
@@ -1934,18 +1892,9 @@ def _eval_bid_world_batch(
                 world_metrics.append((0.0, 0.0, 0.0))
                 continue
             my_role = _seat_to_role(my_seat, l_seat)
-            if use_d20_world_eval:
-                est_ll_u, est_ll_wp = d20_cache[w_idx, l_seat]
-                if my_role == "landlord":
-                    sc = 2.0 * est_ll_u * float(b_score)
-                    win_val = est_ll_wp
-                else:
-                    sc = -est_ll_u * float(b_score)
-                    win_val = 1.0 - est_ll_wp
-            else:
-                outcome = outcomes[game_index[w_idx, l_seat]]
-                sc = _score_outcome_for_pos(outcome, my_role, b_score, default_mult, None)
-                win_val = 1.0 if sc > 0.0 else 0.0
+            outcome = outcomes[game_index[w_idx, l_seat]]
+            sc = _score_outcome_for_pos(outcome, my_role, b_score, default_mult, None)
+            win_val = 1.0 if sc > 0.0 else 0.0
             world_metrics.append((sc, win_val, 1.0 if my_seat == l_seat else 0.0))
         per_world_out.append(world_metrics)
 
@@ -2608,21 +2557,34 @@ def search_double(
     # Risk-adjusted LCB thresholds to avoid high-variance marginal doubles.
     # When Double20Net is available (trained on 464k ResNet self-play games), apply Bayesian
     # shrinkage on top of finite-sample ADP MC rollouts to remove rollout bias & variance.
-    scale = max(1.0, float(state.base_score) * (2.0 if my_pos == "landlord" else 1.0))
+    def _effective_mult(my_mult: int) -> float:
+        def _cap(v: int) -> int:
+            return min(v, state.max_multiplier) if state.max_multiplier is not None else v
+
+        if my_pos == "landlord":
+            md = int(state.multipliers.get("landlord_down", 1))
+            mu = int(state.multipliers.get("landlord_up", 1))
+            return float(_cap(my_mult * md) + _cap(my_mult * mu))
+        ml = int(state.multipliers.get("landlord", 1))
+        return float(_cap(my_mult * ml))
+
+    eff_base_mult = _effective_mult(1)
+    scale = max(1.0, float(state.base_score) * eff_base_mult)
     eff_base_mean = base_mean
     eff_base_se = base_se
     eff_win_rate = win_rate
 
     if d20_pred is not None:
         prior_n = 128.0
-        prior_table_ev = float(d20_pred["table_adp"]) * float(state.base_score)
+        prior_unit_ev = float(d20_pred["unit_adp"]) * float(state.base_score)
+        prior_base_ev = prior_unit_ev * eff_base_mult
         prior_wr = float(d20_pred["win_rate"])
         w_mc = float(n_worlds)
-        eff_base_mean = (w_mc * base_mean + prior_n * prior_table_ev) / (w_mc + prior_n)
+        eff_base_mean = (w_mc * base_mean + prior_n * prior_base_ev) / (w_mc + prior_n)
         eff_win_rate = (w_mc * win_rate + prior_n * prior_wr) / (w_mc + prior_n)
         eff_base_se = base_se * (w_mc / (w_mc + prior_n))
         for name, mult in _DOUBLE_OPTIONS:
-            prior_opt = prior_table_ev * float(mult)
+            prior_opt = prior_unit_ev * _effective_mult(mult)
             ev_by_opt[name] = (w_mc * ev_by_opt[name] + prior_n * prior_opt) / (w_mc + prior_n)
         w4_thr, se4_k, ev4_thr = 0.56, 0.50, 0.20
         w2_thr, se2_k, ev2_thr = 0.53, 0.25, 0.15

@@ -1,6 +1,6 @@
-"""BeliefNetTransformerV2 (v1.8, meta_arch=8): Deep Dual-Axis GELU Transformer + Rich AR GRU.
+"""BeliefNetTransformerV2 (meta_arch=8): Deep Dual-Axis GELU Transformer + Rich AR GRU.
 
-Upgrades over BeliefNetTransformer (v1.6, meta_arch=7):
+Architecture summary:
   1. 2 stacked layers of 32x32 Masked Temporal Self-Attention (Pre-LN + GELU FFN) for 2-hop
      trick-sequence reasoning across the 32 recent plies.
   2. 3 stacked layers of [15x32 Rank-to-History Cross-Attention -> 15x15 Rank Self-Attention + GELU FFN].
@@ -9,7 +9,7 @@ Upgrades over BeliefNetTransformer (v1.6, meta_arch=7):
      prev_k_oh (5), rem_n0/20, rt_i/40, rem_n0/rt_i, u_i/4, k_min/4, k_max/4, opp0_has_rj, opp0_has_bj.
   5. Training-only auxiliary Rocket & Bomb heads (dropped at .npz export, 0 inference overhead).
   6. 1-slot encoder cache in FastBeliefNetTransformerV2 (PIMC refill = 0.00ms encode) +
-     optional zero-bias 2-level stratified AR sampling (`DOUDIZHU_BELIEF_STRATIFIED=1`).
+     optional zero-bias 2-level stratified AR sampling (`stratified=True` or `DOUDIZHU_BELIEF_STRATIFIED=1`).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import torch.nn.functional as F
 from doudizhu_ai.belief_net import (
     GLOBAL_FEATURES_DIM,
     SEQ_IN_CHANNELS,
+    _NEG_INF,
     _SLOT_ACTOR_REL,
     _STRICT_ABOVE_NONJOKER_NP,
     _STRICT_ABOVE_NP,
@@ -37,26 +38,18 @@ from doudizhu_ai.belief_net import (
 )
 
 # ---------------------------------------------------------------------------
-# Helpers inlined from the earlier belief architectures (now removed).
+# Shared helpers (feature builders, AR constants, attention blocks).
 # ---------------------------------------------------------------------------
 
-# --- inlined from belief_ar ---
 _LGAMMA_NP = np.array([math.lgamma(n + 1) for n in range(56)], dtype=np.float64)
 
 
-# --- inlined from belief_ar ---
 AR_ORDER: tuple[int, ...] = tuple(range(14, -1, -1))
 
 
-# --- inlined from belief_ar ---
 _AR_ORDER_NP = np.array(AR_ORDER, dtype=np.int32)
 
 
-# --- inlined from belief_ar ---
-_NEG_INF = -1e9
-
-
-# --- inlined from belief_ar ---
 def _log_comb_torch(n: torch.Tensor, k: torch.Tensor, lgamma_tab: torch.Tensor) -> torch.Tensor:
     n_s = torch.clamp(n, 0, 55)
     k_s = torch.clamp(k, 0, 55)
@@ -64,15 +57,12 @@ def _log_comb_torch(n: torch.Tensor, k: torch.Tensor, lgamma_tab: torch.Tensor) 
     return lgamma_tab[n_s] - lgamma_tab[k_s] - lgamma_tab[nk_s]
 
 
-# --- inlined from belief_ar_v2 ---
 _LGAMMA_F32 = _LGAMMA_NP.astype(np.float32)
 
 
-# --- inlined from belief_ar_v2 ---
 SEQ_IN_CHANNELS_V2 = SEQ_IN_CHANNELS + 3  # 40
 
 
-# --- inlined from belief_ar_v2 ---
 def add_urgency_channels_single_np(
     seat: int,
     seq32: np.ndarray,       # (32, 15) int32
@@ -119,7 +109,6 @@ def add_urgency_channels_single_np(
     return np.concatenate([seq_x, urg], axis=0)
 
 
-# --- inlined from belief_ar_v2 ---
 def build_features_v2_single_np(
     seat: int,
     my_hand: np.ndarray,
@@ -138,7 +127,6 @@ def build_features_v2_single_np(
     return seq_x40, rank_x, glob_x, free_pool, need0, need1
 
 
-# --- inlined from belief_ar_v3 ---
 def _tactical_rank_extra_single_np(
     seat: int,
     seq32: np.ndarray,       # (32, 15) int32
@@ -219,7 +207,6 @@ def _tactical_rank_extra_single_np(
     return extra
 
 
-# --- inlined from belief_ar_v3 ---
 def build_features_v3_single_np(
     seat: int,
     my_hand: np.ndarray,
@@ -237,7 +224,6 @@ def build_features_v3_single_np(
     return seq_x40, rank_x42, glob_x, free_pool, need0, need1
 
 
-# --- inlined from belief_ar_v3 ---
 def _layernorm_2d_np(x: np.ndarray, w: np.ndarray, b: np.ndarray, eps: float = 1e-5) -> np.ndarray:
     mean = x.mean(axis=-1, keepdims=True)
     xc = x - mean
@@ -245,11 +231,9 @@ def _layernorm_2d_np(x: np.ndarray, w: np.ndarray, b: np.ndarray, eps: float = 1
     return xc * (w / np.sqrt(var + eps)) + b
 
 
-# --- inlined from belief_ar_v3 ---
 RANK_IN_CHANNELS_V3 = 42  # 30 base + 8 move-type + 4 urgency-pass
 
 
-# --- inlined from belief_ar_v4 ---
 class RankHistoryCrossAttentionBlock(nn.Module):
     """4-Head Pre-LN Cross-Attention: 15 rank queries attend directly to 32 valid history tokens."""
 
@@ -291,7 +275,6 @@ class RankHistoryCrossAttentionBlock(nn.Module):
         return rank_seq + self.drop(self.out_proj(ctx))
 
 
-# --- inlined from belief_transformer ---
 def _run_cross_attn_np(
     rank_seq: np.ndarray,
     hist_seq: np.ndarray,
@@ -323,7 +306,6 @@ def _run_cross_attn_np(
     return rank_seq + out_p[1]
 
 
-# --- inlined from belief_ar_v2 ---
 def build_features_v2_batch_torch(
     seat: torch.Tensor,
     my_hand: torch.Tensor,
@@ -395,7 +377,6 @@ def build_features_v2_batch_torch(
     return seq_x40, rank_x, glob_x, free_pool, need0, need1
 
 
-# --- inlined from belief_ar_v3 ---
 def build_features_v3_batch_torch(
     seat: torch.Tensor,
     my_hand: torch.Tensor,
@@ -899,91 +880,91 @@ class FastBeliefNetTransformerV2:
     """Pure-NumPy fast CPU runtime for BeliefNetTransformerV2 (v1.8, meta_arch=8)."""
 
     def __init__(self, weights_path: str | Path) -> None:
-        d = np.load(weights_path)
-        self.t_ch = int(d["meta_t_ch"][0])
-        self.r_ch = int(d["meta_r_ch"][0])
-        self.n_t_layers = int(d["meta_n_t_layers"][0])
-        self.n_r_layers = int(d["meta_n_r_layers"][0])
-        self.hidden = int(d["meta_hidden"][0])
-        self.n_blocks = int(d["meta_n_blocks"][0])
-        self.d_ar = int(d["meta_d_ar"][0])
-        self.temperature = float(d["meta_temperature"][0]) if "meta_temperature" in d else 1.0
+        with np.load(weights_path) as d:
+            self.t_ch = int(d["meta_t_ch"][0])
+            self.r_ch = int(d["meta_r_ch"][0])
+            self.n_t_layers = int(d["meta_n_t_layers"][0])
+            self.n_r_layers = int(d["meta_n_r_layers"][0])
+            self.hidden = int(d["meta_hidden"][0])
+            self.n_blocks = int(d["meta_n_blocks"][0])
+            self.d_ar = int(d["meta_d_ar"][0])
+            self.temperature = float(d["meta_temperature"][0]) if "meta_temperature" in d else 1.0
 
-        def prep_conv(name: str) -> tuple[np.ndarray, np.ndarray]:
-            w = d[f"{name}.weight"].astype(np.float32)
-            return np.ascontiguousarray(w.transpose(2, 1, 0).reshape(-1, w.shape[0])), np.ascontiguousarray(
-                d[f"{name}.bias"].astype(np.float32)
-            )
+            def prep_conv(name: str) -> tuple[np.ndarray, np.ndarray]:
+                w = d[f"{name}.weight"].astype(np.float32)
+                return np.ascontiguousarray(w.transpose(2, 1, 0).reshape(-1, w.shape[0])), np.ascontiguousarray(
+                    d[f"{name}.bias"].astype(np.float32)
+                )
 
-        def prep_lin(name: str) -> tuple[np.ndarray, np.ndarray]:
-            return np.ascontiguousarray(d[f"{name}.weight"].astype(np.float32).T), np.ascontiguousarray(
-                d[f"{name}.bias"].astype(np.float32)
-            )
+            def prep_lin(name: str) -> tuple[np.ndarray, np.ndarray]:
+                return np.ascontiguousarray(d[f"{name}.weight"].astype(np.float32).T), np.ascontiguousarray(
+                    d[f"{name}.bias"].astype(np.float32)
+                )
 
-        def prep_ln(name: str) -> tuple[np.ndarray, np.ndarray]:
-            return np.ascontiguousarray(d[f"{name}.weight"].astype(np.float32)), np.ascontiguousarray(
-                d[f"{name}.bias"].astype(np.float32)
-            )
+            def prep_ln(name: str) -> tuple[np.ndarray, np.ndarray]:
+                return np.ascontiguousarray(d[f"{name}.weight"].astype(np.float32)), np.ascontiguousarray(
+                    d[f"{name}.bias"].astype(np.float32)
+                )
 
-        def prep_self(prefix: str) -> tuple[Any, ...]:
-            return (
-                prep_ln(f"{prefix}.ln1"),
-                prep_lin(f"{prefix}.qkv"),
-                prep_lin(f"{prefix}.out_proj"),
-                prep_ln(f"{prefix}.ln2"),
-                prep_lin(f"{prefix}.ff1"),
-                prep_lin(f"{prefix}.ff2"),
-            )
+            def prep_self(prefix: str) -> tuple[Any, ...]:
+                return (
+                    prep_ln(f"{prefix}.ln1"),
+                    prep_lin(f"{prefix}.qkv"),
+                    prep_lin(f"{prefix}.out_proj"),
+                    prep_ln(f"{prefix}.ln2"),
+                    prep_lin(f"{prefix}.ff1"),
+                    prep_lin(f"{prefix}.ff2"),
+                )
 
-        def prep_cross(prefix: str) -> tuple[Any, ...]:
-            return (
-                prep_ln(f"{prefix}.ln_q"),
-                prep_ln(f"{prefix}.ln_kv"),
-                prep_lin(f"{prefix}.q_proj"),
-                prep_lin(f"{prefix}.kv_proj"),
-                prep_lin(f"{prefix}.out_proj"),
-            )
+            def prep_cross(prefix: str) -> tuple[Any, ...]:
+                return (
+                    prep_ln(f"{prefix}.ln_q"),
+                    prep_ln(f"{prefix}.ln_kv"),
+                    prep_lin(f"{prefix}.q_proj"),
+                    prep_lin(f"{prefix}.kv_proj"),
+                    prep_lin(f"{prefix}.out_proj"),
+                )
 
-        self.t_in = prep_conv("t_in")
-        self.t_b1_c1 = prep_conv("t_b1_c1")
-        self.t_b1_c2 = prep_conv("t_b1_c2")
-        self.t_b2_c1 = prep_conv("t_b2_c1")
-        self.t_b2_c2 = prep_conv("t_b2_c2")
-        self.t_pos = np.ascontiguousarray(d["t_pos"].astype(np.float32)[0])
-        self.t_layers = [prep_self(f"t_layers.{i}") for i in range(self.n_t_layers)]
+            self.t_in = prep_conv("t_in")
+            self.t_b1_c1 = prep_conv("t_b1_c1")
+            self.t_b1_c2 = prep_conv("t_b1_c2")
+            self.t_b2_c1 = prep_conv("t_b2_c1")
+            self.t_b2_c2 = prep_conv("t_b2_c2")
+            self.t_pos = np.ascontiguousarray(d["t_pos"].astype(np.float32)[0])
+            self.t_layers = [prep_self(f"t_layers.{i}") for i in range(self.n_t_layers)]
 
-        self.r_in = prep_conv("r_in")
-        self.r_b1_c1 = prep_conv("r_b1_c1")
-        self.r_b1_c2 = prep_conv("r_b1_c2")
-        self.r_pos = np.ascontiguousarray(d["r_pos"].astype(np.float32)[0])
-        self.cross_layers = [prep_cross(f"cross_layers.{i}") for i in range(self.n_r_layers)]
-        self.self_layers = [prep_self(f"self_layers.{i}") for i in range(self.n_r_layers)]
+            self.r_in = prep_conv("r_in")
+            self.r_b1_c1 = prep_conv("r_b1_c1")
+            self.r_b1_c2 = prep_conv("r_b1_c2")
+            self.r_pos = np.ascontiguousarray(d["r_pos"].astype(np.float32)[0])
+            self.cross_layers = [prep_cross(f"cross_layers.{i}") for i in range(self.n_r_layers)]
+            self.self_layers = [prep_self(f"self_layers.{i}") for i in range(self.n_r_layers)]
 
-        self.r_to_flat = prep_lin("r_to_flat")
-        self.r_to_ar = prep_lin("r_to_ar")
-        self.fc_in = prep_lin("fc_in")
-        self.ln_in = prep_ln("ln_in")
-        self.blocks = [
-            (
-                prep_lin(f"blocks.{i}.fc1"),
-                prep_ln(f"blocks.{i}.ln1"),
-                prep_lin(f"blocks.{i}.fc2"),
-                prep_ln(f"blocks.{i}.ln2"),
-            )
-            for i in range(self.n_blocks)
-        ]
-        self.ctx_proj = prep_lin("ctx_proj")
-        self.h0_proj = prep_lin("h0_proj")
+            self.r_to_flat = prep_lin("r_to_flat")
+            self.r_to_ar = prep_lin("r_to_ar")
+            self.fc_in = prep_lin("fc_in")
+            self.ln_in = prep_ln("ln_in")
+            self.blocks = [
+                (
+                    prep_lin(f"blocks.{i}.fc1"),
+                    prep_ln(f"blocks.{i}.ln1"),
+                    prep_lin(f"blocks.{i}.fc2"),
+                    prep_ln(f"blocks.{i}.ln2"),
+                )
+                for i in range(self.n_blocks)
+            ]
+            self.ctx_proj = prep_lin("ctx_proj")
+            self.h0_proj = prep_lin("h0_proj")
 
-        w_ih = d["gru.weight_ih"].astype(np.float32).T
-        self.w_ih_ctx = np.ascontiguousarray(w_ih[: self.d_ar, :])
-        self.w_ih_dyn = np.ascontiguousarray(w_ih[self.d_ar :, :])
-        self.w_ih_prevk = np.ascontiguousarray(self.w_ih_dyn[:5, :])
-        self.w_ih_num = np.ascontiguousarray(self.w_ih_dyn[5:, :])
-        self.b_ih = np.ascontiguousarray(d["gru.bias_ih"].astype(np.float32))
-        self.w_hh = np.ascontiguousarray(d["gru.weight_hh"].astype(np.float32).T)
-        self.b_hh = np.ascontiguousarray(d["gru.bias_hh"].astype(np.float32))
-        self.ar_head = prep_lin("ar_head")
+            w_ih = d["gru.weight_ih"].astype(np.float32).T
+            self.w_ih_ctx = np.ascontiguousarray(w_ih[: self.d_ar, :])
+            self.w_ih_dyn = np.ascontiguousarray(w_ih[self.d_ar :, :])
+            self.w_ih_prevk = np.ascontiguousarray(self.w_ih_dyn[:5, :])
+            self.w_ih_num = np.ascontiguousarray(self.w_ih_dyn[5:, :])
+            self.b_ih = np.ascontiguousarray(d["gru.bias_ih"].astype(np.float32))
+            self.w_hh = np.ascontiguousarray(d["gru.weight_hh"].astype(np.float32).T)
+            self.b_hh = np.ascontiguousarray(d["gru.bias_hh"].astype(np.float32))
+            self.ar_head = prep_lin("ar_head")
         self._k_slices = [np.arange(u + 1, dtype=np.int32)[None, :] for u in range(5)]
         self._cache_key: tuple[Any, ...] | None = None
         self._cache_val: tuple[np.ndarray, int, np.ndarray, np.ndarray] | None = None

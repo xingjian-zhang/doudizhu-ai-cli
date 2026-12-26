@@ -200,3 +200,34 @@ def test_search_bid_classic_bayesian_mc(registry: ModelRegistry) -> None:
     assert res_t["strategy_used"] == "mc_bid_rollout"
     assert res_t["best_action"] == "pass"
     assert res_t["stats"]["worlds_evaluated"] >= 128
+
+
+def test_search_double_prior_respects_existing_multipliers_and_cap(
+    registry: ModelRegistry,
+) -> None:
+    """Double20Net Bayesian prior must scale with existing opponent multipliers and max_multiplier."""
+    monster_20 = parse_cards("BJ RJ 2 2 2 2 A A A K K K Q Q Q J J J 9 9")
+    st_cap = GameState(
+        position="landlord",
+        hand=monster_20,
+        three_landlord_cards=parse_cards("2 A K"),
+        cards_left={"landlord": 20, "landlord_down": 17, "landlord_up": 17},
+        base_score=2,
+        multipliers={"landlord": 1, "landlord_down": 4, "landlord_up": 4},
+        max_multiplier=4,
+    )
+    res_cap = search_double(st_cap, registry, budget_sec=0.25, workers=1, seed=42)
+    by_act = {c["action"]: c["expected_adp"] for c in res_cap["candidates"]}
+    # Because opponent multipliers already hit max_multiplier=4, doubling cannot increase EV.
+    assert abs(by_act["super_double"] - by_act["no_double"]) < 1e-4
+    assert abs(by_act["double"] - by_act["no_double"]) < 1e-4
+    assert res_cap["best_action"] == "no_double"
+
+
+def test_model_registry_explicit_resnet_and_student_off(registry: ModelRegistry) -> None:
+    """Explicit resnet_dir must not be silently overridden by weights/resnet_sft; student_dir=off disables student."""
+    reg_explicit = ModelRegistry(resnet_dir=registry.resnet_dir)
+    assert reg_explicit.resnet_sft_dir is None
+    reg_no_stu = ModelRegistry(student_dir="off")
+    assert reg_no_stu.student_dir is None
+    assert not reg_no_stu.has_student()

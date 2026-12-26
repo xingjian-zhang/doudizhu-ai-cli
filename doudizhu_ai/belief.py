@@ -17,14 +17,14 @@ from collections import Counter
 import math
 import os
 import random
+import sys
 from typing import Any
 
 import numpy as np
 
 from doudizhu_ai.cards import FULL_DECK, VALID_CARD_CODES, classify_move, compute_unseen_cards
-from doudizhu_ai.state import GameState
+from doudizhu_ai.state import POSITIONS, GameState
 
-POSITIONS: tuple[str, str, str] = ("landlord", "landlord_down", "landlord_up")
 _BID_HIGH_BONUS: tuple[tuple[int, float], ...] = (
     (14, 0.40),  # RJ (30)
     (13, 0.30),  # BJ (20)
@@ -350,7 +350,10 @@ def _systematic_resample_indices(
 
 
 def sample_determinizations(
-    state: GameState, n: int, rng: random.Random | None = None
+    state: GameState,
+    n: int,
+    rng: random.Random | None = None,
+    stratified: bool | None = None,
 ) -> tuple[list[dict[str, list[int]]], dict[str, Any]]:
     """Sample `n` valid full-information worlds consistent with `state`.
 
@@ -443,7 +446,7 @@ def sample_determinizations(
     # Neural Belief Network path (when weights are loaded and enabled)
     from doudizhu_ai.belief_net import (
         _CODE_TO_RANK,
-        build_features_single_np,
+        _counts_from_cards,
         extract_canonical_state_np,
         get_default_belief_net,
     )
@@ -466,18 +469,23 @@ def sample_determinizations(
         cyc_p0 = POSITIONS[(my_seat + 1) % 3]
         cyc_p1 = POSITIONS[(my_seat + 2) % 3]
 
-        seq_x, static_x, free_pool_np, cyc_need0, cyc_need1 = build_features_single_np(
-            canon["seat"],
-            canon["my_hand"],
-            canon["played"],
-            canon["bottom"],
-            canon["seq32"],
-            canon["cards_left"],
-        )
+        free_pool_np = _counts_from_cards(pool)
+        cyc_need0 = need0 if cyc_p0 == p0 else need1
+        cyc_need1 = need1 if cyc_p1 == p1 else need0
         # Ensure exact alignment with the locked_landlord calculation above
         if int(free_pool_np.sum()) == len(pool) and cyc_need0 > 0 and cyc_need1 > 0:
             temp_env = os.environ.get("DOUDIZHU_BELIEF_TEMP")
-            temp = float(temp_env) if temp_env else float(neural_net.temperature)
+            if temp_env:
+                try:
+                    temp = float(temp_env)
+                except ValueError:
+                    print(
+                        f"Warning: invalid DOUDIZHU_BELIEF_TEMP={temp_env!r}; using checkpoint default.",
+                        file=sys.stderr,
+                    )
+                    temp = float(neural_net.temperature)
+            else:
+                temp = float(neural_net.temperature)
 
             # Optional Landlord bid prior as additive (15, 5) log-potential
             bid_bias: np.ndarray | None = None
@@ -508,6 +516,7 @@ def sample_determinizations(
                 rng=rng,
                 temperature=temp,
                 extra_rank_bias=bid_bias,
+                stratified=stratified,
             )
             props_eval = n
             backend_name = "neural_transformer_ar"
@@ -595,6 +604,7 @@ def sample_determinizations(
         "unseen_count": len(unseen),
         "pool_count": len(pool),
         "proposals_evaluated": num_proposals,
+        "belief_backend": "rule_v0_sir",
     }
     return worlds, belief_info
 

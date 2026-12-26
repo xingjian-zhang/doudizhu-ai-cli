@@ -14,10 +14,10 @@ uv pip install --python .venv/bin/python --no-build-isolation --no-deps -e .
 make -C cpp        # required; rerun after editing cpp/endgame.cpp
 
 # Tests
-.venv/bin/pytest -q                                              # ~30s
+.venv/bin/pytest -q                                              # ~85s
 .venv/bin/pytest -q tests/test_core.py::test_classic_terminal_score
 # The files are independent; running them concurrently takes about half the time
-for f in core endgame interactive rollout search; do .venv/bin/pytest -q tests/test_$f.py & done; wait
+for f in core endgame interactive rollout search belief_net bid_double_net; do .venv/bin/pytest -q tests/test_$f.py & done; wait
 
 # Run
 ./bin/doudizhu-ai legal --json '{"hand":"34567","last_move":""}'
@@ -44,7 +44,7 @@ for f in core endgame interactive rollout search; do .venv/bin/pytest -q tests/t
 3. **PIMC:** ResNet prunes to top-K. If only one candidate survives the score gap, the prior's move is returned without rollouts. Otherwise every candidate is rolled out on the same sampled worlds (common random numbers) in a process pool.
 4. The ResNet's first choice is kept unless an alternative beats it on score, win rate, and a paired lower confidence bound over at least 24 worlds.
 
-`strategy_used` in the output (`forced_single_legal`, `base_resnet`, `endgame_exact`, `pimc_rollout`) shows which path ran. `search_bid` and `search_double` share the process pool, `_run_until_deadline` (which sizes tasks from measured speed) and the batched rollouts in `rollout.py`.
+`strategy_used` in the output (`forced_single_legal`, `base_resnet`, `endgame_exact`, `pimc_rollout` for play; `bid17_net_fast` / `sl_fast` / `mc_bid_rollout` for bid; `double20_net_fast` / `fast_heuristic` / `mc_double_rollout` for double) shows which path ran. `search_bid` and `search_double` share the process pool, `_run_until_deadline` (which sizes tasks from measured speed) and the batched rollouts in `rollout.py`.
 
 ### Final-engine notes (v2.10)
 
@@ -69,7 +69,7 @@ for f in core endgame interactive rollout search; do .venv/bin/pytest -q tests/t
 
 ### Easy to get wrong
 
-- `rollout_policy="adp"` (the default) runs a hybrid in `search_play`: ResNet for the first plies, then ADP. Pure ADP is `"adp_fast"`. Some docstrings say otherwise.
+- `rollout_policy="adp"` (the default) runs `hybrid_student_top8` when `weights/student/` is present (ResNet for plies 0–2 with a Student Top-8 pre-filter on leads with >8 moves, then `FastRolloutStudent`), or ResNet + ADP hybrid when student is disabled. Pure ADP is `"adp_fast"`. Some docstrings say otherwise.
 - `"adp_fast"` and `mode="endgame"` are not CLI flag choices, but can be set as keys in the JSON payload. Payload keys (`budget`, `mode`, `workers`, ...) override CLI flags.
 - `cards` in `play` output holds integer codes, while `legal` output holds string tokens. Each comes from a different `_format_action_obj` (`search.py`, `cli.py`).
 - The process pool uses `spawn` and starts cold only with at least 2.5s of budget left. It is also skipped for `workers=1`, for `ModelRegistry` subclasses or mocks, and under `python -c` or stdin scripts. In those cases search silently runs in-process, so `interactive` at its default 1s budget is single-process unless a longer search has already started the pool. Worker functions must stay at module top level to be picklable.

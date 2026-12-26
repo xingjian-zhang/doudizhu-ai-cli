@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+import sys
 from typing import Any
 
 import numpy as np
@@ -23,9 +24,8 @@ import torch
 import torch.nn.functional as F
 
 from doudizhu_ai.cards import VALID_CARD_CODES
-from doudizhu_ai.state import GameState
+from doudizhu_ai.state import POSITIONS, GameState
 
-POSITIONS: tuple[str, str, str] = ("landlord", "landlord_down", "landlord_up")
 _POS_TO_SEAT: dict[str, int] = {p: i for i, p in enumerate(POSITIONS)}
 
 _CODES = np.array(VALID_CARD_CODES, dtype=np.int32)
@@ -33,13 +33,7 @@ _CODE_TO_RANK = np.full(31, -1, dtype=np.int32)
 _CODE_TO_RANK[_CODES] = np.arange(15, dtype=np.int32)
 _DECK_COUNTS = np.array([4] * 13 + [1, 1], dtype=np.int32)
 
-# Precomputed log binomial coefficients log C(u, k) for u in 0..4, k in 0..4.
-# Illegal entries (k > u) are -1e9 (masked out cleanly in log-sum-exp).
 _NEG_INF = -1e9
-_LOG_COMB_NP = np.full((5, 5), _NEG_INF, dtype=np.float32)
-for _u in range(5):
-    for _k in range(_u + 1):
-        _LOG_COMB_NP[_u, _k] = math.log(math.comb(_u, _k))
 
 _THERM4_NP = np.array([[1.0 if c > j else 0.0 for j in range(4)] for c in range(5)], dtype=np.float32)
 
@@ -61,9 +55,7 @@ _STRICT_ABOVE_NONJOKER_NP = _STRICT_ABOVE_NP.copy()
 _STRICT_ABOVE_NONJOKER_NP[:, 13:] = 0.0
 
 SEQ_IN_CHANNELS = 37
-RANK_FEATURES_DIM = 15 * 30  # 450
 GLOBAL_FEATURES_DIM = 22
-STATIC_IN_DIM = RANK_FEATURES_DIM + GLOBAL_FEATURES_DIM  # 472
 
 
 def _counts_from_cards(cards: list[int]) -> np.ndarray:
@@ -467,25 +459,6 @@ def build_features_batch_torch(
     return seq_x, static_x, free_pool, need0, need1
 
 
-# ---------------------------------------------------------------------------
-# Exact Constrained Dynamic Programming (PyTorch differentiable + NumPy fast)
-# ---------------------------------------------------------------------------
-
-
-
-
-@torch.no_grad()
-
-
-
-
-# ---------------------------------------------------------------------------
-# Neural Network Architecture: BeliefNetV1 (PyTorch) + FastBeliefNetV1 (NumPy)
-# ---------------------------------------------------------------------------
-
-
-
-
 def _conv1d_k3_np(x: np.ndarray, w_2d: np.ndarray, b: np.ndarray, dilation: int = 1) -> np.ndarray:
     """Fast single-sample 1D conv over length T=32: x is (32, C_in), w_2d is (3*C_in, C_out)."""
     T, C = x.shape
@@ -504,14 +477,10 @@ def _layernorm_np(x: np.ndarray, w: np.ndarray, b: np.ndarray, eps: float = 1e-5
     return xc * (w / math.sqrt(var + eps)) + b
 
 
-
-
-# Global cached default BeliefNet loader (lazy, supports both V1 Exact-DP and AR V1.1 checkpoints)
+# Global cached default BeliefNet loader (lazy; loads BeliefNetTransformerV2, meta_arch=8).
 _DEFAULT_BELIEF_NET: Any = None
 _DEFAULT_BELIEF_NET_PATH: str | None = None
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
-
-
 
 
 def get_default_belief_net() -> Any:
@@ -529,6 +498,11 @@ def get_default_belief_net() -> Any:
         target = _PACKAGE_ROOT / "weights" / "belief" / "belief_v1.npz"
 
     if not target.exists():
+        if env_val is not None:
+            print(
+                f"Warning: DOUDIZHU_BELIEF_PATH={target} not found; falling back to rule-based belief.",
+                file=sys.stderr,
+            )
         return None
     target_str = str(target.resolve())
     if _DEFAULT_BELIEF_NET is not None and _DEFAULT_BELIEF_NET_PATH == target_str:
@@ -540,8 +514,8 @@ def get_default_belief_net() -> Any:
 
 def load_fast_belief_net(weights_path: str | Path) -> Any:
     """Load the shipped belief network (`BeliefNetTransformerV2`, `meta_arch == 8`)."""
-    d = np.load(weights_path)
-    arch = int(d["meta_arch"][0]) if "meta_arch" in d else 1
+    with np.load(weights_path) as d:
+        arch = int(d["meta_arch"][0]) if "meta_arch" in d else 1
     if arch != 8:
         raise ValueError(
             f"{weights_path}: unsupported belief checkpoint meta_arch={arch}; "

@@ -167,13 +167,31 @@ def test_fast_student_matches_module() -> None:
         torch.testing.assert_close(fast(r_b, g_b, a_b, o_b), model(r_b, g_b, a_b, o_b), rtol=0, atol=1e-4)
 
 
-@pytest.mark.parametrize("policy", ["student", "hybrid_student", "student_top4_hybrid", "student_top4_all"])
+@pytest.mark.parametrize("policy", ["student", "hybrid_student", "hybrid_student_top8"])
 def test_batch_matches_reference_student(registry: ModelRegistry, policy: str) -> None:
-    """Batched student & hybrid_student rollouts must match single-game reference."""
+    """Batched student & hybrid_student_top8 rollouts must match single-game reference."""
     if not registry.has_student():
         pytest.skip("No rollout student weights installed in weights/student/")
     for seed, plies in STATES[::4]:
         _assert_same_outcomes(_play_random(seed, plies)[0], registry, policy)
+
+
+def test_batch_matches_reference_hybrid_student_top8_with_endgame_leaf(
+    registry: ModelRegistry,
+) -> None:
+    """Batched hybrid_student_top8 + C++ endgame leaf tail must match single-game reference."""
+    if not registry.has_student():
+        pytest.skip("No rollout student weights installed in weights/student/")
+    state, _ = _play_random(STATES[-1][0], STATES[-1][1])
+    _assert_same_outcomes(
+        state,
+        registry,
+        "hybrid_student_top8",
+        n=4,
+        endgame_leaf_max_cards=16,
+        endgame_leaf_min_hand=5,
+        max_multiplier=32,
+    )
 
 
 def test_batch_moves_match_python_generator() -> None:
@@ -203,7 +221,15 @@ def test_batch_moves_reject_invalid_input() -> None:
         endgame_mod.generate_legal_moves_batch(hand, np.zeros((1, 15), dtype=np.int16))
 
 
-def _assert_same_outcomes(state: GameState, registry: ModelRegistry, policy: str, n: int = 4) -> None:
+def _assert_same_outcomes(
+    state: GameState,
+    registry: ModelRegistry,
+    policy: str,
+    n: int = 4,
+    endgame_leaf_max_cards: int = 0,
+    endgame_leaf_min_hand: int = 0,
+    max_multiplier: int = 0,
+) -> None:
     worlds, _ = sample_determinizations(state, n, random.Random(1))
     actions = legal_actions(state.hand, state.last_move)
     candidates = random.Random(2).sample(actions, min(3, len(actions)))
@@ -212,6 +238,9 @@ def _assert_same_outcomes(state: GameState, registry: ModelRegistry, policy: str
         last_move=state.last_move, last_move_pos=state.last_move_pos, bomb_count=state.bomb_count,
         landlord_moves_count=state.landlord_moves_count,
         peasant_moves_count=state.peasant_moves_count, registry=registry, rollout_policy=policy,
+        endgame_leaf_max_cards=endgame_leaf_max_cards,
+        endgame_leaf_min_hand=endgame_leaf_min_hand,
+        max_multiplier=max_multiplier,
     )
     games = [(w, a) for w in worlds for a in candidates]
     for firsts in ([a for _, a in games], None):

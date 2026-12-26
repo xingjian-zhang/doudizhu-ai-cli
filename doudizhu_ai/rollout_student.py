@@ -110,7 +110,7 @@ def encode_student_state_counts(
         )
         if cpp_res is not None:
             return cpp_res
-    except Exception:
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
         pass
 
     b = hand.shape[0]
@@ -198,7 +198,7 @@ def encode_student_actions_indexed(
         cpp_res = encode_student_actions_cpp(hands_q, moves, owner)
         if cpp_res is not None:
             return cpp_res
-    except Exception:
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
         pass
     return encode_student_actions_counts(hands_q[owner], moves)
 

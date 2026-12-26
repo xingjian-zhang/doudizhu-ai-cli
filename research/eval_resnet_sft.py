@@ -41,9 +41,9 @@ def _init_worker(sft_dir: str) -> None:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     torch.set_num_threads(1)
     global _CAND_REG, _BASE_REG
-    _CAND_REG = ModelRegistry(resnet_dir=sft_dir)
+    _CAND_REG = ModelRegistry(resnet_sft_dir=sft_dir, student_dir="off")
     _CAND_REG.load_resnet()
-    _BASE_REG = ModelRegistry()
+    _BASE_REG = ModelRegistry(resnet_sft_dir="off", student_dir="off")
     _BASE_REG.load_resnet()
 
 

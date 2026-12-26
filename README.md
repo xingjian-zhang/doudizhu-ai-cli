@@ -10,7 +10,7 @@ A self-contained, CPU-optimized **Classic Dou Dizhu (欢乐斗地主)** AI engin
 - **Classic bidding & doubling nets** (`weights/bid_double/`, 1.9 MB) with Bayesian Monte-Carlo bidding.
 - **Split Agent CLI + Human Live Rich HUD** (`interactive --plain` paired with `watch`).
 
-The original v0.0 algorithm is preserved on the `main` branch and the `v0.0-baseline` tag; every accepted version is tagged `v1.0-…` … `v2.10-…`. Research history, benchmark numbers, and rejected experiments live in `research/ledger.json` and the published report: https://xingjianz.com/artifacts/doudizhu-ai-architecture/ . A slide deck explaining the final method is in `docs/doudizhu_ai_strongest_method.pptx`.
+The original v0.0 algorithm is preserved on the `main` branch and the `v0.0-baseline` tag; every accepted version is tagged `v1.0-…` … `v2.10-…`. Research history, benchmark numbers, and rejected experiments live in `research/ledger.json`, the offline report `docs/doudizhu_ai_sota_report.html`, and the published report: https://xingjianz.com/artifacts/doudizhu-ai-architecture/ . A slide deck explaining the final method is in `docs/doudizhu_ai_strongest_method.pptx`.
 
 All pretrained checkpoints are bundled under `weights/` and portable across **Linux** and **macOS (Apple Silicon arm64 & Intel)**.
 
@@ -221,9 +221,9 @@ By default, weights load from `./weights/{resnet,resnet_sft,adp,sl,student,belie
 - `DOUDIZHU_BELIEF_PATH` — belief network `.npz` (`off` falls back to the rule-based belief sampler)
 - `DOUDIZHU_BELIEF_TEMP` — belief sampling temperature override (default is stored in the checkpoint)
 - `DOUDIZHU_BELIEF_STRATIFIED` — `1` enables 2-level stratified sampling (lower variance; used for endgame worlds)
-- `DOUDIZHU_STUDENT_DIR` — rollout student checkpoints (`off` restores `FastAdp` rollouts)
+- `DOUDIZHU_STUDENT_DIR` — rollout student checkpoints (`off` / `none` / `disabled` restores `FastAdp` rollouts)
 - `DOUDIZHU_RESNET_SFT_DIR` — endgame-fine-tuned ResNet directory (`off` uses the original `weights/resnet/`)
-- `DOUDIZHU_BID_DOUBLE_DIR` — Classic bid/double nets (`off` restores the legacy SLModel-based path)
+- `DOUDIZHU_BID_DOUBLE_DIR` — Classic bid/double nets (`bid17_net_fast` / `double20_net_fast`; `off` restores the legacy SLModel/heuristic path)
 
 ---
 
