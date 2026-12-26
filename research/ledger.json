@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-26 07:02 EST",
+  "updated_at": "2026-12-26 07:04 EST",
   "experiments": [
     {
       "version": "v0.0",
@@ -1741,6 +1741,300 @@
           "avg_endgame_worlds": 23.8,
           "mean_endgame_ms": 88.0
         }
+      }
+    },
+    {
+      "version": "v2.4",
+      "git_tag": "v2.4-bid-double-bayesian",
+      "status": "accepted",
+      "card_play_unchanged": true,
+      "title_zh": "贝叶斯蒙特卡洛叫牌与双老师学生加倍（v2.4）：test500 全 4 项新高",
+      "title_en": "Bayesian MC Bidding & Student MC Doubling (v2.4): All-Time Records Across All 4 test500 Modes",
+      "summary_zh": "基于 62.85 万局 ResNet 经典模式数据（+40% 数据量，1.85 MB fp16）升级 Bid17Net / Double20Net v3.3，并引入两项搜索机制：(1) 精确贝叶斯叫牌似然加权蒙特卡洛（按 Bid17Net 预测概率对最多 512 个平行世界做重要性加权，消除 v2.0 过度抢地主）；(2) 在 0.5s 加倍搜索中用双老师推演学生替换慢速 DouZero-ADP（结合 Double20Net 先验）。留出 test500 全部 4 项创历史新高：快叫地主 +0.113（t=+1.91，较 v2.0 +51%），0.5s 贝叶斯叫地主 +0.093 vs v0 -0.068（净胜 +0.161，t=+1.77），快速加倍 +1.022 vs v0 +0.548（净胜 +0.474，t=+6.04），0.5s 搜索加倍 +1.009（胜原版 ADP 搜索 +0.196，即使在学生加倍基线上仍净胜 +0.087，三角色全胜）。出牌搜索完整保留 v2.3 全部增益。（同期淘汰 11.2 万条残局过度微调的 sft44c：600 局直面 v2.2 退化 -0.060，保留 sft43a。）",
+      "summary_en": "Upgraded Bid17Net & Double20Net to v3.3 on 628.5k ResNet Classic games (+40% data, 1.85 MB fp16) with two search upgrades: (1) Exact Bayesian likelihood-weighted MC bidding (weighting up to 512 worlds by Bid17Net opponent probabilities, eliminating v2.0 over-robbing); (2) Dual-Teacher Student rollouts + Double20Net prior inside 0.5s MC doubling. Sets all-time records on all 4 locked test500 modes: fast bidding +0.113 (t=+1.91, +51% vs v2.0), 0.5s Bayesian bidding +0.093 vs v0 -0.068 (+0.161, t=+1.77), fast doubling +1.022 vs v0 +0.548 (+0.474, t=+6.04), and 0.5s MC doubling +1.009 (+0.196 vs v0 ADP MC, +0.087 even over Student-MC off), winning all 3 roles. Card-play is unchanged from v2.3. (Pruned over-stepped 112k-state Landlord SFT sft44c after -0.060 600g H2H vs sft43a.)",
+      "dev100_vs_resnet": {
+        "label": "v2.3_search_v2_dev100_vs_resnet",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 74.77,
+        "overall_wp": 0.535,
+        "overall_wins": 107,
+        "overall_losses": 93,
+        "overall_unit_adp": 0.24,
+        "paired_se": 0.0889,
+        "paired_t": 2.7,
+        "ci95": [
+          0.0658,
+          0.4142
+        ],
+        "as_landlord_wp": 0.34,
+        "as_landlord_unit_adp": -0.52,
+        "as_farmers_wp": 0.73,
+        "as_farmers_unit_adp": 1.0,
+        "deal_pairs": "9W / 89D / 2L",
+        "sweeps_2_0": 9,
+        "splits_1_1": 89,
+        "losses_0_2": 2,
+        "telemetry": {
+          "total_turns": 3252,
+          "non_forced_turns": 2331,
+          "base_resnet_turns": 139,
+          "pimc_turns": 1758,
+          "endgame_exact_turns": 434,
+          "override_rate": 0.0712,
+          "avg_pimc_worlds": 73.5,
+          "mean_pimc_ms": 1000.2,
+          "avg_endgame_worlds": 23.9,
+          "mean_endgame_ms": 86.5
+        }
+      },
+      "dev100_vs_v0": {
+        "label": "v2.3_search_v2_dev100_vs_v0",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "v0",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 139.62,
+        "overall_wp": 0.515,
+        "overall_wins": 103,
+        "overall_losses": 97,
+        "overall_unit_adp": 0.135,
+        "paired_se": 0.0982,
+        "paired_t": 1.375,
+        "ci95": [
+          -0.0574,
+          0.3274
+        ],
+        "as_landlord_wp": 0.32,
+        "as_landlord_unit_adp": -0.54,
+        "as_farmers_wp": 0.71,
+        "as_farmers_unit_adp": 0.81,
+        "deal_pairs": "6W / 91D / 3L",
+        "sweeps_2_0": 6,
+        "splits_1_1": 91,
+        "losses_0_2": 3,
+        "telemetry": {
+          "total_turns": 3216,
+          "non_forced_turns": 2312,
+          "base_resnet_turns": 137,
+          "pimc_turns": 1740,
+          "endgame_exact_turns": 435,
+          "override_rate": 0.0675,
+          "avg_pimc_worlds": 62.4,
+          "mean_pimc_ms": 1000.2,
+          "avg_endgame_worlds": 23.9,
+          "mean_endgame_ms": 83.2
+        }
+      },
+      "endgame100_vs_resnet": {
+        "label": "v2.3_search_v2_eg100_vs_resnet",
+        "meta": {
+          "suite": "research/endgame_dev100.json",
+          "mode": "endgame",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 0.5,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 5.54,
+        "overall_wp": 0.51,
+        "overall_wins": 102,
+        "overall_losses": 98,
+        "overall_unit_adp": 0.06,
+        "paired_se": 0.0621,
+        "paired_t": 0.967,
+        "ci95": [
+          -0.0617,
+          0.1817
+        ],
+        "as_landlord_wp": 0.31,
+        "as_landlord_unit_adp": -0.53,
+        "as_farmers_wp": 0.71,
+        "as_farmers_unit_adp": 0.65,
+        "deal_pairs": "2W / 98D / 0L",
+        "sweeps_2_0": 2,
+        "splits_1_1": 98,
+        "losses_0_2": 0,
+        "telemetry": {
+          "total_turns": 998,
+          "non_forced_turns": 552,
+          "base_resnet_turns": 0,
+          "pimc_turns": 1,
+          "endgame_exact_turns": 551,
+          "override_rate": 0.0344,
+          "avg_pimc_worlds": 11.0,
+          "mean_pimc_ms": 515.2,
+          "avg_endgame_worlds": 24.0,
+          "mean_endgame_ms": 32.1
+        }
+      },
+      "test200_vs_resnet": {
+        "label": "v2.3_search_v2_test200_vs_resnet",
+        "meta": {
+          "suite": "research/deals_test200.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 200,
+        "games": 400,
+        "elapsed_sec": 112.87,
+        "overall_wp": 0.54,
+        "overall_wins": 216,
+        "overall_losses": 184,
+        "overall_unit_adp": 0.1675,
+        "paired_se": 0.0358,
+        "paired_t": 4.673,
+        "ci95": [
+          0.0972,
+          0.2378
+        ],
+        "as_landlord_wp": 0.475,
+        "as_landlord_unit_adp": -0.09,
+        "as_farmers_wp": 0.605,
+        "as_farmers_unit_adp": 0.425,
+        "deal_pairs": "17W / 182D / 1L",
+        "sweeps_2_0": 17,
+        "splits_1_1": 182,
+        "losses_0_2": 1,
+        "telemetry": {
+          "total_turns": 6239,
+          "non_forced_turns": 4423,
+          "base_resnet_turns": 244,
+          "pimc_turns": 3338,
+          "endgame_exact_turns": 841,
+          "override_rate": 0.0653,
+          "avg_pimc_worlds": 74.1,
+          "mean_pimc_ms": 1002.1,
+          "avg_endgame_worlds": 23.8,
+          "mean_endgame_ms": 88.0
+        }
+      },
+      "bid_double_test500": {
+        "fast": {
+          "deals": 500,
+          "budget_sec": 0.0,
+          "elapsed_sec": 1.82,
+          "bidding": {
+            "on_mean_adp": 0.1127,
+            "off_mean_adp": 0.0,
+            "delta": 0.1127,
+            "se": 0.0589,
+            "t": 1.912,
+            "on_ll_rate": 0.2993,
+            "off_ll_rate": 0.2893,
+            "on_redeal_rate": 0.1033,
+            "off_redeal_rate": 0.132
+          },
+          "doubling": {
+            "on_unit_adp": 1.022,
+            "off_unit_adp": 0.548,
+            "always_1x_unit_adp": 0.064,
+            "delta_vs_off": 0.474,
+            "se_vs_off": 0.0784,
+            "t_vs_off": 6.043,
+            "delta_vs_1x": 0.958,
+            "se_vs_1x": 0.0978,
+            "t_vs_1x": 9.796,
+            "on_by_role_table_adp": {
+              "landlord": 1.748,
+              "landlord_down": 1.202,
+              "landlord_up": 0.99
+            },
+            "off_by_role_table_adp": {
+              "landlord": -0.368,
+              "landlord_down": 0.968,
+              "landlord_up": 0.86
+            },
+            "on_rates": {
+              "1x": 0.532,
+              "2x": 0.044,
+              "4x": 0.424
+            },
+            "off_rates": {
+              "1x": 0.806,
+              "2x": 0.0493,
+              "4x": 0.1447
+            }
+          }
+        },
+        "mc05": {
+          "deals": 500,
+          "budget_sec": 0.5,
+          "elapsed_sec": 102.72,
+          "bidding": {
+            "on_mean_adp": 0.0927,
+            "off_mean_adp": -0.068,
+            "delta": 0.1607,
+            "se": 0.0907,
+            "t": 1.771,
+            "on_ll_rate": 0.3173,
+            "off_ll_rate": 0.2693,
+            "on_redeal_rate": 0.0893,
+            "off_redeal_rate": 0.1507
+          },
+          "doubling": {
+            "on_unit_adp": 1.0087,
+            "off_unit_adp": 0.922,
+            "always_1x_unit_adp": 0.064,
+            "delta_vs_off": 0.0867,
+            "se_vs_off": 0.0455,
+            "t_vs_off": 1.906,
+            "delta_vs_1x": 0.9447,
+            "se_vs_1x": 0.0965,
+            "t_vs_1x": 9.787,
+            "on_by_role_table_adp": {
+              "landlord": 1.684,
+              "landlord_down": 1.204,
+              "landlord_up": 0.98
+            },
+            "off_by_role_table_adp": {
+              "landlord": 1.532,
+              "landlord_down": 1.078,
+              "landlord_up": 0.922
+            },
+            "on_rates": {
+              "1x": 0.5387,
+              "2x": 0.0513,
+              "4x": 0.41
+            },
+            "off_rates": {
+              "1x": 0.5827,
+              "2x": 0.17,
+              "4x": 0.2473
+            }
+          }
+        },
+        "callout_zh": "基于 62.85 万局 ResNet 经典模式对局训练（共 1.85 MB fp16），结合精确贝叶斯似然加权蒙特卡洛叫牌与双老师推演学生加倍。在锁定的 test500（1,500 场叫牌 + 1,500 个加倍角色）全部 4 项评测刷新历史新高：快速加倍 +1.022（净胜 v0 +0.474，t=+6.04），0.5s 搜索加倍 +1.009（净胜 v0 ADP 搜索 +0.196），快叫地主 +0.113（t=+1.91），0.5s 贝叶斯叫地主净胜 v0 +0.161（t=+1.77），三角色全胜。",
+        "callout_en": "Trained on 628.5k ResNet Classic games (1.85 MB fp16 total), combining exact Bayesian likelihood-weighted MC bidding with Dual-Teacher Student MC doubling. Sets all-time records across all 4 locked test500 modes (1,500 auctions + 1,500 doubling roles): fast doubling +1.022 (+0.474 vs v0, t=+6.04), 0.5s MC doubling +1.009 (+0.196 vs v0 ADP MC), fast bidding +0.113 (t=+1.91), and 0.5s Bayesian MC bidding +0.161 vs v0 (t=+1.77), winning all three roles.",
+        "mc_double_note_zh": "对照为 Student-MC off（+0.922）；较 v0 ADP MC（+0.813）净胜 +0.196",
+        "mc_double_note_en": "base = Student-MC off (+0.922); +0.196 vs v0 ADP MC (+0.813)"
       }
     }
   ]

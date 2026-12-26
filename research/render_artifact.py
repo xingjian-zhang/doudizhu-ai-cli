@@ -375,6 +375,25 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
         bm_b = bm.get("bidding") or {}
         bd_ver = html.escape(bd_e["version"])
         bd_tag = html.escape(bd_e.get("git_tag", bd_ver))
+        bd_desc_zh = html.escape(
+            bd.get(
+                "callout_zh",
+                "在不改动出牌通道的前提下升级经典模式叫牌与加倍决策，地主、下家、上家三个角色全部胜出。",
+            )
+        )
+        bd_desc_en = html.escape(
+            bd.get(
+                "callout_en",
+                "Upgrades Classic-mode bidding and doubling while leaving card-play unchanged, winning all three roles.",
+            )
+        )
+        bm_b_delta = bm_b.get("delta")
+        bm_b_tag_zh = f"<strong>{_fmt_signed(bm_b_delta)}</strong> (t={bm_b.get('t', 0):+.2f})" if (bm_b_delta is not None and bm_b_delta > 0.02) else f"{_fmt_signed(bm_b_delta)} (t={bm_b.get('t', 0):+.2f}，持平)"
+        bm_b_tag_en = f"<strong>{_fmt_signed(bm_b_delta)}</strong> (t={bm_b.get('t', 0):+.2f})" if (bm_b_delta is not None and bm_b_delta > 0.02) else f"{_fmt_signed(bm_b_delta)} (t={bm_b.get('t', 0):+.2f}, parity)"
+        mc_vs_v0_note_zh = html.escape(bd.get("mc_double_note_zh", ""))
+        mc_vs_v0_note_en = html.escape(bd.get("mc_double_note_en", ""))
+        mc_sub_zh = f"<br><small style='color:var(--muted)'>{mc_vs_v0_note_zh}</small>" if mc_vs_v0_note_zh else ""
+        mc_sub_en = f"<br><small style='color:var(--muted)'>{mc_vs_v0_note_en}</small>" if mc_vs_v0_note_en else ""
         bd_block = f"""
   <h3>
     <span class="lang-zh">经典模式叫地主与加倍评测（留出 test500 · {bd_ver}）</span>
@@ -382,10 +401,10 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
   </h3>
   <div class="callout">
     <span class="lang-zh">
-      <b><code>{bd_tag}</code>（共 870 KB fp16 权重，基于 46.4 万局 ResNet 经典模式自博弈训练）：</b>在不改动出牌通道的前提下，用专为经典模式炸弹/春天/超级加倍训练的 <code>Bid17Net</code> + <code>Double20Net</code> 升级叫牌与加倍决策。在锁定的 <b>test500（1,500 场叫牌 + 1,500 个加倍角色）</b> 上，快速模式加倍净胜原版 <b>{_fmt_signed(bf_d.get("delta_vs_off"))} Unit ADP（t = {bf_d.get("t_vs_off", 0):+.2f}）</b>，0.5s 蒙特卡洛搜索模式加倍净胜原版 <b>{_fmt_signed(bm_d.get("delta_vs_off"))} Unit ADP（t = {bm_d.get("t_vs_off", 0):+.2f}）</b>，地主、下家、上家三个角色全部胜出。
+      <b><code>{bd_tag}</code>：</b>{bd_desc_zh}
     </span>
     <span class="lang-en">
-      <b><code>{bd_tag}</code> (870 KB fp16 total, trained on 464k ResNet Classic-mode games):</b> Upgrades <code>search_bid</code> and <code>search_double</code> with Classic-aware <code>Bid17Net</code> + <code>Double20Net</code> (bombs, spring, 1x/2x/4x doubling) while leaving <code>search_play</code> unchanged. On locked <b>test500 (1,500 auctions + 1,500 doubling roles)</b>, doubling beats v0 by <b>{_fmt_signed(bf_d.get("delta_vs_off"))} Unit ADP (t = {bf_d.get("t_vs_off", 0):+.2f})</b> in fast mode and <b>{_fmt_signed(bm_d.get("delta_vs_off"))} Unit ADP (t = {bm_d.get("t_vs_off", 0):+.2f})</b> at 0.5s MC search, winning all three roles.
+      <b><code>{bd_tag}</code>:</b> {bd_desc_en}
     </span>
   </div>
   <div class="table-wrap">
@@ -393,8 +412,8 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
       <thead>
         <tr>
           <th>模式（留出 test500）</th>
-          <th>加倍：新版 vs v0</th>
-          <th>加倍净增益（vs v0 / vs 不加倍）</th>
+          <th>加倍：新版 vs 对照</th>
+          <th>加倍净增益（vs 对照 / vs 不加倍）</th>
           <th>三角色加倍分（地主 / 下家 / 上家）</th>
           <th>叫地主增益 vs v0</th>
         </tr>
@@ -409,10 +428,10 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
         </tr>
         <tr>
           <td><strong>搜索模式</strong>（budget=0.5s）</td>
-          <td class="num"><strong>{_fmt_signed(bm_d.get("on_unit_adp"))}</strong> vs {_fmt_signed(bm_d.get("off_unit_adp"))}</td>
+          <td class="num"><strong>{_fmt_signed(bm_d.get("on_unit_adp"))}</strong> vs {_fmt_signed(bm_d.get("off_unit_adp"))}{mc_sub_zh}</td>
           <td class="num"><strong>{_fmt_signed(bm_d.get("delta_vs_off"))}</strong> (t={bm_d.get("t_vs_off", 0):+.2f}) / {_fmt_signed(bm_d.get("delta_vs_1x"))} (t={bm_d.get("t_vs_1x", 0):+.2f})</td>
           <td class="num">{_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord"))} / {_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord_down"))} / {_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord_up"))}</td>
-          <td class="num">{_fmt_signed(bm_b.get("delta"))} (t={bm_b.get("t", 0):+.2f}，持平)</td>
+          <td class="num">{bm_b_tag_zh}</td>
         </tr>
       </tbody>
     </table>
@@ -420,8 +439,8 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
       <thead>
         <tr>
           <th>Mode (Locked test500)</th>
-          <th>Doubling: New vs v0</th>
-          <th>Doubling Gain (vs v0 / vs 1x)</th>
+          <th>Doubling: New vs Baseline</th>
+          <th>Doubling Gain (vs Base / vs 1x)</th>
           <th>Role Table ADP (LL / Down / Up)</th>
           <th>Bidding Delta vs v0</th>
         </tr>
@@ -436,10 +455,10 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
         </tr>
         <tr>
           <td><strong>MC Search</strong> (budget=0.5s)</td>
-          <td class="num"><strong>{_fmt_signed(bm_d.get("on_unit_adp"))}</strong> vs {_fmt_signed(bm_d.get("off_unit_adp"))}</td>
+          <td class="num"><strong>{_fmt_signed(bm_d.get("on_unit_adp"))}</strong> vs {_fmt_signed(bm_d.get("off_unit_adp"))}{mc_sub_en}</td>
           <td class="num"><strong>{_fmt_signed(bm_d.get("delta_vs_off"))}</strong> (t={bm_d.get("t_vs_off", 0):+.2f}) / {_fmt_signed(bm_d.get("delta_vs_1x"))} (t={bm_d.get("t_vs_1x", 0):+.2f})</td>
           <td class="num">{_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord"))} / {_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord_down"))} / {_fmt_signed((bm_d.get("on_by_role_table_adp") or {}).get("landlord_up"))}</td>
-          <td class="num">{_fmt_signed(bm_b.get("delta"))} (t={bm_b.get("t", 0):+.2f}, parity)</td>
+          <td class="num">{bm_b_tag_en}</td>
         </tr>
       </tbody>
     </table>
