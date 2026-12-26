@@ -15,13 +15,36 @@ from __future__ import annotations
 
 from collections import Counter
 import math
+import os
 import random
 from typing import Any
 
-from doudizhu_ai.cards import FULL_DECK, classify_move, compute_unseen_cards
+import numpy as np
+
+from doudizhu_ai.cards import FULL_DECK, VALID_CARD_CODES, classify_move, compute_unseen_cards
 from doudizhu_ai.state import GameState
 
 POSITIONS: tuple[str, str, str] = ("landlord", "landlord_down", "landlord_up")
+_BID_HIGH_BONUS: tuple[tuple[int, float], ...] = (
+    (14, 0.40),  # RJ (30)
+    (13, 0.30),  # BJ (20)
+    (12, 0.22),  # 2 (17)
+    (11, 0.08),  # A (14)
+)
+
+
+def _counts_row_to_sorted_cards(counts: np.ndarray) -> list[int]:
+    """Convert a length-15 rank-count array to a sorted list of card codes."""
+    cards: list[int] = []
+    for r in range(15):
+        c = int(counts[r])
+        if c > 0:
+            code = VALID_CARD_CODES[r]
+            if c == 1:
+                cards.append(code)
+            else:
+                cards.extend([code] * c)
+    return cards
 
 
 def _is_opponent(pos_a: str, pos_b: str) -> bool:
@@ -395,13 +418,166 @@ def sample_determinizations(
     bid_prior_strength = _extract_bid_prior_strength(state.bid_history, other_positions)
     has_soft_constraints = bool(pass_constraints) or (bid_prior_strength > 0.0)
 
-    # Fast path: no soft constraints or one unseen player has 0 free slots left.
-    if not has_soft_constraints or need0 == 0 or need1 == 0:
+    # Trivial split: one unseen player has 0 free slots left -> deterministic assignment.
+    if need0 == 0 or need1 == 0:
         worlds: list[dict[str, list[int]]] = []
+        free0 = pool[:need0]
+        free1 = pool[need0:]
+        h0 = sorted(free0 + (locked_landlord if p0 == "landlord" else []))
+        h1 = sorted(free1 + (locked_landlord if p1 == "landlord" else []))
+        for _ in range(n):
+            worlds.append({my_pos: list(my_hand), p0: list(h0), p1: list(h1)})
+
+        belief_info = {
+            "locked_landlord_cards": locked_landlord,
+            "pass_constraints_count": len(pass_constraints),
+            "bid_prior_strength": round(bid_prior_strength, 3),
+            "effective_sample_acceptance": 1.0,
+            "unseen_count": len(unseen),
+            "pool_count": len(pool),
+            "proposals_evaluated": n,
+            "belief_backend": "deterministic",
+        }
+        return worlds, belief_info
+
+    # Neural Belief Network path (when weights are loaded and enabled)
+    from doudizhu_ai.belief_net import (
+        _CODE_TO_RANK,
+        build_features_single_np,
+        exact_dp_sample_np,
+        extract_canonical_state_np,
+        get_default_belief_net,
+    )
+
+    neural_net = get_default_belief_net()
+    if neural_net is not None:
+        canon = extract_canonical_state_np(state)
+        my_seat = canon["seat"]
+        cyc_p0 = POSITIONS[(my_seat + 1) % 3]
+        cyc_p1 = POSITIONS[(my_seat + 2) % 3]
+
+        seq_x, static_x, free_pool_np, cyc_need0, cyc_need1 = build_features_single_np(
+            canon["seat"],
+            canon["my_hand"],
+            canon["played"],
+            canon["bottom"],
+            canon["seq32"],
+            canon["cards_left"],
+        )
+        # Ensure exact alignment with the locked_landlord calculation above
+        if int(free_pool_np.sum()) == len(pool) and cyc_need0 > 0 and cyc_need1 > 0:
+            temp_env = os.environ.get("DOUDIZHU_BELIEF_TEMP")
+            temp = float(temp_env) if temp_env else float(neural_net.temperature)
+
+            # Optional Landlord bid prior as additive (15, 5) log-potential
+            bid_bias: np.ndarray | None = None
+            if bid_prior_strength > 0.0:
+                bid_bias = np.zeros((15, 5), dtype=np.float64)
+                s = float(bid_prior_strength)
+                for rk, bonus in _BID_HIGH_BONUS:
+                    u_r = int(free_pool_np[rk])
+                    if u_r <= 0:
+                        continue
+                    if cyc_p0 == "landlord":
+                        for k_c in range(u_r + 1):
+                            bid_bias[rk, k_c] = k_c * bonus * s
+                    elif cyc_p1 == "landlord":
+                        for k_c in range(u_r + 1):
+                            bid_bias[rk, k_c] = (u_r - k_c) * bonus * s
+
+            locked_cnt = np.zeros(15, dtype=np.int32)
+            for c in locked_landlord:
+                locked_cnt[_CODE_TO_RANK[c]] += 1
+            lock0_cnt = locked_cnt if cyc_p0 == "landlord" else np.zeros(15, dtype=np.int32)
+            lock1_cnt = locked_cnt if cyc_p1 == "landlord" else np.zeros(15, dtype=np.int32)
+
+            if hasattr(neural_net, "sample_worlds_v2_np"):
+                # Autoregressive Joint Sampler v1.2 (urgency + rank-conv + AR GRU)
+                samples_k0, ess_ratio = neural_net.sample_worlds_v2_np(
+                    canon=canon,
+                    n_samples=n,
+                    rng=rng,
+                    temperature=temp,
+                    extra_rank_bias=bid_bias,
+                )
+                props_eval = n
+                backend_name = "neural_ar_v2_joint"
+            elif hasattr(neural_net, "sample_worlds_np"):
+                # Autoregressive Joint Sampler (v1.1)
+                samples_k0, ess_ratio = neural_net.sample_worlds_np(
+                    seq_x=seq_x,
+                    static_x=static_x,
+                    free_pool=free_pool_np,
+                    need0=cyc_need0,
+                    n_samples=n,
+                    rng=rng,
+                    temperature=temp,
+                    extra_rank_bias=bid_bias,
+                )
+                props_eval = n
+                backend_name = "neural_ar_joint"
+            else:
+                delta_logits = neural_net.predict_delta_logits(seq_x, static_x)
+                if bid_bias is not None:
+                    delta_logits = delta_logits.astype(np.float64) + bid_bias
+
+                sampler_mode = os.environ.get("DOUDIZHU_BELIEF_SAMPLER", "dp").strip().lower()
+                if sampler_mode == "sir":
+                    # Importance resampling ablation: uniform proposals scored by neural sum_r delta_logits[r, k_r]
+                    num_proposals = max(n * 6, 128) if n <= 200 else n * 4
+                    buf = list(pool)
+                    prop_k0 = np.zeros((num_proposals, 15), dtype=np.int32)
+                    lws: list[float] = []
+                    scaled = delta_logits * temp
+                    for pi in range(num_proposals):
+                        rng.shuffle(buf)
+                        for c in buf[:cyc_need0]:
+                            prop_k0[pi, _CODE_TO_RANK[c]] += 1
+                        lw = float(scaled[np.arange(15), prop_k0[pi]].sum())
+                        lws.append(lw)
+                    chosen_idx, ess_ratio = _systematic_resample_indices(lws, n, rng)
+                    samples_k0 = prop_k0[chosen_idx]
+                    props_eval = num_proposals
+                    backend_name = "neural_v1_sir"
+                else:
+                    # Default: Exact Backward-DP sampler (100% ESS within model posterior)
+                    samples_k0, ess_ratio = exact_dp_sample_np(
+                        delta_logits=delta_logits,
+                        free_pool=free_pool_np,
+                        need0=cyc_need0,
+                        n_samples=n,
+                        rng=rng,
+                        temperature=temp,
+                    )
+                    props_eval = n
+                    backend_name = "neural_v1_dp"
+
+            worlds = []
+            for i_w in range(n):
+                k0 = samples_k0[i_w]
+                k1 = free_pool_np - k0
+                h0 = _counts_row_to_sorted_cards(k0 + lock0_cnt)
+                h1 = _counts_row_to_sorted_cards(k1 + lock1_cnt)
+                worlds.append({my_pos: list(my_hand), cyc_p0: h0, cyc_p1: h1})
+
+            belief_info = {
+                "locked_landlord_cards": locked_landlord,
+                "pass_constraints_count": len(pass_constraints),
+                "bid_prior_strength": round(bid_prior_strength, 3),
+                "effective_sample_acceptance": round(ess_ratio, 4),
+                "unseen_count": len(unseen),
+                "pool_count": len(pool),
+                "proposals_evaluated": props_eval,
+                "belief_backend": backend_name,
+            }
+            return worlds, belief_info
+
+    # Rule-based fallback fast path: no soft constraints.
+    if not has_soft_constraints:
+        worlds = []
         buf = list(pool)
         for _ in range(n):
-            if need0 > 0 and need1 > 0:
-                rng.shuffle(buf)
+            rng.shuffle(buf)
             free0 = buf[:need0]
             free1 = buf[need0:]
             h0 = sorted(free0 + (locked_landlord if p0 == "landlord" else []))
@@ -416,6 +592,7 @@ def sample_determinizations(
             "unseen_count": len(unseen),
             "pool_count": len(pool),
             "proposals_evaluated": n,
+            "belief_backend": "rule_v0_uniform",
         }
         return worlds, belief_info
 
