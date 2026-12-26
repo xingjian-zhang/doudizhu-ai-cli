@@ -1119,6 +1119,79 @@ def search_play(
                 )
 
             ranked_items.sort(key=lambda x: x[0], reverse=True)
+
+            # Hybrid Exact+PIMC Endgame Verification (uses ~200ms of unused endgame budget on
+            # the ~4% of close/override endgame turns):
+            #   - Farmers (2v1): veto double-dummy telepathy overrides that lose by >1.0 sigma
+            #     under imperfect-information PIMC rollouts.
+            #   - Landlord (1v2): confirm marginal exact minimax challengers (+0.05 ADP) blocked
+            #     by eg_z when imperfect-information PIMC independently agrees (>+0.5 sigma).
+            if mode != "endgame" and _is_real_registry(registry) and len(ranked_items) >= 2:
+                def _verify_endgame_pair_pimc(alt_cards: list[int], ver_sec: float) -> tuple[float, float, int]:
+                    ver_end = min(deadline - 0.02, time.perf_counter() + ver_sec)
+                    if ver_end <= time.perf_counter() + 0.02:
+                        return 0.0, 1.0, 0
+                    registry.load_adp()
+                    registry.load_resnet()
+                    if registry.has_student():
+                        registry.load_student()
+                    ver_payload = {
+                        "position": state.position,
+                        "three_landlord_cards": list(state.three_landlord_cards),
+                        "played_cards": {p: list(state.played_cards.get(p, [])) for p in POSITIONS},
+                        "action_seq": [(p, list(a)) for p, a in state.action_seq],
+                        "last_move": list(state.last_move),
+                        "last_move_pos": state.last_move_pos,
+                        "bomb_count": state.bomb_count,
+                        "landlord_moves_count": state.landlord_moves_count,
+                        "peasant_moves_count": state.peasant_moves_count,
+                        "base_score": state.base_score,
+                        "multipliers": dict(state.multipliers),
+                        "max_multiplier": state.max_multiplier,
+                        "resnet_to_adp": resnet_to_adp,
+                        "endgame_leaf_max_cards": 0,
+                        "endgame_leaf_min_hand": 0,
+                    }
+                    pair_acts = [eg_cand_actions[0], alt_cards]
+                    ver_ds: list[float] = []
+                    ver_wq, _ = sample_determinizations(state, 48, rng=rng)
+                    ver_wi = 0
+                    while time.perf_counter() < ver_end and len(ver_ds) < 160:
+                        if ver_wi + 16 > len(ver_wq):
+                            ver_wq, _ = sample_determinizations(state, 48, rng=rng)
+                            ver_wi = 0
+                        ver_ev = _eval_play_world_batch(
+                            ver_payload, ver_wq[ver_wi : ver_wi + 16], pair_acts, rollout_policy, registry=registry
+                        )
+                        ver_wi += 16
+                        for we in ver_ev:
+                            ver_ds.append(we[1][0] - we[0][0])
+                    if len(ver_ds) < 16:
+                        return 0.0, 1.0, len(ver_ds)
+                    vm = sum(ver_ds) / len(ver_ds)
+                    vv = sum((x - vm) ** 2 for x in ver_ds) / max(1, len(ver_ds) - 1)
+                    return vm, math.sqrt(vv / len(ver_ds)), len(ver_ds)
+
+                if state.position != "landlord" and ranked_items[0][1]["cards"] != eg_cand_actions[0]:
+                    pm, pse, pn = _verify_endgame_pair_pimc(ranked_items[0][1]["cards"], 0.22)
+                    if pn >= 16 and pm < -1.0 * pse:
+                        for ri, (_, it) in enumerate(ranked_items):
+                            if it["cards"] == eg_cand_actions[0]:
+                                ranked_items.insert(0, ranked_items.pop(ri))
+                                break
+                elif state.position == "landlord" and ranked_items[0][1]["cards"] == eg_cand_actions[0]:
+                    best_alt = max(
+                        (it for _, it in ranked_items if it["cards"] != eg_cand_actions[0]),
+                        key=lambda it: it["search_adp"],
+                    )
+                    if best_alt["search_adp"] > ranked_items[0][1]["search_adp"] + 0.05:
+                        pm, pse, pn = _verify_endgame_pair_pimc(best_alt["cards"], 0.20)
+                        if pn >= 16 and pm > 0.5 * pse:
+                            for ri, (_, it) in enumerate(ranked_items):
+                                if it["cards"] == best_alt["cards"]:
+                                    ranked_items.insert(0, ranked_items.pop(ri))
+                                    break
+
             cands_out = [item for _, item in ranked_items]
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return {
