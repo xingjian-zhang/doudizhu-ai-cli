@@ -67,7 +67,7 @@ def load_bid_shards(data_dirs: list[str], val_shards: int, resnet_only: bool = T
     return _read(train_sh), _read(val_sh), len(train_sh), len(val_sh)
 
 
-def train_bid17(train_data, val_data, out_dir: Path, device: torch.device, epochs: int, bs: int, lr: float, dropout: float = 0.25, wd: float = 1e-3):
+def train_bid17(train_data, val_data, out_dir: Path, device: torch.device, epochs: int, bs: int, lr: float, dropout: float = 0.25, wd: float = 1e-3, c_hid: int = 64, c_out: int = 32, mlp_hid: int = 256):
     print("\n=== Training Bid17Net ===", flush=True)
     init_tr, won_tr, u_tr, _, w_tr = train_data
     init_va, won_va, u_va, _, w_va = val_data
@@ -89,7 +89,7 @@ def train_bid17(train_data, val_data, out_dir: Path, device: torch.device, epoch
     r_va, g_va, ll_va, adp_va, win_va, wt_va = _build(init_va, won_va, u_va, w_va)
     print(f"Bid17 samples: train={len(ll_tr):,}, val={len(ll_va):,}", flush=True)
 
-    model = Bid17Net(dropout=dropout).to(device)
+    model = Bid17Net(c_hid=c_hid, c_out=c_out, mlp_hid=mlp_hid, dropout=dropout).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
     rng = np.random.default_rng(42)
@@ -176,7 +176,7 @@ def train_bid17(train_data, val_data, out_dir: Path, device: torch.device, epoch
     return best_m
 
 
-def train_double20(train_data, val_data, out_dir: Path, device: torch.device, epochs: int, bs: int, lr: float, dropout: float = 0.25, wd: float = 1e-3):
+def train_double20(train_data, val_data, out_dir: Path, device: torch.device, epochs: int, bs: int, lr: float, dropout: float = 0.25, wd: float = 1e-3, c_hid: int = 64, c_out: int = 32, mlp_hid: int = 256):
     print("\n=== Training Double20Net ===", flush=True)
     init_tr, won_tr, u_tr, lm_tr, w_tr = train_data
     init_va, won_va, u_va, lm_va, w_va = val_data
@@ -205,7 +205,7 @@ def train_double20(train_data, val_data, out_dir: Path, device: torch.device, ep
     r_va, g_va, rl_va, adp_va, win_va, lmt_va, wt_va = _build(init_va, won_va, u_va, lm_va, w_va)
     print(f"Double20 samples: train={len(rl_tr):,}, val={len(rl_va):,}", flush=True)
 
-    model = Double20Net(dropout=dropout).to(device)
+    model = Double20Net(c_hid=c_hid, c_out=c_out, mlp_hid=mlp_hid, dropout=dropout).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
     rng = np.random.default_rng(142)
@@ -292,6 +292,9 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--dropout", type=float, default=0.25)
     parser.add_argument("--weight-decay", type=float, default=1e-3)
+    parser.add_argument("--c-hid", type=int, default=64)
+    parser.add_argument("--c-out", type=int, default=32)
+    parser.add_argument("--mlp-hid", type=int, default=256)
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -302,8 +305,8 @@ def main() -> int:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    b17_m = train_bid17(tr, va, out_dir, device, args.epochs, args.batch_size, args.lr, dropout=args.dropout, wd=args.weight_decay)
-    d20_m = train_double20(tr, va, out_dir, device, args.epochs, args.batch_size, args.lr, dropout=args.dropout, wd=args.weight_decay)
+    b17_m = train_bid17(tr, va, out_dir, device, args.epochs, args.batch_size, args.lr, dropout=args.dropout, wd=args.weight_decay, c_hid=args.c_hid, c_out=args.c_out, mlp_hid=args.mlp_hid)
+    d20_m = train_double20(tr, va, out_dir, device, args.epochs, args.batch_size, args.lr, dropout=args.dropout, wd=args.weight_decay, c_hid=args.c_hid, c_out=args.c_out, mlp_hid=args.mlp_hid)
 
     summary = {"bid17": b17_m, "double20": d20_m, "train_games": int(len(tr[1])), "val_games": int(len(va[1]))}
     (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

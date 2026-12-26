@@ -651,7 +651,7 @@ def _eval_double_world_batch(
         bomb_count=bombs,
         landlord_moves_count=l_moves,
         peasant_moves_count=p_moves,
-        rollout_policy="adp",
+        rollout_policy="student" if reg.has_student() else "adp",
     )
 
 
@@ -1543,14 +1543,14 @@ def _bid17_classic_bid_decision(ll_unit_adp: float, phase: str, rob_count: int) 
     """Classic-Mode Bid17Net calibrated policy for call/rob bidding (calibrated on dev200)."""
     if phase == "call":
         return "call" if ll_unit_adp > -0.30 else "pass"
-    return "rob" if ll_unit_adp > (0.05 + 0.35 * rob_count) else "pass"
+    return "rob" if ll_unit_adp > (0.15 + 0.25 * rob_count) else "pass"
 
 
 def _double20_classic_decision(unit_adp: float, win_rate: float) -> tuple[str, int]:
     """Classic-Mode Double20Net tiered decision rule (calibrated on dev200)."""
-    if unit_adp >= 0.25 and win_rate >= 0.58:
+    if unit_adp >= 0.20 and win_rate >= 0.56:
         return "super_double", 4
-    if unit_adp >= 0.12 and win_rate >= 0.54:
+    if unit_adp >= 0.15 and win_rate >= 0.53:
         return "double", 2
     return "no_double", 1
 
@@ -1781,9 +1781,9 @@ def _eval_bid_world_batch(
         for (w_idx, l_seat), g_idx in game_index.items():
             base = 3 * g_idx
             est_ll_u = (
-                0.74 * float(evs[base])
-                - 0.52 * (float(evs[base + 1]) + float(evs[base + 2]))
-                + 0.28
+                0.722 * float(evs[base])
+                - 0.545 * (float(evs[base + 1]) + float(evs[base + 2]))
+                + 0.234
             )
             est_ll_wp = (
                 0.50 * float(wps[base])
@@ -1816,6 +1816,230 @@ def _eval_bid_world_batch(
         per_world_out.append(world_metrics)
 
     return per_world_out, len(games)
+
+
+def _bid_history_log_likelihood(
+    parsed_history: list[tuple[int, Any]],
+    my_seat: int,
+    classic_by_seat: dict[int, float],
+    temp: float = 0.25,
+) -> float:
+    """Compute exact Bayesian log P(opponent Classic bid actions | Bid17Net scores)."""
+    ll = 0.0
+    has_caller = False
+    rob_count = 0
+    for seat, act in parsed_history:
+        if seat != my_seat:
+            s = classic_by_seat[seat]
+            if not has_caller:
+                x = (s - (-0.30)) / temp
+                p_call = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, x))))
+                p = p_call if act == "call" else (1.0 - p_call)
+            else:
+                x = (s - (0.15 + 0.25 * rob_count)) / temp
+                p_rob = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, x))))
+                p = p_rob if act == "rob" else (1.0 - p_rob)
+            ll += math.log(max(1e-4, p))
+        if act == "call":
+            has_caller = True
+        elif act == "rob":
+            rob_count += 1
+    return ll
+
+
+def _search_bid_classic_bayesian(
+    my_hand: list[int],
+    my_seat: int,
+    my_sl: float,
+    parsed_history: list[tuple[int, Any]],
+    legal_acts: list[Any],
+    registry: ModelRegistry,
+    deadline: float,
+    t0: float,
+    rng: random.Random,
+    target_worlds: int = 512,
+    temp: float = 0.25,
+) -> dict[str, Any]:
+    """Bayesian Bid17Net likelihood-weighted Classic MC bidding using batched 3-player Double20Net."""
+    import numpy as _np
+    import torch as _torch
+    from doudizhu_ai.bid_double_net import (
+        _to_counts,
+        encode_bid17_counts,
+        predict_double20_batch,
+    )
+
+    other_seats = [s for s in (0, 1, 2) if s != my_seat]
+    my_ll = float(registry.score_bid17_classic(my_hand)["ll_unit_adp"])
+    b17_model = registry.load_bid17()
+    d20_model = registry.load_double20()
+
+    num_acts = len(legal_acts)
+    chunk_size = 128
+    all_log_w: list[float] = []
+    all_metrics: list[list[tuple[float, float, float]]] = []
+    worlds_evaluated = 0
+    simulations_run = 0
+
+    while worlds_evaluated < target_worlds:
+        if worlds_evaluated > 0 and time.perf_counter() >= deadline:
+            break
+        n_batch = min(chunk_size, target_worlds - worlds_evaluated)
+        # Sample uniform random opponent hands & bottom so importance weights are exact posterior weights.
+        worlds = sample_bidding_worlds(my_hand, my_seat, [], n_batch, rng=rng)
+        if not worlds:
+            break
+
+        opp_hands = _np.empty((len(worlds) * 2, 15), dtype=_np.int16)
+        for wi, w in enumerate(worlds):
+            opp_hands[2 * wi] = _to_counts(w["hands17"][other_seats[0]])
+            opp_hands[2 * wi + 1] = _to_counts(w["hands17"][other_seats[1]])
+        r17, g17 = encode_bid17_counts(opp_hands)
+        with _torch.inference_mode():
+            opp_ll = b17_model(_torch.from_numpy(r17), _torch.from_numpy(g17))[:, 0].numpy()
+
+        resolutions: list[list[tuple[int | None, int]]] = []
+        game_index: dict[tuple[int, int], int] = {}
+        games: list[dict[str, list[int]]] = []
+        bottoms: list[list[int]] = []
+        batch_log_w: list[float] = []
+
+        for wi, w in enumerate(worlds):
+            c_by = {
+                my_seat: my_ll,
+                other_seats[0]: float(opp_ll[2 * wi]),
+                other_seats[1]: float(opp_ll[2 * wi + 1]),
+            }
+            batch_log_w.append(_bid_history_log_likelihood(parsed_history, my_seat, c_by, temp=temp))
+            resolved = [
+                _resolve_bidding_outcome(my_seat, act, parsed_history, "classic", c_by, c_by)
+                for act in legal_acts
+            ]
+            resolutions.append(resolved)
+            for l_seat, b_score in resolved:
+                if l_seat is None or b_score <= 0 or (wi, l_seat) in game_index:
+                    continue
+                game_index[wi, l_seat] = len(games)
+                games.append({
+                    "landlord": sorted(w["hands17"][l_seat] + w["bottom"]),
+                    "landlord_down": list(w["hands17"][(l_seat + 1) % 3]),
+                    "landlord_up": list(w["hands17"][(l_seat + 2) % 3]),
+                })
+                bottoms.append(w["bottom"])
+
+        d20_cache: dict[tuple[int, int], tuple[float, float]] = {}
+        if games:
+            n_g = len(games)
+            h_arr = _np.empty((3 * n_g, 15), dtype=_np.int16)
+            b_arr = _np.empty((3 * n_g, 15), dtype=_np.int16)
+            r_arr = _np.empty(3 * n_g, dtype=_np.int64)
+            for gi, g in enumerate(games):
+                bc = _to_counts(bottoms[gi])
+                base = 3 * gi
+                h_arr[base] = _to_counts(g["landlord"])
+                h_arr[base + 1] = _to_counts(g["landlord_down"])
+                h_arr[base + 2] = _to_counts(g["landlord_up"])
+                b_arr[base : base + 3] = bc
+                r_arr[base], r_arr[base + 1], r_arr[base + 2] = 0, 1, 2
+            evs, wps, _ = predict_double20_batch(d20_model, h_arr, b_arr, r_arr)
+            for (wi, l_seat), gi in game_index.items():
+                base = 3 * gi
+                est_ll_u = (
+                    0.722 * float(evs[base])
+                    - 0.545 * (float(evs[base + 1]) + float(evs[base + 2]))
+                    + 0.234
+                )
+                est_ll_wp = (
+                    0.50 * float(wps[base])
+                    + 0.25 * (1.0 - float(wps[base + 1]))
+                    + 0.25 * (1.0 - float(wps[base + 2]))
+                )
+                d20_cache[wi, l_seat] = (est_ll_u, est_ll_wp)
+
+        for wi, resolved in enumerate(resolutions):
+            wm: list[tuple[float, float, float]] = []
+            for l_seat, b_score in resolved:
+                if l_seat is None or b_score <= 0:
+                    wm.append((0.0, 0.0, 0.0))
+                    continue
+                est_ll_u, est_ll_wp = d20_cache[wi, l_seat]
+                my_role = _seat_to_role(my_seat, l_seat)
+                if my_role == "landlord":
+                    sc = 2.0 * est_ll_u * float(b_score)
+                    wr = est_ll_wp
+                else:
+                    sc = -est_ll_u * float(b_score)
+                    wr = 1.0 - est_ll_wp
+                wm.append((sc, wr, 1.0 if my_seat == l_seat else 0.0))
+            all_metrics.append(wm)
+
+        all_log_w.extend(batch_log_w)
+        worlds_evaluated += len(worlds)
+        simulations_run += len(games)
+
+    if not all_log_w:
+        chosen = legal_acts[0]
+        return {
+            "best_action": chosen,
+            "strategy_used": "mc_bid_rollout",
+            "win_rate": 0.5,
+            "win_rate_source": "mc_bid_rollout",
+            "sl_score": round(my_sl, 4),
+            "candidates": [
+                {"action": act, "expected_adp": 0.0, "win_rate": 0.5, "landlord_rate": 0.0, "rollouts": 0}
+                for act in legal_acts
+            ],
+            "stats": {
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "simulations_run": 0,
+                "worlds_evaluated": 0,
+                "rule_mode": "classic",
+            },
+        }
+
+    lw = _np.array(all_log_w, dtype=_np.float64)
+    lw -= float(_np.max(lw))
+    w_norm = _np.exp(lw)
+    w_norm /= float(_np.sum(w_norm))
+
+    sum_adp = [0.0] * num_acts
+    sum_win = [0.0] * num_acts
+    sum_ll = [0.0] * num_acts
+    for wt, wm in zip(w_norm, all_metrics):
+        wf = float(wt)
+        for i, (sc, wr, is_l) in enumerate(wm):
+            sum_adp[i] += wf * sc
+            sum_win[i] += wf * wr
+            sum_ll[i] += wf * is_l
+
+    cands_out = [
+        {
+            "action": act,
+            "expected_adp": round(sum_adp[i], 4),
+            "win_rate": round(sum_win[i], 4),
+            "landlord_rate": round(sum_ll[i], 4),
+            "rollouts": worlds_evaluated,
+        }
+        for i, act in enumerate(legal_acts)
+    ]
+    cands_out.sort(key=lambda x: x["expected_adp"], reverse=True)
+    best_act = cands_out[0]["action"]
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    return {
+        "best_action": best_act,
+        "strategy_used": "mc_bid_rollout",
+        "win_rate": cands_out[0]["win_rate"],
+        "win_rate_source": "mc_bid_rollout",
+        "sl_score": round(my_sl, 4),
+        "candidates": cands_out,
+        "stats": {
+            "elapsed_ms": round(elapsed_ms, 2),
+            "simulations_run": simulations_run,
+            "worlds_evaluated": worlds_evaluated,
+            "rule_mode": "classic",
+        },
+    }
 
 
 def search_bid(
@@ -1929,6 +2153,19 @@ def search_bid(
             },
         }
 
+    if use_classic_net:
+        return _search_bid_classic_bayesian(
+            my_hand=my_hand,
+            my_seat=my_seat,
+            my_sl=my_sl,
+            parsed_history=parsed_history,
+            legal_acts=legal_acts,
+            registry=registry,
+            deadline=deadline,
+            t0=t0,
+            rng=rng,
+        )
+
     num_acts = len(legal_acts)
     sum_adp = [0.0] * num_acts
     sum_win = [0.0] * num_acts
@@ -1937,8 +2174,9 @@ def search_bid(
     simulations_run = 0
 
     rem_sec = deadline - time.perf_counter()
+    double_policy = "student" if registry.has_student() else "adp"
     pool = _get_or_create_pool(
-        workers, registry, "adp", allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
+        workers, registry, double_policy, allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
     )
 
     world_batch_size = max(workers * 8, 32)
@@ -2152,8 +2390,9 @@ def search_double(
     }
 
     rem_sec = deadline - time.perf_counter()
+    double_policy = "student" if registry.has_student() else "adp"
     pool = _get_or_create_pool(
-        workers, registry, "adp", allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
+        workers, registry, double_policy, allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
     )
 
     world_batch_size = max(workers * 12, 48)
@@ -2241,7 +2480,7 @@ def search_double(
     eff_win_rate = win_rate
 
     if d20_pred is not None:
-        prior_n = 32.0
+        prior_n = 128.0
         prior_table_ev = float(d20_pred["table_adp"]) * float(state.base_score)
         prior_wr = float(d20_pred["win_rate"])
         w_mc = float(n_worlds)
@@ -2251,8 +2490,8 @@ def search_double(
         for name, mult in _DOUBLE_OPTIONS:
             prior_opt = prior_table_ev * float(mult)
             ev_by_opt[name] = (w_mc * ev_by_opt[name] + prior_n * prior_opt) / (w_mc + prior_n)
-        w4_thr, se4_k, ev4_thr = 0.58, 0.75, 0.25
-        w2_thr, se2_k, ev2_thr = 0.54, 0.35, 0.10
+        w4_thr, se4_k, ev4_thr = 0.56, 0.50, 0.20
+        w2_thr, se2_k, ev2_thr = 0.53, 0.25, 0.15
     else:
         w4_thr, se4_k, ev4_thr = 0.65, 1.0, 0.35
         w2_thr, se2_k, ev2_thr = 0.55, 0.5, 0.10

@@ -15,7 +15,7 @@ from doudizhu_ai.bid_double_net import (
 )
 from doudizhu_ai.cards import parse_cards
 from doudizhu_ai.models import ModelRegistry
-from doudizhu_ai.search import search_bid, search_double
+from doudizhu_ai.search import _bid_history_log_likelihood, search_bid, search_double
 from doudizhu_ai.state import GameState
 
 
@@ -145,3 +145,58 @@ def test_search_double_fast_and_fallback(registry: ModelRegistry) -> None:
     reg_off = ModelRegistry(bid_double_dir="off")
     res_off = search_double(ms, reg_off, budget_sec=0.0, workers=1)
     assert res_off["strategy_used"] == "fast_heuristic"
+
+
+def test_bid_history_log_likelihood_monotonicity() -> None:
+    # Opponent seat 1 called: strong seat-1 hand must get much higher log-likelihood than weak hand.
+    ll_strong = _bid_history_log_likelihood([(1, "call")], my_seat=0, classic_by_seat={1: 0.9, 2: -0.4})
+    ll_weak = _bid_history_log_likelihood([(1, "call")], my_seat=0, classic_by_seat={1: -0.9, 2: -0.4})
+    assert ll_strong > ll_weak + 2.0
+
+    # Opponent seat 1 called and seat 2 robbed: both strong beats weak robber.
+    ll_rob_strong = _bid_history_log_likelihood(
+        [(1, "call"), (2, "rob")], my_seat=0, classic_by_seat={1: 0.6, 2: 0.9}
+    )
+    ll_rob_weak = _bid_history_log_likelihood(
+        [(1, "call"), (2, "rob")], my_seat=0, classic_by_seat={1: 0.6, 2: -0.8}
+    )
+    assert ll_rob_strong > ll_rob_weak + 2.0
+
+    # Own actions must not affect opponent log-likelihood.
+    ll_own_only = _bid_history_log_likelihood([(0, "call")], my_seat=0, classic_by_seat={1: -0.9, 2: -0.9})
+    assert ll_own_only == 0.0
+
+
+def test_search_bid_classic_bayesian_mc(registry: ModelRegistry) -> None:
+    monster_17 = parse_cards("BJ RJ 2 2 2 A A A K K K Q Q Q J J 9")
+    trash_17 = parse_cards("3 3 4 5 5 7 7 8 10 10 J Q Q K 4 8 K")
+
+    # Strong hand facing a caller should rob under Bayesian MC search.
+    res_m = search_bid(
+        monster_17,
+        "second",
+        [{"seat": 0, "action": "call"}],
+        "classic",
+        registry,
+        budget_sec=0.3,
+        workers=1,
+        seed=42,
+    )
+    assert res_m["strategy_used"] == "mc_bid_rollout"
+    assert res_m["best_action"] == "rob"
+    assert res_m["stats"]["worlds_evaluated"] >= 128
+
+    # Trash hand facing a caller should pass.
+    res_t = search_bid(
+        trash_17,
+        "second",
+        [{"seat": 0, "action": "call"}],
+        "classic",
+        registry,
+        budget_sec=0.3,
+        workers=1,
+        seed=42,
+    )
+    assert res_t["strategy_used"] == "mc_bid_rollout"
+    assert res_t["best_action"] == "pass"
+    assert res_t["stats"]["worlds_evaluated"] >= 128
