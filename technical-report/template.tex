@@ -43,6 +43,7 @@
   pdfauthor={TBD}
 }
 
+\raggedbottom
 \begin{document}
 \maketitle
 
@@ -55,8 +56,8 @@ Before the first play, a typical deal leaves about two million possible splits o
 This report describes an agent designed around that problem.
 A belief network infers the hidden hands from the play so far, and a search tests candidate moves on hands sampled from it.
 We explain why we replaced a residual convolutional belief network with a Transformer, and what the evidence for that change does and does not show.
-In simulation, the first learned belief network beat our earlier rule-based agent by $+0.130 \pm 0.061$ points per farmer per game.
-With one second per move on one CPU core, the final agent scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ against the policy it is built on, in two runs on the same 200 deals.
+In simulation, the first version with a learned belief network beat the version with hand-written sampling rules by $+0.130 \pm 0.061$ points per farmer per game.
+With one second per move on one CPU core, the final agent scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ against the original base policy, in two runs on the same 200 deals.
 Simulated gains do not guarantee results against real players, so the agent also records every real game for analysis.
 \end{abstract}
 
@@ -241,8 +242,9 @@ All candidates are compared on the same sampled hands, which lowers the variance
 
 When few cards remain, a C++ solver computes exact results for each sampled hand.
 Exact solving assumes that both farmers know all cards, which real farmers do not.
-If the solver disagrees with the base policy, the agent therefore checks the move with ordinary playouts.
-A farmer drops the solver's move if the playouts show that it is clearly worse, and the landlord changes its move only if the solver and the playouts agree.
+Ordinary playouts therefore check some of its decisions.
+When the solver would change a farmer's move, the change is dropped if the playouts show that it is clearly worse.
+When the solver favors another move for the landlord but not clearly enough to change it, the change is made if the playouts agree.
 Separate small networks handle bidding and doubling, which this report does not evaluate.
 
 \section{What the Evidence Shows}
@@ -251,7 +253,7 @@ Separate small networks handle bidding and doubling, which this report does not 
 \paragraph{Setup.}
 All results in this section come from simulated games against the base policy or an earlier version of our agent.
 Each deal is played twice with the sides swapped.
-The score is in points per farmer per game, where a win without doubling is worth one point, and $\pm$ is the standard error over deals.
+The score is in points per farmer per game, where a win with no bombs and no other doubling is worth one point, and $\pm$ is the standard error over deals.
 Our agent uses one second per move on one CPU core, while the base policy uses a few milliseconds.
 The comparison therefore measures what extra thinking time buys, not strength at equal cost.
 
@@ -329,7 +331,8 @@ These matches are too few to rank the later versions.
 
 \paragraph{How far these results can be trusted.}
 We evaluated every version on the same 200 deals and rejected some versions partly because of them.
-These deals are therefore no longer an independent test, and the scores may be optimistic.
+The 100 deals used for matches against our first engine also guided these choices.
+Neither set is therefore an independent test any longer, and the scores may be optimistic.
 Two runs with different seeds on the same deals are not independent samples of deals either.
 A final claim needs new deals, played once with the code frozen.
 
