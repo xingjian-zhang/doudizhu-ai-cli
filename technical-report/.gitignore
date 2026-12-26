@@ -1,0 +1,29 @@
+# LaTeX intermediates
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.dvi
+*.fdb_latexmk
+*.fls
+*.lof
+*.log
+*.lot
+*.nav
+*.out
+*.ps
+*.run.xml
+*.snm
+*.synctex.gz
+*.synctex(busy)
+*.toc
+*.vrb
+*.xdv
+
+# Out-of-tree builds (latexmk -outdir=build)
+/build/
+
+# macOS
+.DS_Store
+
+# PDFs are deliberately not ignored: orcid.pdf and figures are build inputs.

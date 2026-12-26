@@ -33,5 +33,12 @@
 
 ---
 
+## 4. arxiv-style (`kourgeorge/arxiv-style`)
+- **Repository:** https://github.com/kourgeorge/arxiv-style
+- **License:** MIT (`technical-report/License.txt`)
+- **Used in `doudizhu-ai`:** LaTeX style and template files in `technical-report/`.
+
+---
+
 ## License Note
 Because this repository includes checkpoints and model/encoding conventions derived from `RuBP17/AlphaDou` (GPL-3.0) alongside `kwai/DouZero` (Apache-2.0) and `Vincentzyx/Douzero_Resnet`, please ensure any redistribution complies with the upstream license terms of each respective component (including GPL-3.0 copyleft requirements where applicable).
