@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-26 06:06 EST",
+  "updated_at": "2026-12-26 07:02 EST",
   "experiments": [
     {
       "version": "v0.0",
@@ -1547,6 +1547,199 @@
           "mean_pimc_ms": 997.8,
           "avg_endgame_worlds": 23.4,
           "mean_endgame_ms": 223.6
+        }
+      }
+    },
+    {
+      "version": "v2.3",
+      "git_tag": "v2.3-search-v2",
+      "status": "accepted",
+      "title_zh": "C++ 残局 11.2× 加速 + 零拷贝 ResNet + 地主精确残局叶节点 PIMC（v2.3）",
+      "title_en": "11.2× C++ Endgame v2 + Zero-Copy 1MM FastResnet + Landlord Exact-Leaf PIMC (v2.3)",
+      "summary_zh": "零额外模型体积，纯搜索与底层引擎四大升级：(1) C++ 残局求解器 v2（分阵营炸弹精确剪枝 + 离散零窗口 MTD 阶梯 + 历史/杀手走法排序 + 线程局部代际置换表），残局提速 11.2×（100/100 求解零误差），并修复了原有四连飞机带三/四单张的合法走法崩溃 bug；(2) Zero-Copy 单次 GEMM FastResnet 消除每层 im2col 拷贝（提速 1.12×–1.18×）；(3) 座位非对称 PIMC：地主（1v2 无队友透视）在中盘推演末端（≤16 张且最小手牌 ≤5）调用 C++ 精确残局叶节点并聚焦 Top-4 候选与安全 CRN 剪枝，农民保持纯神经混合推演避免双明牌透视。全基准创新高：留出 test200 跃升至 +0.168 ± 0.036（t=+4.67，p<3e-6，54.0% 胜率，17W/182D/1L，地主与农民双升），dev100 达历史新高 +0.240 ± 0.089（t=+2.70，9W/2L，农民 +1.000），直面 v0.0 升至 +0.135，PIMC 吞吐达 74 世界/秒（+29%），残局耗时压缩 2.5–3.7×（32–88 ms）。（同期淘汰了宽松非对称门禁 z=1.15/1.50 与直接夺胜截断，前者 600 局直面退化 -0.062，后者错失经典模式炸弹翻倍分。）",
+      "summary_en": "Zero extra model bytes — four search & engine upgrades: (1) C++ Endgame v2 (per-team bomb-owner exact bounds, discrete null-window MTD ladder, history/killer ordering, generation-tagged thread-local TT) achieving 11.2× speedup (100/100 solved, 0 mismatches) plus a fix for a pre-existing Airplane(L≥4) kicker crash; (2) Zero-Copy Single-GEMM FastResnet eliminating im2col copies (1.12×–1.18× faster); (3) Seat-asymmetric PIMC: Landlord (1v2, no partner telepathy) resolves late rollout tails (≤16 cards, min≤5) via exact C++ endgame leaves with focused Top-4 + 2.5σ CRN elimination, while Farmers keep telepathy-free hybrid_student rollouts. New all-time records: locked test200 jumps to +0.168 ± 0.036 (t=+4.67, p<3e-6, 54.0% WP, 17W/182D/1L, improving both Landlord and Farmers), dev100 hits +0.240 ± 0.089 (t=+2.70, 9W/2L), H2H vs v0 climbs to +0.135, PIMC reaches 74 worlds/s (+29%), and endgame latency drops 2.5–3.7× (32–88 ms). (Pruned loose asymmetric guards z=1.15/1.50 and Win-in-1 shortcuts that lost -0.062 H2H or forfeited Classic bomb multipliers.)",
+      "dev100_vs_resnet": {
+        "label": "v2.3_search_v2_dev100_vs_resnet",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 74.77,
+        "overall_wp": 0.535,
+        "overall_wins": 107,
+        "overall_losses": 93,
+        "overall_unit_adp": 0.24,
+        "paired_se": 0.0889,
+        "paired_t": 2.7,
+        "ci95": [
+          0.0658,
+          0.4142
+        ],
+        "as_landlord_wp": 0.34,
+        "as_landlord_unit_adp": -0.52,
+        "as_farmers_wp": 0.73,
+        "as_farmers_unit_adp": 1.0,
+        "deal_pairs": "9W / 89D / 2L",
+        "sweeps_2_0": 9,
+        "splits_1_1": 89,
+        "losses_0_2": 2,
+        "telemetry": {
+          "total_turns": 3252,
+          "non_forced_turns": 2331,
+          "base_resnet_turns": 139,
+          "pimc_turns": 1758,
+          "endgame_exact_turns": 434,
+          "override_rate": 0.0712,
+          "avg_pimc_worlds": 73.5,
+          "mean_pimc_ms": 1000.2,
+          "avg_endgame_worlds": 23.9,
+          "mean_endgame_ms": 86.5
+        }
+      },
+      "dev100_vs_v0": {
+        "label": "v2.3_search_v2_dev100_vs_v0",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "v0",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 139.62,
+        "overall_wp": 0.515,
+        "overall_wins": 103,
+        "overall_losses": 97,
+        "overall_unit_adp": 0.135,
+        "paired_se": 0.0982,
+        "paired_t": 1.375,
+        "ci95": [
+          -0.0574,
+          0.3274
+        ],
+        "as_landlord_wp": 0.32,
+        "as_landlord_unit_adp": -0.54,
+        "as_farmers_wp": 0.71,
+        "as_farmers_unit_adp": 0.81,
+        "deal_pairs": "6W / 91D / 3L",
+        "sweeps_2_0": 6,
+        "splits_1_1": 91,
+        "losses_0_2": 3,
+        "telemetry": {
+          "total_turns": 3216,
+          "non_forced_turns": 2312,
+          "base_resnet_turns": 137,
+          "pimc_turns": 1740,
+          "endgame_exact_turns": 435,
+          "override_rate": 0.0675,
+          "avg_pimc_worlds": 62.4,
+          "mean_pimc_ms": 1000.2,
+          "avg_endgame_worlds": 23.9,
+          "mean_endgame_ms": 83.2
+        }
+      },
+      "endgame100_vs_resnet": {
+        "label": "v2.3_search_v2_eg100_vs_resnet",
+        "meta": {
+          "suite": "research/endgame_dev100.json",
+          "mode": "endgame",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 0.5,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 5.54,
+        "overall_wp": 0.51,
+        "overall_wins": 102,
+        "overall_losses": 98,
+        "overall_unit_adp": 0.06,
+        "paired_se": 0.0621,
+        "paired_t": 0.967,
+        "ci95": [
+          -0.0617,
+          0.1817
+        ],
+        "as_landlord_wp": 0.31,
+        "as_landlord_unit_adp": -0.53,
+        "as_farmers_wp": 0.71,
+        "as_farmers_unit_adp": 0.65,
+        "deal_pairs": "2W / 98D / 0L",
+        "sweeps_2_0": 2,
+        "splits_1_1": 98,
+        "losses_0_2": 0,
+        "telemetry": {
+          "total_turns": 998,
+          "non_forced_turns": 552,
+          "base_resnet_turns": 0,
+          "pimc_turns": 1,
+          "endgame_exact_turns": 551,
+          "override_rate": 0.0344,
+          "avg_pimc_worlds": 11.0,
+          "mean_pimc_ms": 515.2,
+          "avg_endgame_worlds": 24.0,
+          "mean_endgame_ms": 32.1
+        }
+      },
+      "test200_vs_resnet": {
+        "label": "v2.3_search_v2_test200_vs_resnet",
+        "meta": {
+          "suite": "research/deals_test200.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 200,
+        "games": 400,
+        "elapsed_sec": 112.87,
+        "overall_wp": 0.54,
+        "overall_wins": 216,
+        "overall_losses": 184,
+        "overall_unit_adp": 0.1675,
+        "paired_se": 0.0358,
+        "paired_t": 4.673,
+        "ci95": [
+          0.0972,
+          0.2378
+        ],
+        "as_landlord_wp": 0.475,
+        "as_landlord_unit_adp": -0.09,
+        "as_farmers_wp": 0.605,
+        "as_farmers_unit_adp": 0.425,
+        "deal_pairs": "17W / 182D / 1L",
+        "sweeps_2_0": 17,
+        "splits_1_1": 182,
+        "losses_0_2": 1,
+        "telemetry": {
+          "total_turns": 6239,
+          "non_forced_turns": 4423,
+          "base_resnet_turns": 244,
+          "pimc_turns": 3338,
+          "endgame_exact_turns": 841,
+          "override_rate": 0.0653,
+          "avg_pimc_worlds": 74.1,
+          "mean_pimc_ms": 1002.1,
+          "avg_endgame_worlds": 23.8,
+          "mean_endgame_ms": 88.0
         }
       }
     }
