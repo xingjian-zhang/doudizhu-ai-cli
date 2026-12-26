@@ -135,6 +135,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mix-dirs", nargs="+", required=True)
     parser.add_argument("--res-dir", required=True)
+    parser.add_argument("--val-mix-dir", type=str, default="")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=1024)
@@ -149,6 +150,7 @@ def main() -> int:
     parser.add_argument("--dropout", type=float, default=0.08)
     parser.add_argument("--ema-decay", type=float, default=0.999)
     parser.add_argument("--aux-weight", type=float, default=0.06)
+    parser.add_argument("--resume", type=str, default="")
     parser.add_argument("--seed", type=int, default=48)
     args = parser.parse_args()
 
@@ -157,7 +159,8 @@ def main() -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device} ({torch.cuda.get_device_name(0) if device.type == 'cuda' else 'cpu'})", flush=True)
 
-    val_mix_files = sorted(glob.glob(str(Path(args.mix_dirs[0]) / "belief_shard_*.npz")))[-4:]
+    val_mix_dir = args.val_mix_dir if args.val_mix_dir else args.mix_dirs[0]
+    val_mix_files = sorted(glob.glob(str(Path(val_mix_dir) / "belief_shard_*.npz")))[-4:]
     val_res_files = sorted(glob.glob(str(Path(args.res_dir) / "belief_shard_*.npz")))[-4:]
     val_set = set(str(Path(p).resolve()) for p in val_mix_files + val_res_files)
 
@@ -191,6 +194,10 @@ def main() -> int:
         d_ar=args.d_ar,
         dropout=args.dropout,
     ).to(device)
+    if args.resume:
+        ck_res = torch.load(args.resume, map_location=device, weights_only=False)
+        model.load_state_dict(ck_res["state_dict"])
+        print(f"Resumed weights from {args.resume}", flush=True)
     ema_model = copy.deepcopy(model).to(device)
     for p in ema_model.parameters():
         p.requires_grad_(False)

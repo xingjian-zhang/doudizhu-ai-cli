@@ -519,6 +519,8 @@ class FastBeliefNetTransformerV2:
         w_ih = d["gru.weight_ih"].astype(np.float32).T
         self.w_ih_ctx = np.ascontiguousarray(w_ih[: self.d_ar, :])
         self.w_ih_dyn = np.ascontiguousarray(w_ih[self.d_ar :, :])
+        self.w_ih_prevk = np.ascontiguousarray(self.w_ih_dyn[:5, :])
+        self.w_ih_num = np.ascontiguousarray(self.w_ih_dyn[5:, :])
         self.b_ih = np.ascontiguousarray(d["gru.bias_ih"].astype(np.float32))
         self.w_hh = np.ascontiguousarray(d["gru.weight_hh"].astype(np.float32).T)
         self.b_hh = np.ascontiguousarray(d["gru.bias_hh"].astype(np.float32))
@@ -625,8 +627,12 @@ class FastBeliefNetTransformerV2:
         u_draws = np_rng.random((n_samples, 15), dtype=np.float32)
 
         D = self.d_ar
-        h = np.repeat(h0[None, :], n_samples, axis=0).astype(np.float32)
-        dyn = np.zeros((n_samples, 13), dtype=np.float32)
+        h1 = h0.astype(np.float32)  # (D,) shared while all worlds are identical
+        h: np.ndarray | None = None
+        branched = False
+        prev_k_scalar = -1  # -1 means initial all-zero one-hot
+        prev_k_vec: np.ndarray | None = None
+        dyn_num = np.zeros((n_samples, 8), dtype=np.float32)
         rem_n0 = np.full(n_samples, need0, dtype=np.int32)
         out_std = np.zeros((n_samples, 15), dtype=np.int32)
         log_ratio_sum = np.zeros(n_samples, dtype=np.float64)
@@ -639,44 +645,143 @@ class FastBeliefNetTransformerV2:
         w_head, b_head = self.ar_head
         strat_level = 0
         strat_group = np.zeros(n_samples, dtype=np.int32)
+        w_prevk = self.w_ih_prevk
+        w_num = self.w_ih_num
 
         for i in range(15):
             r = int(AR_ORDER[i])
             u_i = int(u_ord[i])
             ra_i = int(rem_after_ord[i])
             rt_i = int(rem_tot_ord[i])
+            if rt_i == 0:
+                break
 
-            if use_strat and u_i > 0 and strat_level < 2 and n_samples >= 4:
-                if strat_level == 0:
+            if not branched:
+                # Single-row GRU step shared across all n_samples worlds!
+                k_min_s = max(0, need0 - ra_i)
+                k_max_s = min(u_i, need0)
+                d1 = np.array(
+                    [
+                        need0 * 0.05,
+                        rt_i * 0.025,
+                        need0 / float(max(1, rt_i)),
+                        u_i * 0.25,
+                        k_min_s * 0.25,
+                        k_max_s * 0.25,
+                        0.0,
+                        0.0,
+                    ],
+                    dtype=np.float32,
+                )
+                gi1 = ctx_gates[i] + d1 @ w_num
+                if prev_k_scalar >= 0:
+                    gi1 = gi1 + w_prevk[prev_k_scalar]
+                gh1 = h1 @ self.w_hh + self.b_hh
+                rz1 = np.clip(gi1[: 2 * D] + gh1[: 2 * D], -18.0, 18.0)
+                rz1 = np.float32(1.0) / (np.float32(1.0) + np.exp(-rz1))
+                n_g1 = np.tanh(gi1[2 * D :] + rz1[:D] * gh1[2 * D :])
+                h1 = (np.float32(1.0) - rz1[D:]) * n_g1 + rz1[D:] * h1
+
+                if u_i == 0:
+                    prev_k_scalar = 0
+                    continue
+
+                if use_strat and strat_level == 0 and n_samples >= 4:
                     perm = np_rng.permutation(n_samples).astype(np.float32)
                     u_draws[:, i] = (perm + np_rng.random(n_samples, dtype=np.float32)) / np.float32(n_samples)
+
+                if u_i == 1:
+                    d01 = (h1 @ w_head[:, :2] + b_head[:2]) * temp
+                    if bias_f32 is not None:
+                        d01 = d01 + bias_f32[r, :2]
+                    diff_d = float(d01[1] - d01[0])
+                    if need0 <= 0:
+                        p1_s = 0.0
+                    elif need0 >= rt_i:
+                        p1_s = 1.0
+                    else:
+                        log_hg_odds = math.log(float(need0) / float(rt_i - need0))
+                        p1_s = 1.0 / (1.0 + math.exp(-max(-18.0, min(18.0, log_hg_odds + diff_d))))
+                    chosen = np.clip((u_draws[:, i] < np.float32(p1_s)).astype(np.int32), k_min_s, k_max_s)
+                    if 0 < need0 < rt_i:
+                        p1_c = max(1e-7, min(1.0 - 1e-7, p1_s))
+                        q1_c = float(need0) / float(rt_i)
+                        log_ratio_sum += np.where(chosen == 1, math.log(p1_c / q1_c), math.log((1.0 - p1_c) / (1.0 - q1_c)))
                 else:
-                    for g_val in range(5):
-                        idx_g = np.nonzero(strat_group == g_val)[0]
-                        m_g = len(idx_g)
-                        if m_g >= 2:
-                            perm_g = np_rng.permutation(m_g).astype(np.float32)
-                            u_draws[idx_g, i] = (
-                                perm_g + np_rng.random(m_g, dtype=np.float32)
-                            ) / np.float32(m_g)
+                    ku = u_i + 1
+                    k_arr1 = self._k_slices[u_i][0]
+                    delta1 = (h1 @ w_head[:, :ku] + b_head[:ku]) * temp
+                    if bias_f32 is not None:
+                        delta1 = delta1 + bias_f32[r, :ku]
+                    legal1 = (k_arr1 >= k_min_s) & (k_arr1 <= k_max_s)
+                    k_safe1 = np.where(legal1, k_arr1, 0)
+                    rk_safe1 = np.where(legal1, need0 - k_arr1, 0)
+                    log_hg1 = (
+                        (_LGAMMA_F32[u_i] - _LGAMMA_F32[k_safe1] - _LGAMMA_F32[u_i - k_safe1])
+                        + (_LGAMMA_F32[ra_i] - _LGAMMA_F32[rk_safe1] - _LGAMMA_F32[ra_i - rk_safe1])
+                        - (_LGAMMA_F32[rt_i] - _LGAMMA_F32[need0] - _LGAMMA_F32[rt_i - need0])
+                    )
+                    logits1 = np.where(legal1, log_hg1 + delta1, np.float32(-1e9))
+                    m1 = float(np.max(logits1))
+                    ex1 = np.where(legal1, np.exp(logits1 - np.float32(m1)), np.float32(0.0))
+                    z1 = float(np.sum(ex1))
+                    probs1 = ex1 / np.float32(z1)
+                    cdf1 = np.cumsum(probs1)
+                    cdf1 = np.where(k_arr1 >= k_max_s, np.float32(1.0), cdf1)
+                    chosen = np.clip(
+                        (u_draws[:, i : i + 1] > cdf1[None, :-1]).sum(axis=1).astype(np.int32),
+                        k_min_s,
+                        k_max_s,
+                    )
+                    log_p_c = logits1[chosen] - np.float32(m1) - np.float32(math.log(z1))
+                    log_ratio_sum += (log_p_c - log_hg1[chosen]).astype(np.float64)
+
+                out_std[:, r] = chosen
+                if i == 0:
+                    dyn_num[:, 6] = (chosen > 0).astype(np.float32)
+                elif i == 1:
+                    dyn_num[:, 7] = (chosen > 0).astype(np.float32)
+                if use_strat and strat_level < 2:
+                    if strat_level == 0:
+                        strat_group = chosen
+                    strat_level += 1
+                rem_n0 -= chosen
+                prev_k_vec = chosen
+                h = np.repeat(h1[None, :], n_samples, axis=0)
+                branched = True
+                continue
+
+            assert h is not None and prev_k_vec is not None
+            if use_strat and u_i > 0 and strat_level < 2 and n_samples >= 4:
+                for g_val in range(5):
+                    idx_g = np.nonzero(strat_group == g_val)[0]
+                    m_g = len(idx_g)
+                    if m_g >= 2:
+                        perm_g = np_rng.permutation(m_g).astype(np.float32)
+                        u_draws[idx_g, i] = (
+                            perm_g + np_rng.random(m_g, dtype=np.float32)
+                        ) / np.float32(m_g)
 
             k_min_1d = np.maximum(0, rem_n0 - ra_i)
             k_max_1d = np.minimum(u_i, rem_n0)
-            dyn[:, 5] = rem_n0 * np.float32(0.05)
-            dyn[:, 6] = np.float32(rt_i * 0.025)
-            dyn[:, 7] = rem_n0 * np.float32(1.0 / float(max(1, rt_i)))
-            dyn[:, 8] = np.float32(u_i * 0.25)
-            dyn[:, 9] = k_min_1d * np.float32(0.25)
-            dyn[:, 10] = k_max_1d * np.float32(0.25)
-            # dyn[:, 11] = opp0_has_rj, dyn[:, 12] = opp0_has_bj (persistent across steps)
+            dyn_num[:, 0] = rem_n0 * np.float32(0.05)
+            dyn_num[:, 1] = np.float32(rt_i * 0.025)
+            dyn_num[:, 2] = rem_n0 * np.float32(1.0 / float(max(1, rt_i)))
+            dyn_num[:, 3] = np.float32(u_i * 0.25)
+            dyn_num[:, 4] = k_min_1d * np.float32(0.25)
+            dyn_num[:, 5] = k_max_1d * np.float32(0.25)
+            # dyn_num[:, 6] = opp0_has_rj, dyn_num[:, 7] = opp0_has_bj (persistent across steps)
 
-            gi = ctx_gates[i] + dyn @ self.w_ih_dyn
+            gi = ctx_gates[i] + w_prevk[prev_k_vec] + dyn_num @ w_num
             gh = h @ self.w_hh + self.b_hh
             rz = gi[:, : 2 * D] + gh[:, : 2 * D]
             np.clip(rz, -18.0, 18.0, out=rz)
-            rz = 1.0 / (1.0 + np.exp(-rz))
+            np.negative(rz, out=rz)
+            np.exp(rz, out=rz)
+            rz += np.float32(1.0)
+            np.reciprocal(rz, out=rz)
             n_g = np.tanh(gi[:, 2 * D :] + rz[:, :D] * gh[:, 2 * D :])
-            h = (1.0 - rz[:, D:]) * n_g + rz[:, D:] * h
+            h = (np.float32(1.0) - rz[:, D:]) * n_g + rz[:, D:] * h
 
             if u_i == 0:
                 chosen = np.zeros(n_samples, dtype=np.int32)
@@ -735,16 +840,15 @@ class FastBeliefNetTransformerV2:
 
             out_std[:, r] = chosen
             if i == 0:
-                dyn[:, 11] = (chosen > 0).astype(np.float32)
+                dyn_num[:, 6] = (chosen > 0).astype(np.float32)
             elif i == 1:
-                dyn[:, 12] = (chosen > 0).astype(np.float32)
+                dyn_num[:, 7] = (chosen > 0).astype(np.float32)
             if use_strat and u_i > 0 and strat_level < 2:
                 if strat_level == 0:
                     strat_group = chosen
                 strat_level += 1
             rem_n0 -= chosen
-            dyn[:, :5] = 0.0
-            dyn[n_idx, chosen] = 1.0
+            prev_k_vec = chosen
 
         kl_est = float(np.mean(log_ratio_sum))
         ess_ratio = float(max(1e-4, min(1.0, math.exp(-max(0.0, kl_est)))))

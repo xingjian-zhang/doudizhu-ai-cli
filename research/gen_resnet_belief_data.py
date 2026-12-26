@@ -30,12 +30,12 @@ from research.gen_selfplay_data import _random_batch_deals
 _REG: ModelRegistry | None = None
 
 
-def _init_worker() -> None:
+def _init_worker(orig_resnet: bool = False) -> None:
     os.environ["OMP_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     global _REG
-    _REG = ModelRegistry()
+    _REG = ModelRegistry(resnet_sft_dir="off") if orig_resnet else ModelRegistry()
     _REG.load_resnet()
 
 
@@ -177,6 +177,7 @@ def main() -> int:
     parser.add_argument("--belief-prob", type=float, default=0.35)
     parser.add_argument("--temp-ratio", type=float, default=0.15)
     parser.add_argument("--shard-offset", type=int, default=0)
+    parser.add_argument("--orig-resnet", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -188,7 +189,7 @@ def main() -> int:
         for i in range(args.procs)
     ]
     ctx = mp.get_context("spawn")
-    with ctx.Pool(processes=args.procs, initializer=_init_worker) as pool:
+    with ctx.Pool(processes=args.procs, initializer=_init_worker, initargs=(args.orig_resnet,)) as pool:
         tot_g = tot_b = 0
         for done_i, r in enumerate(pool.imap_unordered(_run_shard, tasks), 1):
             tot_g += r["games"]
