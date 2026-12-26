@@ -500,6 +500,7 @@ def main() -> int:
     parser.add_argument("--w-mse", type=float, default=1.0)
     parser.add_argument("--adp-weight", type=float, default=0.0)
     parser.add_argument("--adp-bomb-weight", type=float, default=0.45)
+    parser.add_argument("--init-ckpt", default="")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -547,6 +548,11 @@ def main() -> int:
     ).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Model params: {n_params:,} ({n_params * 4 / 1e6:.2f} MB fp32, {n_params * 2 / 1e6:.2f} MB fp16)", flush=True)
+    if args.init_ckpt:
+        ck = torch.load(args.init_ckpt, map_location=device, weights_only=False)
+        sd = {k: v.float() for k, v in ck["state_dict"].items()}
+        model.load_state_dict(sd, strict=True)
+        print(f"Warm-started from {args.init_ckpt}", flush=True)
 
     enc = GpuEncoder(device)
     adp_teacher = AdpGpuTeacher(seat_id, device) if args.adp_weight > 0.0 else None
