@@ -150,6 +150,7 @@ def _build_curve_svg(entries: list[dict[str, Any]], lang: str) -> str:
     # Accepted trajectory polylines
     acc_resnet_pts: list[tuple[float, float]] = []
     acc_h2h_pts: list[tuple[float, float]] = []
+    acc_t200_pts: list[tuple[float, float]] = []
     for i, e in enumerate(pts):
         x = sx(i)
         if e.get("status") in ("baseline", "accepted"):
@@ -158,10 +159,16 @@ def _build_curve_svg(entries: list[dict[str, Any]], lang: str) -> str:
                 acc_h2h_pts.append((x, sy(e["dev100_vs_v0"]["overall_unit_adp"])))
             elif e.get("status") == "baseline":
                 acc_h2h_pts.append((x, sy(0.0)))
+            if e.get("test200_vs_resnet"):
+                acc_t200_pts.append((x, sy(e["test200_vs_resnet"]["overall_unit_adp"])))
 
     if len(acc_resnet_pts) >= 2:
         d_str = " ".join(f"{'M' if j == 0 else 'L'} {x:.1f} {y:.1f}" for j, (x, y) in enumerate(acc_resnet_pts))
         svg.append(f'<path d="{d_str}" fill="none" stroke="var(--good)" stroke-width="2.5"/>')
+
+    if len(acc_t200_pts) >= 2:
+        d_str = " ".join(f"{'M' if j == 0 else 'L'} {x:.1f} {y:.1f}" for j, (x, y) in enumerate(acc_t200_pts))
+        svg.append(f'<path d="{d_str}" fill="none" stroke="var(--purple)" stroke-width="2.2" opacity="0.9"/>')
 
     if len(acc_h2h_pts) >= 2:
         d_str = " ".join(f"{'M' if j == 0 else 'L'} {x:.1f} {y:.1f}" for j, (x, y) in enumerate(acc_h2h_pts))
@@ -227,9 +234,10 @@ def _build_curve_svg(entries: list[dict[str, Any]], lang: str) -> str:
 
         # X-axis label
         lbl = e["version"]
+        lbl_fs = "9.5" if len(pts) >= 12 else "10.5"
         svg.append(
             f'<text x="{x:.1f}" y="{pad_t + plot_h + 18:.1f}" text-anchor="middle" '
-            f'fill="{"var(--fg)" if is_acc else "var(--muted)"}" font-size="10.5" '
+            f'fill="{"var(--fg)" if is_acc else "var(--muted)"}" font-size="{lbl_fs}" '
             f'font-weight="{"700" if is_acc else "400"}" font-family="monospace">{html.escape(lbl)}</text>'
         )
 
