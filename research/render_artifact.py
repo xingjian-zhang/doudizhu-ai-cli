@@ -244,13 +244,21 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
     latest = accepted[-1] if accepted else None
 
     v0_adp = v0["dev100_vs_resnet"]["overall_unit_adp"] if (v0 and v0.get("dev100_vs_resnet")) else None
+    v0_t200 = v0["test200_vs_resnet"]["overall_unit_adp"] if (v0 and v0.get("test200_vs_resnet")) else None
     cur_adp = latest["dev100_vs_resnet"]["overall_unit_adp"] if (latest and latest.get("dev100_vs_resnet")) else None
+    cur_wp = latest["dev100_vs_resnet"]["overall_wp"] if (latest and latest.get("dev100_vs_resnet")) else None
+    cur_t200_obj = latest.get("test200_vs_resnet") if latest else None
+    cur_t200 = cur_t200_obj["overall_unit_adp"] if cur_t200_obj else None
+    cur_t200_t = cur_t200_obj.get("paired_t") if cur_t200_obj else None
+    cur_t200_pairs = cur_t200_obj.get("deal_pairs", "") if cur_t200_obj else ""
     cur_h2h = (
         latest["dev100_vs_v0"]["overall_unit_adp"]
         if (latest and latest.get("dev100_vs_v0"))
         else (0.0 if latest and latest.get("status") == "baseline" else None)
     )
-    cur_eg = latest["endgame100_vs_resnet"]["overall_unit_adp"] if (latest and latest.get("endgame100_vs_resnet")) else None
+    cur_eg_obj = latest.get("endgame100_vs_resnet") if latest else None
+    cur_eg = cur_eg_obj["overall_unit_adp"] if cur_eg_obj else None
+    cur_eg_pairs = cur_eg_obj.get("deal_pairs", "") if cur_eg_obj else ""
     cur_ver = latest["version"] if latest else "v0.0"
 
     svg_zh = _build_curve_svg(entries, "zh")
@@ -438,6 +446,11 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
   </div>
 """
 
+    delta_t200_str = (
+        _fmt_signed(cur_t200 - v0_t200) if (cur_t200 is not None and v0_t200 is not None) else "—"
+    )
+    t200_t_str = f"t={cur_t200_t:+.2f}" if cur_t200_t is not None else ""
+
     return f"""
   <!-- SECTION 9: AUTO-RESEARCH EVOLUTION -->
   <h2 id="autoresearch">
@@ -456,19 +469,19 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> str:
 
   <section class="kpi-grid" aria-label="Auto-Research KPIs">
     <div class="kpi good">
-      <div class="val">{_fmt_signed(cur_adp)}</div>
-      <div class="lbl"><span class="lang-zh">当前版本 ({html.escape(cur_ver)}) Unit ADP</span><span class="lang-en">Current ({html.escape(cur_ver)}) Unit ADP</span></div>
-      <div class="sub"><span class="lang-zh">dev100 vs 原版 ResNet（较 v0.0 {delta_vs_v0_str}）</span><span class="lang-en">dev100 vs Raw ResNet ({delta_vs_v0_str} vs v0.0)</span></div>
+      <div class="val">{_fmt_signed(cur_t200 if cur_t200 is not None else cur_adp)}</div>
+      <div class="lbl"><span class="lang-zh">留出 test200 ({html.escape(cur_ver)}) Unit ADP</span><span class="lang-en">Held-Out test200 ({html.escape(cur_ver)})</span></div>
+      <div class="sub"><span class="lang-zh">400 局 vs 原版 ResNet（{html.escape(t200_t_str)}，{html.escape(cur_t200_pairs)}，较 v0.0 {delta_t200_str}）</span><span class="lang-en">400g vs Raw ResNet ({html.escape(t200_t_str)}, {html.escape(cur_t200_pairs)}, {delta_t200_str} vs v0.0)</span></div>
     </div>
     <div class="kpi">
-      <div class="val">{_fmt_signed(cur_h2h)}</div>
-      <div class="lbl"><span class="lang-zh">直面 v0.0 净胜分</span><span class="lang-en">Direct H2H vs v0.0</span></div>
-      <div class="sub"><span class="lang-zh">同预算 1.0s 对称互换副牌</span><span class="lang-en">Matched 1.0s symmetric deals</span></div>
+      <div class="val">{_fmt_signed(cur_adp)}</div>
+      <div class="lbl"><span class="lang-zh">dev100 vs 原版 ResNet</span><span class="lang-en">dev100 vs Raw ResNet</span></div>
+      <div class="sub"><span class="lang-zh">胜率 {_fmt_pct(cur_wp)}（较 v0.0 {delta_vs_v0_str}；直面 v0.0 {_fmt_signed(cur_h2h)}）</span><span class="lang-en">WP {_fmt_pct(cur_wp)} ({delta_vs_v0_str} vs v0.0; H2H {_fmt_signed(cur_h2h)})</span></div>
     </div>
     <div class="kpi purple">
       <div class="val">{_fmt_signed(cur_eg)}</div>
       <div class="lbl"><span class="lang-zh">残局 100 题 Unit ADP</span><span class="lang-en">Endgame-100 Unit ADP</span></div>
-      <div class="sub"><span class="lang-zh">0.5s 残局算杀 vs 原版 ResNet</span><span class="lang-en">0.5s exact endgame vs Raw ResNet</span></div>
+      <div class="sub"><span class="lang-zh">0.5s 残局算杀 vs 原版 ResNet（{html.escape(cur_eg_pairs)}）</span><span class="lang-en">0.5s exact endgame vs Raw ResNet ({html.escape(cur_eg_pairs)})</span></div>
     </div>
     <div class="kpi warn">
       <div class="val">{len(accepted)} / {len(entries)}</div>
