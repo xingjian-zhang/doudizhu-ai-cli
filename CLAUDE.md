@@ -66,9 +66,13 @@ for f in core endgame interactive rollout search belief_net bid_double_net; do .
 ./bin/doudizhu-ai legal --json '{"hand":"34567","last_move":""}'
 ./bin/doudizhu-ai selfplay --games 10 --budget 0 --seed 42
 
-# Search vs. raw ResNet strength benchmark (the deals file is not in the repo)
-.venv/bin/python scripts/bench_scaling.py --eval-pkl path/to/eval_200.pkl --deals 20
+# Strength vs. raw ResNet; every deal is played twice with sides swapped (--limit 4 for a quick check)
+.venv/bin/python research/eval_suite.py eval --label my-change \
+  --suite research/deals_dev100.json --budget 1.0 --procs 4 --json-out build/my-change.json
 ```
+
+- **New worktree or clone:** `.venv/` and the compiled C++ library are not tracked, so run the setup commands there before running tests.
+- `scripts/bench_scaling.py` is an older benchmark that needs a deals file (`eval_200.pkl`) that is not in the repo.
 
 - No linter or formatter is configured.
 - `bin/doudizhu-ai` uses `.venv/bin/python` if present, otherwise the system `python3`.
@@ -79,6 +83,8 @@ for f in core endgame interactive rollout search belief_net bid_double_net; do .
 ## Architecture
 
 `cli.py` parses JSON and dispatches to `search.py`, which combines the models (`models.py`, `rollout_student.py`, `bid_double_net.py`), hidden-hand sampling (`belief.py` → `belief_net.py` / `belief_transformer_v2.py`), batched lockstep rollouts (`rollout.py`), and the C++ solver (`endgame.py` → `cpp/endgame.cpp`). `cards.py` (moves) and `state.py` (`GameState`, scoring) sit underneath everything. `session.py` is the stateful REPL behind `interactive`: it tracks the game between turns, calls the same `search_*` functions, and writes live state snapshots consumed by the Rich HUD (`ui.py` / `watch`).
+
+`technical-report/` holds the LaTeX source of the technical report and has its own `CLAUDE.md`. `skills/doudizhu-ai/` is the agent skill for playing live games with the CLI.
 
 ### `search_play` pipeline
 
@@ -98,6 +104,14 @@ for f in core endgame interactive rollout search belief_net bid_double_net; do .
 - **C++ and Python must agree:** the student encoders (`encode_student_*_c`) are bit-exact with `rollout_student.py` (tested in `tests/test_rollout.py`).
 - **Research:** `research/eval_suite.py` runs the locked symmetric benchmarks; `research/ledger.json` records every version and rejected experiment; `research/render_artifact.py` builds the public report. To compare with the frozen original engine, check out tag `v0.0-baseline` in a worktree.
 
+### Evaluating playing strength
+
+- **Report uncertainty.** Give `overall_unit_adp` with `paired_se`, which `eval_suite.py` computes per deal, plus the suite, budget and seed. Differences between neighbouring versions are often within noise.
+- **Reruns are not new samples.** Running the same deals with another seed does not double the number of independent deals.
+- **`deals_test200.json` is no longer a clean held-out set.** Every version was scored on it, and some rejections cite it. Use fresh deals, scored once with the code frozen, for final claims.
+- **The budget is wall-clock time,** so other load reduces the number of worlds searched. Keep `--procs` at or below the number of fast cores, compare versions under the same load, and check `avg_pimc_worlds`.
+- **More rollouts alone help little.** In the ledger, v2.6's search changes gained 2.4 times as much as giving v2.5 four times the CPU time.
+
 ### Invariants across files
 
 - **Move rules are implemented twice**, in `cards.py` and `cpp/endgame.cpp`. Change both; fuzz tests in `test_endgame.py` compare them.
@@ -114,6 +128,8 @@ for f in core endgame interactive rollout search belief_net bid_double_net; do .
 
 - `rollout_policy="adp"` (the default) runs `hybrid_student_top8` when `weights/student/` is present (ResNet for plies 0–2 with a Student Top-8 pre-filter on leads with >8 moves, then `FastRolloutStudent`), or ResNet + ADP hybrid when student is disabled. Pure ADP is `"adp_fast"`. Some docstrings say otherwise.
 - `"adp_fast"` and `mode="endgame"` are not CLI flag choices, but can be set as keys in the JSON payload. Payload keys (`budget`, `mode`, `workers`, ...) override CLI flags.
+- **Default budgets differ:** 10s for `play`, 1s for `interactive`, and 0 for `bid` and `double`, which use the instant networks. Pass `--budget` to `bid` or `double` to run Monte Carlo search instead.
+- `interactive` saves replays of finished and aborted games to `~/.doudizhu_ai/games/`. Pass `--no-save-games` in scripts and tests, or `--games-dir` to save elsewhere.
 - `cards` in `play` output holds integer codes, while `legal` output holds string tokens. Each comes from a different `_format_action_obj` (`search.py`, `cli.py`).
 - The process pool uses `spawn` and starts cold only with at least 2.5s of budget left. It is also skipped for `workers=1`, for `ModelRegistry` subclasses or mocks, and under `python -c` or stdin scripts. In those cases search silently runs in-process, so `interactive` at its default 1s budget is single-process unless a longer search has already started the pool. Worker functions must stay at module top level to be picklable.
 - `models.py` sets thread-limit environment variables before importing numpy and torch; keep that order.
