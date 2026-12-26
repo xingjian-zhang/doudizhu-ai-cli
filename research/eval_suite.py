@@ -3,8 +3,9 @@
 
 Supports:
   - generate: create locked dev100, test200, and endgame_dev100 suites.
-  - eval: run symmetric full-game or endgame matches of current engine (or v0)
-    against Raw DouZero_ResNet or frozen v0.0-baseline across N CPU processes.
+  - eval: run symmetric full-game or endgame matches of the current engine against the original
+    Raw DouZero_ResNet across N CPU processes. (To compare against the frozen v0.0 engine, check out
+    tag `v0.0-baseline` in a separate worktree and run the same suites there.)
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ from doudizhu_ai.cards import FULL_DECK, is_bomb_or_rocket, legal_actions
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.search import search_play
 from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
-from doudizhu_ai.v0_baseline import V0ModelRegistry, v0_search_play
 
 
 @dataclass
@@ -187,23 +187,18 @@ def choose_resnet_action(state: GameState, registry: ModelRegistry) -> list[int]
 
 _CUR_REG: ModelRegistry | None = None
 _ORIG_REG: ModelRegistry | None = None
-_V0_REG: V0ModelRegistry | None = None
 
 
-def _init_worker(need_v0: bool) -> None:
+def _init_worker() -> None:
     os.environ["OMP_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
-    global _CUR_REG, _ORIG_REG, _V0_REG
+    global _CUR_REG, _ORIG_REG
     _CUR_REG = ModelRegistry()
     _CUR_REG.load_resnet()
     _CUR_REG.load_adp()
     _ORIG_REG = ModelRegistry(resnet_sft_dir="off", student_dir="off")
     _ORIG_REG.load_resnet()
-    if need_v0:
-        _V0_REG = V0ModelRegistry()
-        _V0_REG.load_resnet()
-        _V0_REG.load_adp()
 
 
 def _run_agent_move(
@@ -217,19 +212,6 @@ def _run_agent_move(
     if agent == "resnet":
         assert _ORIG_REG is not None
         return choose_resnet_action(state, _ORIG_REG), None
-    if agent == "v0":
-        assert _V0_REG is not None
-        res = v0_search_play(
-            state=state,
-            registry=_V0_REG,
-            budget_sec=budget_sec,
-            top_k=top_k,
-            workers=1,
-            mode="auto",
-            rollout_policy="adp",
-            seed=seed,
-        )
-        return list(res["best_action"]["cards"]), res
     if agent == "current":
         res = search_play(
             state=state,
@@ -471,7 +453,6 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if args.limit and args.limit < len(items):
         items = items[: args.limit]
     is_endgame = args.mode == "endgame"
-    need_v0 = (args.cand == "v0") or (args.opp == "v0")
 
     tasks = [
         {
@@ -490,11 +471,11 @@ def cmd_eval(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     procs = max(1, min(int(args.procs), len(tasks)))
     if procs == 1:
-        _init_worker(need_v0)
+        _init_worker()
         results = [_play_pair_task(t) for t in tasks]
     else:
         ctx = mp.get_context("spawn")
-        with ctx.Pool(processes=procs, initializer=_init_worker, initargs=(need_v0,)) as pool:
+        with ctx.Pool(processes=procs, initializer=_init_worker, initargs=()) as pool:
             results = []
             for done_i, r in enumerate(pool.imap_unordered(_play_pair_task, tasks), 1):
                 results.append(r)
@@ -549,8 +530,8 @@ def main() -> int:
     p_ev.add_argument("--label", required=True)
     p_ev.add_argument("--suite", required=True)
     p_ev.add_argument("--mode", choices=("full", "endgame"), default="full")
-    p_ev.add_argument("--cand", choices=("current", "v0", "resnet"), default="current")
-    p_ev.add_argument("--opp", choices=("resnet", "v0"), default="resnet")
+    p_ev.add_argument("--cand", choices=("current", "resnet"), default="current")
+    p_ev.add_argument("--opp", choices=("resnet",), default="resnet")
     p_ev.add_argument("--budget", type=float, default=1.0)
     p_ev.add_argument("--top-k", type=int, default=6)
     p_ev.add_argument("--procs", type=int, default=32)

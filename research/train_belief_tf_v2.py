@@ -25,9 +25,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from doudizhu_ai.belief_ar_v3 import build_features_v3_batch_torch
-from doudizhu_ai.belief_transformer_v2 import BeliefNetTransformerV2
-from research.train_belief import load_shards
+from doudizhu_ai.belief_transformer_v2 import BeliefNetTransformerV2, build_features_v3_batch_torch
 
 
 @torch.no_grad()
@@ -123,6 +121,17 @@ def evaluate_v2(
         "card_brier": card_brier_sum / max(1, card_cnt) if compute_mc else 0.0,
         "rocket_brier": rocket_brier_sum / max(1, rocket_cnt) if compute_mc else 0.0,
     }
+
+
+def load_shards(files: list[str]) -> dict[str, torch.Tensor]:
+    """Load list of belief_shard_*.npz files into compact uint8 CPU tensors."""
+    keys = ("seat", "my_hand", "played", "bottom", "seq32", "cards_left", "opp0", "opp1")
+    bufs: dict[str, list[np.ndarray]] = {k: [] for k in keys}
+    for f in files:
+        d = np.load(f)
+        for k in keys:
+            bufs[k].append(d[k])
+    return {k: torch.from_numpy(np.concatenate(bufs[k], axis=0)) for k in keys}
 
 
 def _update_ema(ema_model: torch.nn.Module, model: torch.nn.Module, decay: float) -> None:

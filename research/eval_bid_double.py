@@ -37,7 +37,6 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
 os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
-import numpy as np
 import torch
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -45,12 +44,11 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from doudizhu_ai.models import ModelRegistry
-from doudizhu_ai.rollout import SEATS, simulate_batch
+from doudizhu_ai.rollout import simulate_batch
 from doudizhu_ai.search import (
     _legal_bid_actions,
     _parse_bid_history,
     _sl_classic_bid_decision,
-    search_bid,
     search_double,
 )
 from doudizhu_ai.state import POSITIONS, GameState, classic_terminal_score

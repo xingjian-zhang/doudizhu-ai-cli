@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from doudizhu_ai.cards import classify_move, format_cards, format_compact, legal_actions, parse_cards
+from doudizhu_ai.cards import classify_move, format_cards, format_compact, legal_actions
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.session import (
     InteractiveSession,

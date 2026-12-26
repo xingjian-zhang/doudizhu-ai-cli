@@ -9,7 +9,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import pytest
 
 from doudizhu_ai.cards import (
     FULL_DECK,
@@ -17,7 +16,6 @@ from doudizhu_ai.cards import (
     legal_actions as core_legal_actions,
 )
 from doudizhu_ai.endgame import (
-    EndgameActionScore,
     EndgameResult,
     generate_legal_moves_cpp,
     is_endgame_eligible,

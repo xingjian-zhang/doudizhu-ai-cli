@@ -1,15 +1,18 @@
 # doudizhu-ai
 
-A self-contained, CPU-optimized **Classic Dou Dizhu (欢乐斗地主)** AI engine and Agent-friendly JSON CLI combining:
+A self-contained, CPU-optimized **Classic Dou Dizhu (欢乐斗地主)** AI engine and Agent-friendly JSON CLI. The final engine (`v2.10`, tag `v3.0-consolidated`) layers the following on top of the open-source `DouZero_ResNet`:
 
-- **DouZero_ResNet** (AlphaDou ResNet value prior & Top-$K$ action ranking)
-- **DouZero-ADP** (fast LSTM+MLP rollout policy for lockstep-batched multi-core PIMC search)
-- **SLModel (`Net2`)** (17-card bidding hand strength evaluator)
-- **C++17 Exact Endgame Alpha-Beta Solver & Batched Move Generator** (`libendgame.so` on Linux / `libendgame.dylib` on macOS)
-- **Constraint-Filtered PIMC Test-Time Search** (play, Classic/Score bidding, and 1x/2x/4x doubling under a configurable time budget)
-- **Split Agent CLI + Human Live Rich HUD** (`interactive --plain` for agents paired with `watch` live win-rate curve & card counter)
+- **Neural Belief Transformer** (`doudizhu_ai/belief_transformer_v2.py`, 2.5 MB) — a dual-axis Transformer with an autoregressive sampler that infers the opponents' hidden hands under exact hard constraints.
+- **Dual-Teacher Rollout Student** (`weights/student/`, 6.2 MB) — a fast distilled policy that replaces `DouZero-ADP` inside PIMC rollouts.
+- **Landlord Endgame ResNet fine-tune** (`weights/resnet_sft/`) — `weights/resnet/` is kept immutable (set `DOUDIZHU_RESNET_SFT_DIR=off` to disable the fine-tune).
+- **C++17 exact endgame solver & batched helpers** (`cpp/endgame.cpp`) — 11× faster than the original, plus zero-copy student encoders.
+- **Constraint-filtered PIMC test-time search** with common-random-number guards, play / Classic bidding / 1x-2x-4x doubling under a configurable time budget.
+- **Classic bidding & doubling nets** (`weights/bid_double/`, 1.9 MB) with Bayesian Monte-Carlo bidding.
+- **Split Agent CLI + Human Live Rich HUD** (`interactive --plain` paired with `watch`).
 
-All pretrained checkpoints (~67 MB) are bundled locally under `weights/` (`resnet/`, `adp/`, `sl/`), making the directory portable across **Linux** and **macOS (Apple Silicon arm64 & Intel)**.
+The original v0.0 algorithm is preserved on the `main` branch and the `v0.0-baseline` tag; every accepted version is tagged `v1.0-…` … `v2.10-…`. Research history, benchmark numbers, and rejected experiments live in `research/ledger.json` and the published report: https://xingjianz.com/artifacts/doudizhu-ai-architecture/ . A slide deck explaining the final method is in `docs/doudizhu_ai_strongest_method.pptx`.
+
+All pretrained checkpoints are bundled under `weights/` and portable across **Linux** and **macOS (Apple Silicon arm64 & Intel)**.
 
 ---
 
@@ -210,11 +213,17 @@ Options: `--live-file <path>` (custom sync path on both `interactive` and `watch
 
 ## Configuration (Environment Variables)
 
-By default, weights load from `./weights/{resnet,adp,sl}`. You can override paths via:
+By default, weights load from `./weights/{resnet,resnet_sft,adp,sl,student,belief,bid_double}`. You can override paths via:
 
 - `DOUDIZHU_RESNET_DIR` — directory containing `{landlord,landlord_down,landlord_up}.ckpt`
 - `DOUDIZHU_ADP_DIR` — directory containing `{landlord,landlord_down,landlord_up}.ckpt`
 - `DOUDIZHU_BID_SL_PATH` — path to `bid_weights_new.pkl`
+- `DOUDIZHU_BELIEF_PATH` — belief network `.npz` (`off` falls back to the rule-based belief sampler)
+- `DOUDIZHU_BELIEF_TEMP` — belief sampling temperature override (default is stored in the checkpoint)
+- `DOUDIZHU_BELIEF_STRATIFIED` — `1` enables 2-level stratified sampling (lower variance; used for endgame worlds)
+- `DOUDIZHU_STUDENT_DIR` — rollout student checkpoints (`off` restores `FastAdp` rollouts)
+- `DOUDIZHU_RESNET_SFT_DIR` — endgame-fine-tuned ResNet directory (`off` uses the original `weights/resnet/`)
+- `DOUDIZHU_BID_DOUBLE_DIR` — Classic bid/double nets (`off` restores the legacy SLModel-based path)
 
 ---
 

@@ -21,8 +21,6 @@ htmlcov/
 cpp/libendgame.so
 cpp/libendgame.dylib
 cpp/*.o
-doudizhu_ai/v0_baseline/libendgame_v0.so
-doudizhu_ai/v0_baseline/libendgame_v0.dylib
 
 # OS / editor artifacts
 .DS_Store

@@ -1,4 +1,4 @@
-"""Unit tests for Neural Belief Network (V1 Exact-DP & V1.1 Autoregressive) and belief.py integration."""
+"""Tests for the shipped Neural Belief Network (BeliefNetTransformerV2)."""
 
 from __future__ import annotations
 
@@ -12,31 +12,16 @@ import pytest
 import torch
 
 from doudizhu_ai.belief import sample_determinizations
-from doudizhu_ai.belief_ar import BeliefNetAR, FastBeliefNetAR
-from doudizhu_ai.belief_ar_v2 import (
-    BeliefNetARV2,
-    FastBeliefNetARV2,
-    build_features_v2_batch_torch,
-    build_features_v2_single_np,
-)
-from doudizhu_ai.belief_ar_v3 import (
-    BeliefNetARV3,
-    FastBeliefNetARV3,
-    build_features_v3_single_np,
-)
-from doudizhu_ai.belief_ar_v4 import BeliefNetARV4, FastBeliefNetARV4
-from doudizhu_ai.belief_transformer import BeliefNetTransformer, FastBeliefNetTransformer
-from doudizhu_ai.belief_transformer_v2 import BeliefNetTransformerV2, FastBeliefNetTransformerV2
 from doudizhu_ai.belief_net import (
-    BeliefNetV1,
-    FastBeliefNetV1,
     build_features_batch_torch,
     build_features_single_np,
-    exact_dp_joint_nll_torch,
-    exact_dp_sample_np,
     extract_canonical_state_np,
 )
-from doudizhu_ai.belief_v2_dp import BeliefNetV2DP, FastBeliefNetV2DP
+from doudizhu_ai.belief_transformer_v2 import (
+    BeliefNetTransformerV2,
+    FastBeliefNetTransformerV2,
+    build_features_v3_single_np,
+)
 from doudizhu_ai.cards import FULL_DECK, parse_cards
 from doudizhu_ai.state import GameState
 
@@ -90,206 +75,98 @@ def test_feature_builder_single_vs_batch_parity() -> None:
     assert n0 == int(n0_t[0]) and n1 == int(n1_t[0])
 
 
-def test_exact_dp_and_ar_zero_delta_match_hypergeometric() -> None:
-    rng = np.random.default_rng(7)
-    free_pool = np.array([2, 1, 0, 3, 2, 1, 4, 2, 1, 0, 2, 2, 3, 1, 1], dtype=np.int64)
-    # Draw one valid split with need0 = 12
-    cards = np.repeat(np.arange(15), free_pool)
-    rng.shuffle(cards)
-    k0 = np.bincount(cards[:12], minlength=15).astype(np.int64)
-    tot = int(free_pool.sum())
-    ana = math.log(math.comb(tot, 12)) - sum(
-        math.log(math.comb(int(free_pool[r]), int(k0[r]))) for r in range(15)
-    )
-
-    nll_dp = exact_dp_joint_nll_torch(
-        torch.zeros((1, 15, 5), dtype=torch.float32),
-        torch.from_numpy(free_pool[None]),
-        torch.from_numpy(k0[None]),
-        torch.tensor([12], dtype=torch.long),
-    )
-    assert abs(float(nll_dp[0]) - ana) < 1e-4
-
-    ar = BeliefNetAR(t_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
-    with torch.inference_mode():
-        nll_ar, _, _ = ar.forward_teacher_forced(
-            torch.zeros((1, 37, 32)),
-            torch.zeros((1, 472)),
-            torch.from_numpy(free_pool[None]),
-            torch.from_numpy(k0[None]),
-            torch.tensor([12], dtype=torch.long),
-            temperature=0.0,
-        )
-    assert abs(float(nll_ar[0]) - ana) < 1e-4
+def _tiny_model() -> BeliefNetTransformerV2:
+    return BeliefNetTransformerV2(
+        t_ch=16, r_ch=16, n_t_layers=2, n_r_layers=2, hidden=32, n_blocks=1, d_ar=16
+    ).eval()
 
 
-@pytest.mark.parametrize("arch", ["v1", "ar", "ar_v2", "ar_v3", "ar_v4", "tf", "tf_v2", "v2_dp"])
-def test_fast_numpy_export_and_hard_constraints(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arch: str
-) -> None:
-    st = _sample_midgame_state()
-    npz_path = tmp_path / f"belief_{arch}.npz"
+def _v3_features(st: GameState):
     c = extract_canonical_state_np(st)
-    sx, stx, fp, n0, _ = build_features_single_np(
+    return c, build_features_v3_single_np(
         c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
     )
-    if arch == "v1":
-        m = BeliefNetV1(t_ch=16, hidden=32, n_blocks=1).eval()
-        m.export_numpy_weights(npz_path, fp16=False)
-        fast = FastBeliefNetV1(npz_path)
-        with torch.inference_mode():
-            out_t = m(torch.from_numpy(sx[None]), torch.from_numpy(stx[None]))[0].numpy()
-        out_np = fast.predict_delta_logits(sx, stx)
-        assert np.allclose(out_t, out_np, atol=1e-4)
-        samps, ess = exact_dp_sample_np(out_np, fp, n0, 32, random.Random(1))
-        assert samps.shape == (32, 15) and np.all(samps.sum(axis=1) == n0)
-        assert 0.0 < ess <= 1.0
-        expected_backend = "neural_v1_dp"
-    elif arch == "ar":
-        m = BeliefNetAR(t_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
-        m.export_numpy_weights(npz_path, fp16=False)
-        fast = FastBeliefNetAR(npz_path)
-        with torch.inference_mode():
-            ctx_t, h0_t = m.encode_state(torch.from_numpy(sx[None]), torch.from_numpy(stx[None]))
-        ctx_np, h0_np = fast.encode_state_np(sx, stx)
-        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
-        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
-        expected_backend = "neural_ar_joint"
-    elif arch == "ar_v2":
-        sx40, rx, gx, _, _, _ = build_features_v2_single_np(
-            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
+
+
+def test_zero_temperature_matches_hypergeometric() -> None:
+    """With temperature 0 the learned potentials vanish, leaving the exact hypergeometric prior."""
+    st = _sample_midgame_state()
+    _, (sx40, rx42, gx, fp, n0, _) = _v3_features(st)
+    rng = np.random.default_rng(7)
+    cards = np.repeat(np.arange(15), fp)
+    rng.shuffle(cards)
+    k0 = np.bincount(cards[: int(n0)], minlength=15).astype(np.int64)
+    tot = int(fp.sum())
+    ana = math.log(math.comb(tot, int(n0))) - sum(
+        math.log(math.comb(int(fp[r]), int(k0[r]))) for r in range(15)
+    )
+    m = _tiny_model()
+    with torch.inference_mode():
+        out = m.forward_teacher_forced(
+            torch.from_numpy(sx40[None]),
+            torch.from_numpy(rx42[None]),
+            torch.from_numpy(gx[None]),
+            torch.from_numpy(fp[None].astype(np.int64)),
+            torch.from_numpy(k0[None]),
+            torch.tensor([int(n0)], dtype=torch.long),
+            temperature=0.0,
         )
-        m = BeliefNetARV2(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
-        m.export_numpy_weights(npz_path, fp16=False)
-        fast = FastBeliefNetARV2(npz_path)
-        with torch.inference_mode():
-            ctx_t, h0_t = m.encode_state(
-                torch.from_numpy(sx40[None]), torch.from_numpy(rx[None]), torch.from_numpy(gx[None])
-            )
-        ctx_np, h0_np = fast.encode_state_np(sx40, rx, gx)
-        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
-        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
-        expected_backend = "neural_ar_v2_joint"
-    elif arch == "ar_v3":
-        sx40, rx42, gx, _, _, _ = build_features_v3_single_np(
-            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
+    assert abs(float(out[0][0]) - ana) < 1e-4
+
+
+def test_fast_numpy_export_and_hard_constraints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    st = _sample_midgame_state()
+    npz_path = tmp_path / "belief_tf_v2.npz"
+    c, (sx40, rx42, gx, _, _, _) = _v3_features(st)
+    m = _tiny_model()
+    m.export_numpy_weights(npz_path, fp16=False)
+    fast = FastBeliefNetTransformerV2(npz_path)
+    with torch.inference_mode():
+        ctx_t, h0_t, _ = m.encode_state(
+            torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
         )
-        m = BeliefNetARV3(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
-        m.export_numpy_weights(npz_path, fp16=False)
-        fast = FastBeliefNetARV3(npz_path)
-        with torch.inference_mode():
-            ctx_t, h0_t = m.encode_state(
-                torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
-            )
-        ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
-        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
-        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
-        expected_backend = "neural_ar_v2_joint"
-    elif arch == "ar_v4":
-        sx40, rx42, gx, _, _, _ = build_features_v3_single_np(
-            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
-        )
-        m = BeliefNetARV4(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
-        m.export_numpy_weights(npz_path, fp16=False)
-        fast = FastBeliefNetARV4(npz_path)
-        with torch.inference_mode():
-            ctx_t, h0_t = m.encode_state(
-                torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
-            )
-        ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
-        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
-        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
-        expected_backend = "neural_ar_v2_joint"
-    elif arch == "tf_v2":
-        sx40, rx42, gx, _, _, _ = build_features_v3_single_np(
-            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
-        )
-        m = BeliefNetTransformerV2(
-            t_ch=16, r_ch=16, n_t_layers=2, n_r_layers=2, hidden=32, n_blocks=1, d_ar=16
-        ).eval()
-        m.export_numpy_weights(npz_path, fp16=False)
-        fast = FastBeliefNetTransformerV2(npz_path)
-        with torch.inference_mode():
-            ctx_t, h0_t, _ = m.encode_state(
-                torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
-            )
-        ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
-        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
-        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
-        expected_backend = "neural_ar_v2_joint"
-    elif arch == "tf":
-        sx40, rx42, gx, _, _, _ = build_features_v3_single_np(
-            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
-        )
-        m = BeliefNetTransformer(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
-        m.export_numpy_weights(npz_path, fp16=False)
-        fast = FastBeliefNetTransformer(npz_path)
-        with torch.inference_mode():
-            ctx_t, h0_t = m.encode_state(
-                torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
-            )
-        ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
-        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
-        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
-        expected_backend = "neural_ar_v2_joint"
-    else:
-        sx40, rx, gx, _, _, _ = build_features_v2_single_np(
-            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
-        )
-        m = BeliefNetV2DP(t_ch=16, r_ch=16, hidden=32, n_blocks=1).eval()
-        m.export_numpy_weights(npz_path, fp16=False)
-        fast = FastBeliefNetV2DP(npz_path)
-        with torch.inference_mode():
-            out_t = m(
-                torch.from_numpy(sx40[None]), torch.from_numpy(rx[None]), torch.from_numpy(gx[None])
-            )[0].numpy()
-        out_np = fast.predict_delta_logits_v2(c)
-        assert np.allclose(out_t, out_np, atol=1e-4)
-        expected_backend = "neural_v2_dp"
+    ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
+    assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
+    assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
 
     monkeypatch.setenv("DOUDIZHU_BELIEF_PATH", str(npz_path))
     worlds, info = sample_determinizations(st, n=50, rng=random.Random(99))
     assert len(worlds) == 50
     assert info["locked_landlord_cards"] == [14, 30]
-    assert info["belief_backend"] == expected_backend
-
-    deck_counter = Counter(FULL_DECK)
-    played_all = (
-        st.played_cards["landlord"]
-        + st.played_cards["landlord_down"]
-        + st.played_cards["landlord_up"]
-    )
-    for w in worlds:
-        assert w["landlord_down"] == sorted(st.hand)
-        assert len(w["landlord"]) == st.cards_left["landlord"]
-        assert len(w["landlord_up"]) == st.cards_left["landlord_up"]
-        lc = Counter(w["landlord"])
-        assert lc[14] >= 1 and lc[30] >= 1
-        assert Counter(w["landlord"] + w["landlord_down"] + w["landlord_up"] + played_all) == deck_counter
+    assert info["belief_backend"] == "neural_transformer_ar"
+    _assert_worlds_valid(st, worlds)
 
 
-def test_belief_transformer_stratified_hard_constraints(tmp_path, monkeypatch):
-    """2-level stratified AR sampling preserves 100% hard constraints and lowers variance."""
-    from doudizhu_ai.belief import sample_determinizations
-    from doudizhu_ai.belief_transformer import BeliefNetTransformer
-
+def test_stratified_sampling_hard_constraints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Optional 2-level stratified AR sampling keeps 100% hard constraints."""
     st = _sample_midgame_state()
     npz_path = tmp_path / "belief_tf_strat.npz"
-    m = BeliefNetTransformer(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
-    m.export_numpy_weights(npz_path, fp16=False)
-
+    _tiny_model().export_numpy_weights(npz_path, fp16=False)
     monkeypatch.setenv("DOUDIZHU_BELIEF_PATH", str(npz_path))
     monkeypatch.setenv("DOUDIZHU_BELIEF_STRATIFIED", "1")
     worlds, info = sample_determinizations(st, n=64, rng=random.Random(123))
     assert len(worlds) == 64
-    assert info["locked_landlord_cards"] == [14, 30]
-    assert info["belief_backend"] == "neural_ar_v2_joint"
+    assert info["belief_backend"] == "neural_transformer_ar"
+    _assert_worlds_valid(st, worlds)
 
+
+def test_unsupported_checkpoint_is_rejected(tmp_path: Path) -> None:
+    from doudizhu_ai.belief_net import load_fast_belief_net
+
+    bad = tmp_path / "old.npz"
+    np.savez(bad, meta_arch=np.array([3]))
+    with pytest.raises(ValueError, match="unsupported belief checkpoint"):
+        load_fast_belief_net(bad)
+
+
+def _assert_worlds_valid(st: GameState, worlds) -> None:
     deck_counter = Counter(FULL_DECK)
     played_all = (
-        st.played_cards["landlord"]
-        + st.played_cards["landlord_down"]
-        + st.played_cards["landlord_up"]
+        st.played_cards["landlord"] + st.played_cards["landlord_down"] + st.played_cards["landlord_up"]
     )
     for w in worlds:
         assert w["landlord_down"] == sorted(st.hand)

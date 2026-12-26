@@ -35,7 +35,7 @@ for f in core endgame interactive rollout search; do .venv/bin/pytest -q tests/t
 
 ## Architecture
 
-`cli.py` parses JSON and dispatches to `search.py`, which combines the models (`models.py`), hidden-hand sampling (`belief.py`), batched lockstep rollouts (`rollout.py`), and the C++ solver (`endgame.py` → `cpp/endgame.cpp`). `cards.py` (moves) and `state.py` (`GameState`, scoring) sit underneath everything. `session.py` is the stateful REPL behind `interactive`: it tracks the game between turns, calls the same `search_*` functions, and writes live state snapshots consumed by the Rich HUD (`ui.py` / `watch`).
+`cli.py` parses JSON and dispatches to `search.py`, which combines the models (`models.py`, `rollout_student.py`, `bid_double_net.py`), hidden-hand sampling (`belief.py` → `belief_net.py` / `belief_transformer_v2.py`), batched lockstep rollouts (`rollout.py`), and the C++ solver (`endgame.py` → `cpp/endgame.cpp`). `cards.py` (moves) and `state.py` (`GameState`, scoring) sit underneath everything. `session.py` is the stateful REPL behind `interactive`: it tracks the game between turns, calls the same `search_*` functions, and writes live state snapshots consumed by the Rich HUD (`ui.py` / `watch`).
 
 ### `search_play` pipeline
 
@@ -45,6 +45,15 @@ for f in core endgame interactive rollout search; do .venv/bin/pytest -q tests/t
 4. The ResNet's first choice is kept unless an alternative beats it on score, win rate, and a paired lower confidence bound over at least 24 worlds.
 
 `strategy_used` in the output (`forced_single_legal`, `base_resnet`, `endgame_exact`, `pimc_rollout`) shows which path ran. `search_bid` and `search_double` share the process pool, `_run_until_deadline` (which sizes tasks from measured speed) and the batched rollouts in `rollout.py`.
+
+### Final-engine notes (v2.10)
+
+- **Belief:** `belief.sample_determinizations` uses `BeliefNetTransformerV2` (`weights/belief/belief_v1.npz`, `meta_arch=8`) when present; `DOUDIZHU_BELIEF_PATH=off` uses the rule-based sampler. Hard constraints (deck conservation, exact hand sizes, locked landlord bottom cards) hold for every sampled world; `tests/test_belief_net.py` checks them.
+- **Rollouts:** plies 1–2 use `FastResnet` (a Student Top-8 pre-filter on leads with more than 8 legal moves), later plies use `FastRolloutStudent` (`weights/student/`); the Landlord resolves late rollout tails with the exact C++ solver.
+- **Endgame:** `endgame_exact` uses stratified 48-world sampling (up to 96 on close calls) and a PIMC double-check that vetoes Farmer overrides caused by double-dummy telepathy.
+- **Immutable weights:** never overwrite `weights/resnet/`; fine-tuned ResNets go in `weights/resnet_sft/`. Benchmarks against the "raw ResNet" use the original weights.
+- **C++ and Python must agree:** the student encoders (`encode_student_*_c`) are bit-exact with `rollout_student.py` (tested in `tests/test_rollout.py`).
+- **Research:** `research/eval_suite.py` runs the locked symmetric benchmarks; `research/ledger.json` records every version and rejected experiment; `research/render_artifact.py` builds the public report. To compare with the frozen original engine, check out tag `v0.0-baseline` in a worktree.
 
 ### Invariants across files
 

@@ -34,10 +34,7 @@ from doudizhu_ai.cards import FULL_DECK
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.rollout import (
     SEATS,
-    _DECK_COUNTS,
     _Games,
-    _encode_cards,
-    _encode_resnet,
     _is_bomb,
     _legal_moves,
     _score,

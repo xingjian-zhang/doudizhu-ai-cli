@@ -1,18 +1,15 @@
-"""Compact Neural Belief Network and Exact Constrained DP Sampler for Dou Dizhu.
+"""Shared feature extraction and loader for the Neural Belief Network.
 
-Predicts exact per-rank count potentials delta(r, k) for splitting free unseen cards
-u_r between next-in-turn opponent opp0 = (seat + 1) % 3 and prev-in-turn opp1 = (seat + 2) % 3,
-subject to exact card conservation sum_r k_r = need0.
+The shipped model is `doudizhu_ai.belief_transformer_v2.BeliefNetTransformerV2` (a dual-axis
+Transformer with an autoregressive high-to-low rank sampler). It predicts how the free unseen
+cards of each rank split between the two opponents, always subject to exact hard constraints
+(deck conservation, exact hand sizes, locked landlord bottom cards).
 
-Key properties:
-- Exact joint constrained distribution:
-      P(k_0..k_14 | state, sum_r k_r = need0) proportional to prod_r C(u_r, k_r) * exp(delta(r, k_r))
-- Trained directly with exact constrained joint negative log-likelihood via differentiable
-  15-step log-sum-exp dynamic programming.
-- Exact O(15 * need0 * 5) backward-DP sampling at inference time: 100% effective sample size
-  within the model posterior, zero rejection/deadlock, exact hard constraints, and < 0.5 ms
-  total single-state latency on 1 CPU thread via pure-NumPy BLAS inference (`FastBeliefNetV1`).
+This module holds the canonical-state extraction, the NumPy / Torch feature builders shared by
+training and inference, and `get_default_belief_net()` (honours `DOUDIZHU_BELIEF_PATH`;
+`off` falls back to the rule-based sampler in `belief.py`).
 """
+
 
 from __future__ import annotations
 
@@ -23,10 +20,9 @@ from typing import Any
 
 import numpy as np
 import torch
-from torch import nn
 import torch.nn.functional as F
 
-from doudizhu_ai.cards import FULL_DECK, VALID_CARD_CODES
+from doudizhu_ai.cards import VALID_CARD_CODES
 from doudizhu_ai.state import GameState
 
 POSITIONS: tuple[str, str, str] = ("landlord", "landlord_down", "landlord_up")
@@ -476,248 +472,11 @@ def build_features_batch_torch(
 # ---------------------------------------------------------------------------
 
 
-def exact_dp_joint_nll_torch(
-    delta_logits: torch.Tensor,  # (B, 15, 5)
-    free_pool: torch.Tensor,     # (B, 15) long in 0..4
-    target_k0: torch.Tensor,     # (B, 15) long in 0..u_r
-    need0: torch.Tensor,         # (B,) long in 0..20
-) -> torch.Tensor:
-    """Compute exact constrained joint negative log-likelihood per sample:
-        -log P(k = target_k0 | sum_r k_r = need0)
-    where log w(r, k) = log C(u_r, k) + delta_logits(r, k) for k <= u_r else -inf.
-    """
-    dev = delta_logits.device
-    B = delta_logits.shape[0]
-    log_comb = torch.tensor(_LOG_COMB_NP, device=dev, dtype=torch.float32)  # (5, 5)
-
-    # Legal mask and log weights (B, 15, 5)
-    u_clamped = torch.clamp(free_pool, 0, 4)
-    lc = log_comb[u_clamped]  # (B, 15, 5), -1e9 where k > u_r
-    k_grid = torch.arange(5, device=dev).view(1, 1, 5)
-    legal = k_grid <= u_clamped.unsqueeze(2)
-    log_w = torch.where(legal, lc + delta_logits, torch.full_like(delta_logits, _NEG_INF))
-
-    # Forward DP: dp[s] = log sum_{k_0 + ... + k_{r-1} = s} prod w_j(k_j), s in 0..20
-    S = 21
-    dp = torch.full((B, S), _NEG_INF, device=dev, dtype=torch.float32)
-    dp[:, 0] = 0.0
-
-    for r in range(15):
-        lw_r = log_w[:, r, :]  # (B, 5)
-        # Collect shifted slices: term k contributes dp[:, s-k] + lw_r[:, k] for s >= k
-        terms = []
-        for k in range(5):
-            if k == 0:
-                shifted = dp
-            else:
-                pad = torch.full((B, k), _NEG_INF, device=dev, dtype=torch.float32)
-                shifted = torch.cat([pad, dp[:, : S - k]], dim=1)
-            terms.append(shifted + lw_r[:, k : k + 1])
-        dp = torch.logsumexp(torch.stack(terms, dim=0), dim=0)  # (B, S)
-
-    b_idx = torch.arange(B, device=dev)
-    log_z = dp[b_idx, torch.clamp(need0, 0, S - 1)]  # (B,)
-
-    # Ground-truth numerator: sum_r log_w[b, r, target_k0[b, r]]
-    gt_lw = log_w.gather(dim=2, index=torch.clamp(target_k0, 0, 4).unsqueeze(2)).squeeze(2)
-    log_num = gt_lw.sum(dim=1)  # (B,)
-    return log_z - log_num
 
 
 @torch.no_grad()
-def exact_dp_marginals_torch(
-    delta_logits: torch.Tensor,  # (B, 15, 5)
-    free_pool: torch.Tensor,     # (B, 15) long
-    need0: torch.Tensor,         # (B,) long
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute exact constrained marginals P(k_r = k | sum k_r = need0) and log_Z via Forward-Backward DP.
-
-    Returns `(marginals [B, 15, 5], log_z [B])`.
-    """
-    dev = delta_logits.device
-    B = delta_logits.shape[0]
-    S = 21
-    log_comb = torch.tensor(_LOG_COMB_NP, device=dev, dtype=torch.float32)
-
-    u_clamped = torch.clamp(free_pool, 0, 4)
-    lc = log_comb[u_clamped]
-    k_grid = torch.arange(5, device=dev).view(1, 1, 5)
-    legal = k_grid <= u_clamped.unsqueeze(2)
-    log_w = torch.where(legal, lc + delta_logits, torch.full_like(delta_logits, _NEG_INF))
-
-    # Forward tables F[r]: (B, S) for r=0..15
-    F_tab = [torch.full((B, S), _NEG_INF, device=dev, dtype=torch.float32) for _ in range(16)]
-    F_tab[0][:, 0] = 0.0
-    for r in range(15):
-        lw_r = log_w[:, r, :]
-        terms = []
-        for k in range(5):
-            if k == 0:
-                shifted = F_tab[r]
-            else:
-                pad = torch.full((B, k), _NEG_INF, device=dev, dtype=torch.float32)
-                shifted = torch.cat([pad, F_tab[r][:, : S - k]], dim=1)
-            terms.append(shifted + lw_r[:, k : k + 1])
-        F_tab[r + 1] = torch.logsumexp(torch.stack(terms, dim=0), dim=0)
-
-    # Backward tables B[r]: (B, S) = sum over ranks r..14 summing to s
-    B_tab = [torch.full((B, S), _NEG_INF, device=dev, dtype=torch.float32) for _ in range(16)]
-    B_tab[15][:, 0] = 0.0
-    for r in range(14, -1, -1):
-        lw_r = log_w[:, r, :]
-        terms = []
-        for k in range(5):
-            if k == 0:
-                shifted = B_tab[r + 1]
-            else:
-                pad = torch.full((B, k), _NEG_INF, device=dev, dtype=torch.float32)
-                shifted = torch.cat([pad, B_tab[r + 1][:, : S - k]], dim=1)
-            terms.append(shifted + lw_r[:, k : k + 1])
-        B_tab[r] = torch.logsumexp(torch.stack(terms, dim=0), dim=0)
-
-    b_idx = torch.arange(B, device=dev)
-    n0 = torch.clamp(need0, 0, S - 1)
-    log_z = F_tab[15][b_idx, n0]  # (B,)
-
-    # For each rank r and count k:
-    # log P(k_r = k) = log_w[r, k] + logsumexp_{s_l=0..S-1} (F[r, s_l] + B[r+1, need0 - k - s_l]) - log_z
-    s_l = torch.arange(S, device=dev).view(1, S)  # (1, S)
-    marginals = torch.zeros((B, 15, 5), device=dev, dtype=torch.float32)
-    for r in range(15):
-        Fr = F_tab[r]       # (B, S)
-        Br1 = B_tab[r + 1]  # (B, S)
-        for k in range(5):
-            rem = n0.unsqueeze(1) - k - s_l  # (B, S)
-            valid_rem = (rem >= 0) & (rem < S)
-            rem_safe = torch.clamp(rem, 0, S - 1)
-            b_vals = Br1.gather(dim=1, index=rem_safe)
-            pair = torch.where(valid_rem, Fr + b_vals, torch.full_like(Fr, _NEG_INF))
-            log_p = log_w[:, r, k] + torch.logsumexp(pair, dim=1) - log_z
-            marginals[:, r, k] = torch.where(
-                legal[:, r, k] & (log_p > -50.0), torch.exp(torch.clamp(log_p, max=0.0)), torch.zeros_like(log_p)
-            )
-    # Normalize softly for floating-point hygiene
-    marginals = marginals / torch.clamp(marginals.sum(dim=2, keepdim=True), min=1e-12)
-    return marginals, log_z
 
 
-def exact_dp_sample_np(
-    delta_logits: np.ndarray,  # (15, 5) float32
-    free_pool: np.ndarray,     # (15,) int32
-    need0: int,
-    n_samples: int,
-    rng: Any,
-    temperature: float = 1.0,
-) -> tuple[np.ndarray, float]:
-    """Sample `n_samples` exact i.i.d. rank-count vectors `k0` of shape `(n_samples, 15)`
-    satisfying `0 <= k0[i, r] <= free_pool[r]` and `k0[i].sum() == need0` from:
-        P(k) proportional to prod_r C(u_r, k_r) * exp(temperature * delta_logits[r, k_r]).
-
-    Also returns `ess_ratio` in `(0, 1]`, defined as the importance-sampling ESS ratio
-    of the posterior relative to the uniform distribution (estimated analytically from the
-    sampled log-ratio weights), matching the interpretability of `effective_sample_acceptance`.
-    """
-    S = need0 + 1
-    if n_samples <= 0:
-        return np.zeros((0, 15), dtype=np.int32), 1.0
-    if need0 == 0:
-        return np.zeros((n_samples, 15), dtype=np.int32), 1.0
-    total_free = int(free_pool.sum())
-    if need0 >= total_free:
-        return np.repeat(free_pool[None, :], n_samples, axis=0).astype(np.int32), 1.0
-
-    # Build log_w[r, k]
-    log_w = np.full((15, 5), -np.inf, dtype=np.float64)
-    scaled_delta = delta_logits.astype(np.float64) * float(temperature)
-    for r in range(15):
-        u = int(free_pool[r])
-        for k in range(u + 1):
-            log_w[r, k] = float(_LOG_COMB_NP[u, k]) + float(scaled_delta[r, k])
-
-    # Backward DP in log-space: B[r, s] = log sum_{k_r + ... + k_14 = s} prod w_j(k_j)
-    B = np.full((16, S), -np.inf, dtype=np.float64)
-    B[15, 0] = 0.0
-    for r in range(14, -1, -1):
-        u = int(free_pool[r])
-        next_row = B[r + 1]
-        if u == 0:
-            B[r] = next_row + log_w[r, 0]
-            continue
-        # Vectorized log-sum-exp over k = 0..u
-        max_k = min(u, need0)
-        # Collect candidate values of shape (max_k + 1, S)
-        cand = np.full((max_k + 1, S), -np.inf, dtype=np.float64)
-        for k in range(max_k + 1):
-            lw = log_w[r, k]
-            if k == 0:
-                cand[k] = next_row + lw
-            else:
-                cand[k, k:] = next_row[: S - k] + lw
-        m = np.max(cand, axis=0)
-        valid = np.isfinite(m)
-        out = np.full(S, -np.inf, dtype=np.float64)
-        if np.any(valid):
-            out[valid] = m[valid] + np.log(np.sum(np.exp(cand[:, valid] - m[valid]), axis=0))
-        B[r] = out
-
-    log_z = B[0, need0]
-    if not np.isfinite(log_z):
-        # Fallback to uniform (should never happen for valid need0 <= total_free)
-        raise RuntimeError(f"Exact DP log_Z not finite (need0={need0}, total_free={total_free})")
-
-    # Precompute tiny conditional CDF table once over s in 0..need0 (at most 21 states!)
-    # and draw all uniforms in one fast vectorized NumPy call.
-    if isinstance(rng, np.random.Generator):
-        u_draws = rng.random((n_samples, 15))
-    elif hasattr(rng, "getrandbits"):
-        u_draws = np.random.default_rng(rng.getrandbits(64)).random((n_samples, 15))
-    else:
-        u_draws = np.random.default_rng().random((n_samples, 15))
-
-    samples = np.zeros((n_samples, 15), dtype=np.int32)
-    rem = np.full(n_samples, need0, dtype=np.int32)
-    sample_delta_sum = np.zeros(n_samples, dtype=np.float64)
-    s_grid = np.arange(S, dtype=np.int32)
-
-    for r in range(15):
-        u = int(free_pool[r])
-        if u == 0:
-            sample_delta_sum += scaled_delta[r, 0]
-            continue
-        max_k = min(u, need0)
-        # Build conditional CDF[s, k] for s = 0..need0, k = 0..max_k
-        log_p = np.full((S, max_k + 1), -np.inf, dtype=np.float64)
-        for k in range(max_k + 1):
-            log_p[k:, k] = log_w[r, k] + B[r + 1, : S - k]
-        row_m = np.max(log_p, axis=1, keepdims=True)
-        valid_s = np.isfinite(row_m[:, 0])
-        cdf_tab = np.ones((S, max_k + 1), dtype=np.float64)
-        if np.any(valid_s):
-            probs = np.exp(log_p[valid_s] - row_m[valid_s])
-            probs /= np.sum(probs, axis=1, keepdims=True)
-            c_sub = np.cumsum(probs, axis=1)
-            # Enforce exact cdf=1.0 at the highest finite-weight legal k for each state s
-            last_legal = np.max(
-                np.where(np.isfinite(log_p[valid_s]), np.arange(max_k + 1)[None, :], 0),
-                axis=1,
-                keepdims=True,
-            )
-            c_sub = np.where(np.arange(max_k + 1)[None, :] >= last_legal, 1.0, c_sub)
-            cdf_tab[valid_s] = c_sub
-        # Vectorized lookup & inverse-CDF draw across all n_samples
-        ur = u_draws[:, r : r + 1]
-        chosen_k = (ur > cdf_tab[rem, :-1]).sum(axis=1).astype(np.int32)
-        chosen_k = np.minimum(chosen_k, np.minimum(u, rem))
-        samples[:, r] = chosen_k
-        rem -= chosen_k
-        sample_delta_sum += scaled_delta[r, chosen_k]
-
-    # Compute concentration / ESS ratio of posterior vs uniform:
-    # exp(-KL(P||P_unif)) is strictly in (0, 1] and equals 1 iff P == Uniform.
-    log_c_total = math.lgamma(total_free + 1) - math.lgamma(need0 + 1) - math.lgamma(total_free - need0 + 1)
-    kl_est = float(np.mean(sample_delta_sum)) - float(log_z - log_c_total)
-    ess_ratio = float(max(1e-4, min(1.0, math.exp(-max(0.0, kl_est)))))
-    return samples, ess_ratio
 
 
 # ---------------------------------------------------------------------------
@@ -725,99 +484,6 @@ def exact_dp_sample_np(
 # ---------------------------------------------------------------------------
 
 
-class BeliefNetV1(nn.Module):
-    """Dual-Stream Dilated Temporal Conv1d + Residual MLP Belief Network.
-
-    Architecture:
-      - Temporal stream on (B, 37, 32):
-          Conv1d(37 -> t_ch, k=3, pad=1) + ReLU
-          ResBlock1 (k=3, pad=1): Conv1d -> ReLU -> Conv1d + skip -> ReLU
-          ResBlock2 (dilation=3 on first conv to link same-player turns t, t+3, t+6!):
-              Conv1d(k=3, dil=3, pad=3) -> ReLU -> Conv1d(k=3, pad=1) + skip -> ReLU
-          Multi-scale pool: [h[:,:,0], h[:,:,1], h[:,:,2], mean, amax] -> 5 * t_ch
-      - Static + Temporal Fusion Residual MLP:
-          Linear(472 + 5 * t_ch -> hidden) + LayerNorm + ReLU
-          `n_blocks` x Pre/Post-LN Residual MLP blocks (hidden -> hidden -> hidden)
-          Linear(hidden -> 75) -> reshape (B, 15, 5) delta_logits
-    """
-
-    def __init__(
-        self,
-        t_ch: int = 64,
-        hidden: int = 320,
-        n_blocks: int = 3,
-        dropout: float = 0.05,
-    ) -> None:
-        super().__init__()
-        self.t_ch = t_ch
-        self.hidden = hidden
-        self.n_blocks = n_blocks
-
-        self.t_in = nn.Conv1d(SEQ_IN_CHANNELS, t_ch, kernel_size=3, padding=1)
-        self.t_b1_c1 = nn.Conv1d(t_ch, t_ch, kernel_size=3, padding=1)
-        self.t_b1_c2 = nn.Conv1d(t_ch, t_ch, kernel_size=3, padding=1)
-        self.t_b2_c1 = nn.Conv1d(t_ch, t_ch, kernel_size=3, padding=3, dilation=3)
-        self.t_b2_c2 = nn.Conv1d(t_ch, t_ch, kernel_size=3, padding=1)
-
-        in_dim = STATIC_IN_DIM + 5 * t_ch
-        self.fc_in = nn.Linear(in_dim, hidden)
-        self.ln_in = nn.LayerNorm(hidden)
-
-        self.blocks = nn.ModuleList()
-        for _ in range(n_blocks):
-            self.blocks.append(
-                nn.ModuleDict(
-                    {
-                        "fc1": nn.Linear(hidden, hidden),
-                        "ln1": nn.LayerNorm(hidden),
-                        "fc2": nn.Linear(hidden, hidden),
-                        "ln2": nn.LayerNorm(hidden),
-                    }
-                )
-            )
-        self.drop = nn.Dropout(dropout)
-        self.head = nn.Linear(hidden, 75)
-        # Initialize output head near zero so initial model matches exact uniform hypergeometric!
-        nn.init.zeros_(self.head.bias)
-        nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
-
-    def forward(self, seq_x: torch.Tensor, static_x: torch.Tensor) -> torch.Tensor:
-        h = F.relu(self.t_in(seq_x))
-        r = F.relu(self.t_b1_c1(h))
-        h = F.relu(h + self.t_b1_c2(r))
-        r = F.relu(self.t_b2_c1(h))
-        h = F.relu(h + self.t_b2_c2(r))
-
-        t_pool = torch.cat(
-            [h[:, :, 0], h[:, :, 1], h[:, :, 2], h.mean(dim=-1), h.amax(dim=-1)], dim=-1
-        )
-        x = torch.cat([static_x, t_pool], dim=-1)
-        x = F.relu(self.ln_in(self.fc_in(x)))
-        for blk in self.blocks:
-            r = F.relu(blk["ln1"](blk["fc1"](x)))
-            r = self.drop(r)
-            x = F.relu(x + blk["ln2"](blk["fc2"](r)))
-        return self.head(x).view(-1, 15, 5)
-
-    def export_numpy_weights(self, path: str | Path, fp16: bool = True, temperature: float = 1.0) -> None:
-        """Export compact NumPy checkpoint (`.npz`) for ultra-fast CPU inference."""
-        dtype = np.float16 if fp16 else np.float32
-        sd = {k: v.detach().cpu().numpy() for k, v in self.state_dict().items()}
-        arrays: dict[str, np.ndarray] = {
-            "meta_t_ch": np.array([self.t_ch], dtype=np.int32),
-            "meta_hidden": np.array([self.hidden], dtype=np.int32),
-            "meta_n_blocks": np.array([self.n_blocks], dtype=np.int32),
-            "meta_temperature": np.array([temperature], dtype=np.float32),
-        }
-        for k, v in sd.items():
-            # Keep 1D biases and LayerNorm params in float32 for precision; cast 2D/3D weights
-            if v.ndim >= 2:
-                arrays[k] = v.astype(dtype)
-            else:
-                arrays[k] = v.astype(np.float32)
-        out = Path(path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(out, **arrays)
 
 
 def _conv1d_k3_np(x: np.ndarray, w_2d: np.ndarray, b: np.ndarray, dilation: int = 1) -> np.ndarray:
@@ -838,75 +504,6 @@ def _layernorm_np(x: np.ndarray, w: np.ndarray, b: np.ndarray, eps: float = 1e-5
     return xc * (w / math.sqrt(var + eps)) + b
 
 
-class FastBeliefNetV1:
-    """Pure-NumPy single-state evaluator for `BeliefNetV1` (<0.35 ms on 1 CPU thread)."""
-
-    def __init__(self, weights_path: str | Path) -> None:
-        d = np.load(weights_path)
-        self.t_ch = int(d["meta_t_ch"][0])
-        self.hidden = int(d["meta_hidden"][0])
-        self.n_blocks = int(d["meta_n_blocks"][0])
-        self.temperature = float(d["meta_temperature"][0]) if "meta_temperature" in d else 1.0
-
-        def prep_conv(name: str) -> tuple[np.ndarray, np.ndarray]:
-            # PyTorch Conv1d weight: (C_out, C_in, 3) -> reorder to (3, C_in, C_out) -> (3*C_in, C_out)
-            w = d[f"{name}.weight"].astype(np.float32)
-            w_2d = np.ascontiguousarray(w.transpose(2, 1, 0).reshape(-1, w.shape[0]))
-            b = np.ascontiguousarray(d[f"{name}.bias"].astype(np.float32))
-            return w_2d, b
-
-        def prep_lin(name: str) -> tuple[np.ndarray, np.ndarray]:
-            w = np.ascontiguousarray(d[f"{name}.weight"].astype(np.float32).T)
-            b = np.ascontiguousarray(d[f"{name}.bias"].astype(np.float32))
-            return w, b
-
-        def prep_ln(name: str) -> tuple[np.ndarray, np.ndarray]:
-            return (
-                np.ascontiguousarray(d[f"{name}.weight"].astype(np.float32)),
-                np.ascontiguousarray(d[f"{name}.bias"].astype(np.float32)),
-            )
-
-        self.t_in = prep_conv("t_in")
-        self.t_b1_c1 = prep_conv("t_b1_c1")
-        self.t_b1_c2 = prep_conv("t_b1_c2")
-        self.t_b2_c1 = prep_conv("t_b2_c1")
-        self.t_b2_c2 = prep_conv("t_b2_c2")
-
-        self.fc_in = prep_lin("fc_in")
-        self.ln_in = prep_ln("ln_in")
-
-        self.blocks: list[tuple[Any, ...]] = []
-        for i in range(self.n_blocks):
-            self.blocks.append(
-                (
-                    prep_lin(f"blocks.{i}.fc1"),
-                    prep_ln(f"blocks.{i}.ln1"),
-                    prep_lin(f"blocks.{i}.fc2"),
-                    prep_ln(f"blocks.{i}.ln2"),
-                )
-            )
-        self.head = prep_lin("head")
-
-    def predict_delta_logits(self, seq_x: np.ndarray, static_x: np.ndarray) -> np.ndarray:
-        """Run single-state forward pass. `seq_x` is `(37, 32)`, `static_x` is `(472,)`.
-        Returns `(15, 5)` float32 `delta_logits`.
-        """
-        # Transpose seq_x to (32, 37) for row-major im2col
-        s = np.ascontiguousarray(seq_x.T, dtype=np.float32)
-        h = np.maximum(0.0, _conv1d_k3_np(s, *self.t_in, dilation=1))
-        r = np.maximum(0.0, _conv1d_k3_np(h, *self.t_b1_c1, dilation=1))
-        h = np.maximum(0.0, h + _conv1d_k3_np(r, *self.t_b1_c2, dilation=1))
-        r = np.maximum(0.0, _conv1d_k3_np(h, *self.t_b2_c1, dilation=3))
-        h = np.maximum(0.0, h + _conv1d_k3_np(r, *self.t_b2_c2, dilation=1))
-
-        t_pool = np.concatenate([h[0], h[1], h[2], h.mean(axis=0), h.max(axis=0)], axis=0)
-        x = np.concatenate([static_x, t_pool], axis=0)
-        x = np.maximum(0.0, _layernorm_np(x @ self.fc_in[0] + self.fc_in[1], *self.ln_in))
-        for (fc1, ln1, fc2, ln2) in self.blocks:
-            r = np.maximum(0.0, _layernorm_np(x @ fc1[0] + fc1[1], *ln1))
-            x = np.maximum(0.0, x + _layernorm_np(r @ fc2[0] + fc2[1], *ln2))
-        out = x @ self.head[0] + self.head[1]
-        return out.reshape(15, 5)
 
 
 # Global cached default BeliefNet loader (lazy, supports both V1 Exact-DP and AR V1.1 checkpoints)
@@ -915,39 +512,6 @@ _DEFAULT_BELIEF_NET_PATH: str | None = None
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 
 
-def load_fast_belief_net(weights_path: str | Path) -> Any:
-    """Auto-detect architecture from `.npz` metadata and load V1..Transformer."""
-    d = np.load(weights_path)
-    arch = int(d["meta_arch"][0]) if "meta_arch" in d else 1
-    if arch == 8:
-        from doudizhu_ai.belief_transformer_v2 import FastBeliefNetTransformerV2
-
-        return FastBeliefNetTransformerV2(weights_path)
-    if arch == 7:
-        from doudizhu_ai.belief_transformer import FastBeliefNetTransformer
-
-        return FastBeliefNetTransformer(weights_path)
-    if arch == 6:
-        from doudizhu_ai.belief_ar_v4 import FastBeliefNetARV4
-
-        return FastBeliefNetARV4(weights_path)
-    if arch == 5:
-        from doudizhu_ai.belief_ar_v3 import FastBeliefNetARV3
-
-        return FastBeliefNetARV3(weights_path)
-    if arch == 4:
-        from doudizhu_ai.belief_v2_dp import FastBeliefNetV2DP
-
-        return FastBeliefNetV2DP(weights_path)
-    if arch == 3:
-        from doudizhu_ai.belief_ar_v2 import FastBeliefNetARV2
-
-        return FastBeliefNetARV2(weights_path)
-    if arch == 2:
-        from doudizhu_ai.belief_ar import FastBeliefNetAR
-
-        return FastBeliefNetAR(weights_path)
-    return FastBeliefNetV1(weights_path)
 
 
 def get_default_belief_net() -> Any:
@@ -972,3 +536,17 @@ def get_default_belief_net() -> Any:
     _DEFAULT_BELIEF_NET = load_fast_belief_net(target)
     _DEFAULT_BELIEF_NET_PATH = target_str
     return _DEFAULT_BELIEF_NET
+
+
+def load_fast_belief_net(weights_path: str | Path) -> Any:
+    """Load the shipped belief network (`BeliefNetTransformerV2`, `meta_arch == 8`)."""
+    d = np.load(weights_path)
+    arch = int(d["meta_arch"][0]) if "meta_arch" in d else 1
+    if arch != 8:
+        raise ValueError(
+            f"{weights_path}: unsupported belief checkpoint meta_arch={arch}; "
+            "only BeliefNetTransformerV2 (meta_arch=8) is supported"
+        )
+    from doudizhu_ai.belief_transformer_v2 import FastBeliefNetTransformerV2
+
+    return FastBeliefNetTransformerV2(weights_path)

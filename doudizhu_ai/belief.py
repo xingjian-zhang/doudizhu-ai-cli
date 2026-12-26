@@ -444,7 +444,6 @@ def sample_determinizations(
     from doudizhu_ai.belief_net import (
         _CODE_TO_RANK,
         build_features_single_np,
-        exact_dp_sample_np,
         extract_canonical_state_np,
         get_default_belief_net,
     )
@@ -502,71 +501,16 @@ def sample_determinizations(
             lock0_cnt = locked_cnt if cyc_p0 == "landlord" else np.zeros(15, dtype=np.int32)
             lock1_cnt = locked_cnt if cyc_p1 == "landlord" else np.zeros(15, dtype=np.int32)
 
-            if hasattr(neural_net, "sample_worlds_v2_np"):
-                # Autoregressive Joint Sampler v1.2 (urgency + rank-conv + AR GRU)
-                samples_k0, ess_ratio = neural_net.sample_worlds_v2_np(
-                    canon=canon,
-                    n_samples=n,
-                    rng=rng,
-                    temperature=temp,
-                    extra_rank_bias=bid_bias,
-                )
-                props_eval = n
-                backend_name = "neural_ar_v2_joint"
-            elif hasattr(neural_net, "sample_worlds_np"):
-                # Autoregressive Joint Sampler (v1.1)
-                samples_k0, ess_ratio = neural_net.sample_worlds_np(
-                    seq_x=seq_x,
-                    static_x=static_x,
-                    free_pool=free_pool_np,
-                    need0=cyc_need0,
-                    n_samples=n,
-                    rng=rng,
-                    temperature=temp,
-                    extra_rank_bias=bid_bias,
-                )
-                props_eval = n
-                backend_name = "neural_ar_joint"
-            else:
-                if hasattr(neural_net, "predict_delta_logits_v2"):
-                    delta_logits = neural_net.predict_delta_logits_v2(canon)
-                    ver_tag = "neural_v2_dp"
-                else:
-                    delta_logits = neural_net.predict_delta_logits(seq_x, static_x)
-                    ver_tag = "neural_v1_dp"
-                if bid_bias is not None:
-                    delta_logits = delta_logits.astype(np.float64) + bid_bias
-
-                sampler_mode = os.environ.get("DOUDIZHU_BELIEF_SAMPLER", "dp").strip().lower()
-                if sampler_mode == "sir":
-                    # Importance resampling ablation: uniform proposals scored by neural sum_r delta_logits[r, k_r]
-                    num_proposals = max(n * 6, 128) if n <= 200 else n * 4
-                    buf = list(pool)
-                    prop_k0 = np.zeros((num_proposals, 15), dtype=np.int32)
-                    lws: list[float] = []
-                    scaled = delta_logits * temp
-                    for pi in range(num_proposals):
-                        rng.shuffle(buf)
-                        for c in buf[:cyc_need0]:
-                            prop_k0[pi, _CODE_TO_RANK[c]] += 1
-                        lw = float(scaled[np.arange(15), prop_k0[pi]].sum())
-                        lws.append(lw)
-                    chosen_idx, ess_ratio = _systematic_resample_indices(lws, n, rng)
-                    samples_k0 = prop_k0[chosen_idx]
-                    props_eval = num_proposals
-                    backend_name = f"{ver_tag}_sir"
-                else:
-                    # Default: Exact Backward-DP sampler (100% ESS within model posterior)
-                    samples_k0, ess_ratio = exact_dp_sample_np(
-                        delta_logits=delta_logits,
-                        free_pool=free_pool_np,
-                        need0=cyc_need0,
-                        n_samples=n,
-                        rng=rng,
-                        temperature=temp,
-                    )
-                    props_eval = n
-                    backend_name = ver_tag
+            # Autoregressive joint sampler (high-to-low rank order, exact hard constraints).
+            samples_k0, ess_ratio = neural_net.sample_worlds_v2_np(
+                canon=canon,
+                n_samples=n,
+                rng=rng,
+                temperature=temp,
+                extra_rank_bias=bid_bias,
+            )
+            props_eval = n
+            backend_name = "neural_transformer_ar"
 
             worlds = []
             for i_w in range(n):

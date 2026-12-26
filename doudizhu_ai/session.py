@@ -18,7 +18,6 @@ from doudizhu_ai.cards import (
     CARD_TO_STR,
     FULL_DECK_COUNTS,
     TYPE_15_WRONG,
-    classify_move,
     compute_unseen_cards,
     format_cards,
     format_compact,

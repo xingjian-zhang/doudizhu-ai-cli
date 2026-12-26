@@ -34,7 +34,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from doudizhu_ai.belief import sample_determinizations
-from doudizhu_ai.cards import FULL_DECK, legal_actions
+from doudizhu_ai.cards import legal_actions
 from doudizhu_ai.endgame import solve_perfect_endgame
 from doudizhu_ai.models import ModelRegistry, encode_obs_resnet
 from doudizhu_ai.search import _endgame_landlord_score_to_player_score, _select_top_k_candidates

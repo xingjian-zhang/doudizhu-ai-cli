@@ -24,16 +24,475 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from doudizhu_ai.belief_ar import AR_ORDER, _AR_ORDER_NP, _LGAMMA_NP, _NEG_INF, _log_comb_torch
-from doudizhu_ai.belief_ar_v2 import SEQ_IN_CHANNELS_V2, _LGAMMA_F32
-from doudizhu_ai.belief_ar_v3 import (
-    RANK_IN_CHANNELS_V3,
-    _layernorm_2d_np,
-    build_features_v3_single_np,
+from doudizhu_ai.belief_net import (
+    GLOBAL_FEATURES_DIM,
+    SEQ_IN_CHANNELS,
+    _SLOT_ACTOR_REL,
+    _STRICT_ABOVE_NONJOKER_NP,
+    _STRICT_ABOVE_NP,
+    _conv1d_k3_np,
+    _layernorm_np,
+    build_features_batch_torch,
+    build_features_single_np,
 )
-from doudizhu_ai.belief_ar_v4 import RankHistoryCrossAttentionBlock
-from doudizhu_ai.belief_net import GLOBAL_FEATURES_DIM, _conv1d_k3_np, _layernorm_np
-from doudizhu_ai.belief_transformer import _run_cross_attn_np
+
+# ---------------------------------------------------------------------------
+# Helpers inlined from the earlier belief architectures (now removed).
+# ---------------------------------------------------------------------------
+
+# --- inlined from belief_ar ---
+_LGAMMA_NP = np.array([math.lgamma(n + 1) for n in range(56)], dtype=np.float64)
+
+
+# --- inlined from belief_ar ---
+AR_ORDER: tuple[int, ...] = tuple(range(14, -1, -1))
+
+
+# --- inlined from belief_ar ---
+_AR_ORDER_NP = np.array(AR_ORDER, dtype=np.int32)
+
+
+# --- inlined from belief_ar ---
+_NEG_INF = -1e9
+
+
+# --- inlined from belief_ar ---
+def _log_comb_torch(n: torch.Tensor, k: torch.Tensor, lgamma_tab: torch.Tensor) -> torch.Tensor:
+    n_s = torch.clamp(n, 0, 55)
+    k_s = torch.clamp(k, 0, 55)
+    nk_s = torch.clamp(n - k, 0, 55)
+    return lgamma_tab[n_s] - lgamma_tab[k_s] - lgamma_tab[nk_s]
+
+
+# --- inlined from belief_ar_v2 ---
+_LGAMMA_F32 = _LGAMMA_NP.astype(np.float32)
+
+
+# --- inlined from belief_ar_v2 ---
+SEQ_IN_CHANNELS_V2 = SEQ_IN_CHANNELS + 3  # 40
+
+
+# --- inlined from belief_ar_v2 ---
+def add_urgency_channels_single_np(
+    seat: int,
+    seq32: np.ndarray,       # (32, 15) int32
+    cards_left: np.ndarray,  # (3,) int32
+    seq_x: np.ndarray,       # (37, 32) float32
+) -> np.ndarray:
+    """Append 3 exact per-step reconstructed card-count urgency channels -> `(40, 32)`."""
+    opp0 = (seat + 1) % 3
+    opp1 = (seat + 2) % 3
+    cl = np.array([int(cards_left[seat]), int(cards_left[opp0]), int(cards_left[opp1])], dtype=np.int32)
+    step_sums = seq32.sum(axis=1)
+    nz = np.nonzero(step_sums > 0)[0]
+    t_max = int(nz[-1]) if len(nz) > 0 else -1
+
+    # Reconstruct cards_left BEFORE each step t by walking newest -> oldest (t = 0..t_max)
+    cl_before = np.zeros((32, 3), dtype=np.float32)
+    cur_cl = cl.copy()
+    for t in range(t_max + 1):
+        a = int(_SLOT_ACTOR_REL[t])
+        cur_cl[a] += int(step_sums[t])
+        cl_before[t] = cur_cl.astype(np.float32) * (1.0 / 20.0)
+
+    # Track cur_actor chronologically (t_max -> 0) to get rival_cards_left_at_t
+    urg = np.zeros((3, 32), dtype=np.float32)
+    cur_actor = -1
+    passes = 0
+    for t in range(t_max, -1, -1):
+        a = int(_SLOT_ACTOR_REL[t])
+        mc = int(step_sums[t])
+        o1 = (a + 1) % 3
+        o2 = (a + 2) % 3
+        urg[0, t] = cl_before[t, a]
+        urg[1, t] = cl_before[t, cur_actor] if cur_actor != -1 else 0.0
+        urg[2, t] = min(cl_before[t, o1], cl_before[t, o2])
+        if mc > 0:
+            cur_actor = a
+            passes = 0
+        else:
+            passes += 1
+            if passes >= 2:
+                cur_actor = -1
+                passes = 0
+
+    return np.concatenate([seq_x, urg], axis=0)
+
+
+# --- inlined from belief_ar_v2 ---
+def build_features_v2_single_np(
+    seat: int,
+    my_hand: np.ndarray,
+    played: np.ndarray,
+    bottom: np.ndarray,
+    seq32: np.ndarray,
+    cards_left: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int]:
+    """Return `(seq_x40 [40,32], rank_x [30,15], glob_x [22], free_pool [15], need0, need1)`."""
+    seq_x37, static_x, free_pool, need0, need1 = build_features_single_np(
+        seat, my_hand, played, bottom, seq32, cards_left
+    )
+    seq_x40 = add_urgency_channels_single_np(seat, seq32, cards_left, seq_x37)
+    rank_x = np.ascontiguousarray(static_x[:450].reshape(15, 30).T, dtype=np.float32)
+    glob_x = np.ascontiguousarray(static_x[450:], dtype=np.float32)
+    return seq_x40, rank_x, glob_x, free_pool, need0, need1
+
+
+# --- inlined from belief_ar_v3 ---
+def _tactical_rank_extra_single_np(
+    seat: int,
+    seq32: np.ndarray,       # (32, 15) int32
+    cards_left: np.ndarray,  # (3,) int32
+) -> np.ndarray:
+    """Compute 12 tactical per-rank channels `(12, 15)` from seq32 + reconstructed urgency."""
+    opp0 = (seat + 1) % 3
+    opp1 = (seat + 2) % 3
+    teams = (1 if seat == 0 else 0, 1 if opp0 == 0 else 0, 1 if opp1 == 0 else 0)
+    cl = np.array([int(cards_left[seat]), int(cards_left[opp0]), int(cards_left[opp1])], dtype=np.int32)
+
+    step_sums = seq32.sum(axis=1)
+    nz = np.nonzero(step_sums > 0)[0]
+    t_max = int(nz[-1]) if len(nz) > 0 else -1
+
+    # Reconstruct exact cards_left BEFORE each step t
+    cl_before = np.zeros((32, 3), dtype=np.float32)
+    cur_cl = cl.copy()
+    for t in range(t_max + 1):
+        a = int(_SLOT_ACTOR_REL[t])
+        cur_cl[a] += int(step_sums[t])
+        cl_before[t] = cur_cl.astype(np.float32)
+
+    # Channels:
+    # 0,1: played_single[opp0, opp1]
+    # 2,3: played_pair[opp0, opp1]
+    # 4,5: played_triple_bomb[opp0, opp1]
+    # 6,7: played_chain[opp0, opp1]
+    # 8,9: urg_pass_single_above[opp0, opp1]
+    # 10,11: urg_pass_pair_above[opp0, opp1]
+    extra = np.zeros((12, 15), dtype=np.float32)
+    cur_move = np.zeros(15, dtype=np.int32)
+    cur_actor = -1
+    passes = 0
+
+    for t in range(t_max, -1, -1):
+        a = int(_SLOT_ACTOR_REL[t])
+        m = seq32[t]
+        mc = int(step_sums[t])
+        if mc > 0:
+            if a in (1, 2):
+                oi = a - 1
+                m_max = int(m.max())
+                n_ranks = int((m > 0).sum())
+                if mc == 1:
+                    r0 = int(np.argmax(m))
+                    extra[0 + oi, r0] += 1.0 / 3.0
+                elif mc == 2 and m_max == 2:
+                    r0 = int(np.argmax(m))
+                    extra[2 + oi, r0] += 1.0 / 3.0
+                if m_max >= 3:
+                    extra[4 + oi] += (m >= 3).astype(np.float32) * (1.0 / 2.0)
+                if n_ranks >= 3:
+                    extra[6 + oi] += (m > 0).astype(np.float32) * (1.0 / 3.0)
+            cur_move = m
+            cur_actor = a
+            passes = 0
+        else:
+            if cur_actor != -1 and teams[a] != teams[cur_actor] and a in (1, 2):
+                oi = a - 1
+                rival_cl = max(1.0, float(cl_before[t, cur_actor]))
+                urg_w = min(1.0, 2.0 / rival_cl)  # 1.0 at <=2 cards, 0.5 at 4, 0.2 at 10, 0.1 at 20
+                cm_sum = int(cur_move.sum())
+                cm_max = int(cur_move.max())
+                if cm_sum == 1:
+                    r0 = int(np.argmax(cur_move))
+                    extra[8 + oi] = np.maximum(extra[8 + oi], _STRICT_ABOVE_NP[r0] * urg_w)
+                elif cm_sum == 2 and cm_max == 2:
+                    r0 = int(np.argmax(cur_move))
+                    extra[10 + oi] = np.maximum(extra[10 + oi], _STRICT_ABOVE_NONJOKER_NP[r0] * urg_w)
+            passes += 1
+            if passes >= 2:
+                cur_move = np.zeros(15, dtype=np.int32)
+                cur_actor = -1
+                passes = 0
+
+    np.clip(extra[:8], 0.0, 1.0, out=extra[:8])
+    return extra
+
+
+# --- inlined from belief_ar_v3 ---
+def build_features_v3_single_np(
+    seat: int,
+    my_hand: np.ndarray,
+    played: np.ndarray,
+    bottom: np.ndarray,
+    seq32: np.ndarray,
+    cards_left: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int]:
+    """Return `(seq_x40 [40,32], rank_x42 [42,15], glob_x [22], free_pool [15], need0, need1)`."""
+    seq_x40, rank_x30, glob_x, free_pool, need0, need1 = build_features_v2_single_np(
+        seat, my_hand, played, bottom, seq32, cards_left
+    )
+    extra = _tactical_rank_extra_single_np(seat, seq32, cards_left)
+    rank_x42 = np.ascontiguousarray(np.concatenate([rank_x30, extra], axis=0), dtype=np.float32)
+    return seq_x40, rank_x42, glob_x, free_pool, need0, need1
+
+
+# --- inlined from belief_ar_v3 ---
+def _layernorm_2d_np(x: np.ndarray, w: np.ndarray, b: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+    mean = x.mean(axis=-1, keepdims=True)
+    xc = x - mean
+    var = (xc * xc).mean(axis=-1, keepdims=True)
+    return xc * (w / np.sqrt(var + eps)) + b
+
+
+# --- inlined from belief_ar_v3 ---
+RANK_IN_CHANNELS_V3 = 42  # 30 base + 8 move-type + 4 urgency-pass
+
+
+# --- inlined from belief_ar_v4 ---
+class RankHistoryCrossAttentionBlock(nn.Module):
+    """4-Head Pre-LN Cross-Attention: 15 rank queries attend directly to 32 valid history tokens."""
+
+    def __init__(self, d_model: int = 64, d_kv_in: int = 72, n_heads: int = 4, dropout: float = 0.08) -> None:
+        super().__init__()
+        assert d_model % n_heads == 0
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.d_head = d_model // n_heads
+
+        self.ln_q = nn.LayerNorm(d_model)
+        self.ln_kv = nn.LayerNorm(d_kv_in)
+        self.q_proj = nn.Linear(d_model, d_model)
+        self.kv_proj = nn.Linear(d_kv_in, 2 * d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.drop = nn.Dropout(dropout)
+
+    def forward(
+        self,
+        rank_seq: torch.Tensor,   # (B, 15, d_model)
+        hist_seq: torch.Tensor,   # (B, 32, d_kv_in)
+        valid_mask: torch.Tensor, # (B, 32) bool, True for non-padding steps
+    ) -> torch.Tensor:
+        B, R, D = rank_seq.shape
+        T = hist_seq.shape[1]
+        q = self.q_proj(self.ln_q(rank_seq)).view(B, R, self.n_heads, self.d_head).transpose(1, 2)
+        kv = self.kv_proj(self.ln_kv(hist_seq)).view(B, T, 2, self.n_heads, self.d_head).permute(2, 0, 3, 1, 4)
+        k, v = kv[0], kv[1]  # (B, H, T, Dh)
+
+        scores = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(float(self.d_head)))  # (B, H, 15, 32)
+        # Ensure at least slot 0 is unmasked if history is completely empty
+        safe_mask = valid_mask.clone()
+        safe_mask[:, 0] = True
+        scores = scores.masked_fill(~safe_mask[:, None, None, :], -1e4)
+        attn = torch.softmax(scores, dim=-1)
+        # Zero out contribution if entire history was empty
+        any_valid = valid_mask.any(dim=1).float().view(B, 1, 1, 1)
+        ctx = ((attn * any_valid) @ v).transpose(1, 2).contiguous().view(B, R, D)
+        return rank_seq + self.drop(self.out_proj(ctx))
+
+
+# --- inlined from belief_transformer ---
+def _run_cross_attn_np(
+    rank_seq: np.ndarray,
+    hist_seq: np.ndarray,
+    valid_mask: np.ndarray,
+    n_heads: int,
+    ln_q: tuple[np.ndarray, np.ndarray],
+    ln_kv: tuple[np.ndarray, np.ndarray],
+    q_p: tuple[np.ndarray, np.ndarray],
+    kv_p: tuple[np.ndarray, np.ndarray],
+    out_p: tuple[np.ndarray, np.ndarray],
+) -> np.ndarray:
+    R, D = rank_seq.shape
+    T = hist_seq.shape[0]
+    Dh = D // n_heads
+    if np.any(valid_mask):
+        qn = _layernorm_2d_np(rank_seq, *ln_q)
+        kvn = _layernorm_2d_np(hist_seq, *ln_kv)
+        q = (qn @ q_p[0] + q_p[1]).reshape(R, n_heads, Dh).transpose(1, 0, 2)
+        kv = (kvn @ kv_p[0] + kv_p[1]).reshape(T, 2, n_heads, Dh)
+        k = kv[:, 0].transpose(1, 0, 2)
+        v = kv[:, 1].transpose(1, 0, 2)
+        sc = np.matmul(q, k.transpose(0, 2, 1)) * np.float32(1.0 / math.sqrt(float(Dh)))
+        sc = np.where(valid_mask[None, None, :], sc, np.float32(-1e4))
+        sc -= sc.max(axis=-1, keepdims=True)
+        att = np.exp(sc)
+        att /= att.sum(axis=-1, keepdims=True)
+        ctx = np.matmul(att, v).transpose(1, 0, 2).reshape(R, D)
+        return rank_seq + (ctx @ out_p[0] + out_p[1])
+    return rank_seq + out_p[1]
+
+
+# --- inlined from belief_ar_v2 ---
+def build_features_v2_batch_torch(
+    seat: torch.Tensor,
+    my_hand: torch.Tensor,
+    played: torch.Tensor,
+    bottom: torch.Tensor,
+    seq32: torch.Tensor,
+    cards_left: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Vectorized GPU/CPU batch feature builder matching `build_features_v2_single_np` bit-for-bit."""
+    seq_x37, static_x, free_pool, need0, need1 = build_features_batch_torch(
+        seat, my_hand, played, bottom, seq32, cards_left
+    )
+    dev = seat.device
+    B = seat.shape[0]
+    b_idx = torch.arange(B, device=dev)
+    opp0 = (seat + 1) % 3
+    opp1 = (seat + 2) % 3
+
+    step_sums = seq32.sum(dim=2)  # (B, 32)
+    t_grid = torch.arange(32, device=dev, dtype=torch.long).unsqueeze(0)
+    t_max = torch.where(step_sums > 0, t_grid, torch.full_like(step_sums, -1)).max(dim=1).values
+
+    # Walk newest -> oldest to reconstruct cards_left before step t
+    cur_cl = torch.stack(
+        [cards_left[b_idx, seat], cards_left[b_idx, opp0], cards_left[b_idx, opp1]], dim=1
+    ).float()  # (B, 3)
+    cl_before = torch.zeros((B, 32, 3), device=dev, dtype=torch.float32)
+    for t in range(32):
+        a = int(_SLOT_ACTOR_REL[t])
+        is_val = (t <= t_max).float()
+        cur_cl[:, a] = cur_cl[:, a] + step_sums[:, t].float() * is_val
+        cl_before[:, t, :] = cur_cl * (1.0 / 20.0) * is_val.unsqueeze(1)
+
+    # Chronological pass to record actor/rival/other_min urgency channels
+    urg = torch.zeros((B, 3, 32), device=dev, dtype=torch.float32)
+    cur_actor = torch.full((B,), -1, device=dev, dtype=torch.long)
+    passes = torch.zeros(B, device=dev, dtype=torch.long)
+    for t in range(31, -1, -1):
+        a = int(_SLOT_ACTOR_REL[t])
+        o1 = (a + 1) % 3
+        o2 = (a + 2) % 3
+        is_val = t <= t_max
+        mc = step_sums[:, t]
+        non_empty = is_val & (mc > 0)
+        is_pass = is_val & (mc == 0)
+
+        has_cur = is_val & (cur_actor != -1)
+        safe_ca = torch.clamp(cur_actor, min=0)
+        rival_cl = cl_before[b_idx, t, safe_ca]
+
+        urg[:, 0, t] = torch.where(is_val, cl_before[:, t, a], torch.zeros_like(rival_cl))
+        urg[:, 1, t] = torch.where(has_cur, rival_cl, torch.zeros_like(rival_cl))
+        urg[:, 2, t] = torch.where(
+            is_val, torch.minimum(cl_before[:, t, o1], cl_before[:, t, o2]), torch.zeros_like(rival_cl)
+        )
+
+        new_passes = torch.where(is_pass, passes + 1, passes)
+        reset = is_pass & (new_passes >= 2)
+        cur_actor = torch.where(
+            non_empty,
+            torch.full_like(cur_actor, a),
+            torch.where(reset, torch.full_like(cur_actor, -1), cur_actor),
+        )
+        passes = torch.where(non_empty | reset, torch.zeros_like(passes), new_passes)
+
+    seq_x40 = torch.cat([seq_x37, urg], dim=1)  # (B, 40, 32)
+    rank_x = static_x[:, :450].view(B, 15, 30).transpose(1, 2).contiguous()  # (B, 30, 15)
+    glob_x = static_x[:, 450:].contiguous()  # (B, 22)
+    return seq_x40, rank_x, glob_x, free_pool, need0, need1
+
+
+# --- inlined from belief_ar_v3 ---
+def build_features_v3_batch_torch(
+    seat: torch.Tensor,
+    my_hand: torch.Tensor,
+    played: torch.Tensor,
+    bottom: torch.Tensor,
+    seq32: torch.Tensor,
+    cards_left: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Vectorized GPU/CPU batch feature builder matching `build_features_v3_single_np` bit-for-bit."""
+    seq_x40, rank_x30, glob_x, free_pool, need0, need1 = build_features_v2_batch_torch(
+        seat, my_hand, played, bottom, seq32, cards_left
+    )
+    dev = seat.device
+    B = seat.shape[0]
+    b_idx = torch.arange(B, device=dev)
+    opp0 = (seat + 1) % 3
+    opp1 = (seat + 2) % 3
+    teams = torch.stack([(seat == 0), (opp0 == 0), (opp1 == 0)], dim=1)  # (B, 3)
+
+    strict_above = torch.tensor(_STRICT_ABOVE_NP, device=dev, dtype=torch.float32)
+    strict_above_nj = torch.tensor(_STRICT_ABOVE_NONJOKER_NP, device=dev, dtype=torch.float32)
+
+    step_sums = seq32.sum(dim=2)  # (B, 32)
+    t_grid = torch.arange(32, device=dev, dtype=torch.long).unsqueeze(0)
+    t_max = torch.where(step_sums > 0, t_grid, torch.full_like(step_sums, -1)).max(dim=1).values
+
+    cur_cl = torch.stack(
+        [cards_left[b_idx, seat], cards_left[b_idx, opp0], cards_left[b_idx, opp1]], dim=1
+    ).float()
+    cl_before = torch.zeros((B, 32, 3), device=dev, dtype=torch.float32)
+    for t in range(32):
+        a = int(_SLOT_ACTOR_REL[t])
+        is_val = (t <= t_max).float()
+        cur_cl[:, a] = cur_cl[:, a] + step_sums[:, t].float() * is_val
+        cl_before[:, t, :] = cur_cl * is_val.unsqueeze(1)
+
+    extra = torch.zeros((B, 12, 15), device=dev, dtype=torch.float32)
+    cur_move = torch.zeros((B, 15), device=dev, dtype=torch.long)
+    cur_actor = torch.full((B,), -1, device=dev, dtype=torch.long)
+    passes = torch.zeros(B, device=dev, dtype=torch.long)
+    zeros_15 = torch.zeros((B, 15), device=dev, dtype=torch.long)
+
+    for t in range(31, -1, -1):
+        a = int(_SLOT_ACTOR_REL[t])
+        is_val = t <= t_max
+        m = seq32[:, t, :]
+        mc = step_sums[:, t]
+        non_empty = is_val & (mc > 0)
+        is_pass = is_val & (mc == 0)
+
+        if a in (1, 2):
+            oi = a - 1
+            m_max, m_arg = m.max(dim=1)
+            n_ranks = (m > 0).sum(dim=1)
+            is_s = non_empty & (mc == 1)
+            is_p = non_empty & (mc == 2) & (m_max == 2)
+            is_tb = non_empty & (m_max >= 3)
+            is_ch = non_empty & (n_ranks >= 3)
+
+            m_oh = F.one_hot(m_arg, num_classes=15).float()
+            extra[:, 0 + oi, :] = extra[:, 0 + oi, :] + m_oh * (is_s.float().unsqueeze(1) * (1.0 / 3.0))
+            extra[:, 2 + oi, :] = extra[:, 2 + oi, :] + m_oh * (is_p.float().unsqueeze(1) * (1.0 / 3.0))
+            extra[:, 4 + oi, :] = extra[:, 4 + oi, :] + (m >= 3).float() * (is_tb.float().unsqueeze(1) * 0.5)
+            extra[:, 6 + oi, :] = extra[:, 6 + oi, :] + (m > 0).float() * (is_ch.float().unsqueeze(1) * (1.0 / 3.0))
+
+            # Urgency-weighted enemy pass cutoffs
+            has_cur = is_pass & (cur_actor != -1)
+            safe_ca = torch.clamp(cur_actor, min=0)
+            is_enemy_pass = has_cur & (teams[:, a] != teams[b_idx, safe_ca])
+            rival_cl = torch.clamp(cl_before[b_idx, t, safe_ca], min=1.0)
+            urg_w = torch.clamp(2.0 / rival_cl, max=1.0)
+            cm_sum = cur_move.sum(dim=1)
+            cm_max, cm_arg = cur_move.max(dim=1)
+            ep_s = is_enemy_pass & (cm_sum == 1)
+            ep_p = is_enemy_pass & (cm_sum == 2) & (cm_max == 2)
+            extra[:, 8 + oi, :] = torch.maximum(
+                extra[:, 8 + oi, :], strict_above[cm_arg] * (ep_s.float() * urg_w).unsqueeze(1)
+            )
+            extra[:, 10 + oi, :] = torch.maximum(
+                extra[:, 10 + oi, :], strict_above_nj[cm_arg] * (ep_p.float() * urg_w).unsqueeze(1)
+            )
+
+        ne_col = non_empty.unsqueeze(1)
+        new_passes = torch.where(is_pass, passes + 1, passes)
+        reset = is_pass & (new_passes >= 2)
+        cur_move = torch.where(ne_col, m, torch.where(reset.unsqueeze(1), zeros_15, cur_move))
+        cur_actor = torch.where(
+            non_empty,
+            torch.full_like(cur_actor, a),
+            torch.where(reset, torch.full_like(cur_actor, -1), cur_actor),
+        )
+        passes = torch.where(non_empty | reset, torch.zeros_like(passes), new_passes)
+
+    extra_clamped = torch.cat([torch.clamp(extra[:, :8, :], 0.0, 1.0), extra[:, 8:, :]], dim=1)
+    rank_x42 = torch.cat([rank_x30, extra_clamped], dim=1)
+    return seq_x40, rank_x42, glob_x, free_pool, need0, need1
+
 
 _SQRT_2_OVER_PI = math.sqrt(2.0 / math.pi)
 

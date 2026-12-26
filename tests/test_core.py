@@ -24,8 +24,8 @@ from doudizhu_ai.cards import (
     legal_actions,
     parse_cards,
 )
-from doudizhu_ai.models import ModelRegistry, encode_obs_adp, encode_obs_resnet
-from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
+from doudizhu_ai.models import ModelRegistry, encode_obs_resnet
+from doudizhu_ai.state import POSITIONS, GameState, classic_terminal_score
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLI_BIN = REPO_ROOT / "bin" / "doudizhu-ai"

@@ -9,7 +9,6 @@ and optimizes combined sharp+broad listwise soft-target KL divergence + value MS
 from __future__ import annotations
 
 import argparse
-import copy
 import glob
 import json
 import math
