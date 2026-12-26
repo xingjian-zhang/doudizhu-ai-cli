@@ -141,25 +141,27 @@ Each line returns:
 ```
 
 ### 6. Stateful Interactive Mode (`interactive`) — Vision/GUI Agents & Humans
-Maintains the full game state (hand, played cards, remaining counts, card counter, bombs, spring flags, undo stack) inside Python so each turn only takes the other two players' moves and prints a single crisp line (`PLAY <cards>` or `PASS`). Models are preloaded once at startup and the default search budget is **`1.0s`** (`0.5s`–`1.0s` recommended for fast turnaround):
+Maintains the full game state (hand, played cards, remaining counts, card counter, bombs, spring flags, win-rate history, and undo stack) inside Python so each turn only takes the other two players' moves and prints a crisp single line with **real-time win rate, turn-over-turn delta, progress bar, and telemetry** (ANSI colors auto-enable on a TTY; pass `--plain` for bare `PLAY <cards>` only):
 
 ```bash
 ./bin/doudizhu-ai interactive --budget 1.0
+# Or ultra-minimal output for strict parsers:
+./bin/doudizhu-ai interactive --budget 1.0 --plain
 ```
 
 Example session:
 ```text
 READY budget=1s workers=4 (type 'help' for commands)
 > new landlord 33445566778899TTJJ22 JJ2
-PLAY 33445566778899
+PLAY 3344556677   WP 83.3%  [████████░░]  pimc · 6w · 501ms
 > pass pass
-PLAY TT
-> QQ pass
-PLAY 22
+PLAY 8899TTJJ   WP 92.3% (+9.0% ▲)  [█████████░]  pimc · 13w · 525ms
 > status
-POS: landlord | need: down up | BUDGET: 1s | BOMBS: 0
-LEFT: L=2 D=17 U=15 | LAST: landlord 22 | HAND(2): JJ
-UNSEEN(32): 33445566778899TTJJQQKKKKAAAA22XD
+POS: landlord | need: down up | BUDGET: 1s | BOMBS: 0 | WP: 92.3% (+9.0% ▲)
+TREND: ▇█  (83% -> 92%)
+LEFT: L=2 D=17 U=17 | LAST: landlord 8899TTJJ | HAND(2): 22
+UNSEEN(34): 33445566778899TTJJQQQQKKKKAAAA22XD
+> wp
 > undo
 > me JJ
 > rethink 5.0
@@ -172,8 +174,9 @@ Useful commands inside `interactive`:
 - `<move1> <move2>` (or one move at a time) — record the other two players' moves in turn order (`pass`/`p`/`-`/`0`/`过`/`不要` for pass); invalid moves, missed passes, or deck overflows are atomically rejected without corrupting state
 - `me <cards|pass>` — override the engine's last auto-applied move (or play manually)
 - `rethink [budget]` / `go [budget]` — re-search the last move (or play now) with a custom time budget
-- `bid [classic|score] <hand17> [first|second|third] [hist...]` — one-line `BID CALL` / `BID ROB` / `BID PASS` / `BID 3`
-- `double [<pos> <hand> [bottom3]]` — one-line `DOUBLE NO` / `DOUBLE 2X` / `DOUBLE 4X`
+- `bid [classic|score] <hand17> [first|second|third] [hist...]` — one-line `BID CALL` / `BID ROB` / `BID PASS` / `BID 3` with live win rate
+- `double [<pos> <hand> [bottom3]]` — one-line `DOUBLE NO` / `DOUBLE 2X` / `DOUBLE 4X` with live win rate
+- `wp [on|off]` / `trend` — show full win-rate sparkline trajectory or toggle inline WP display
 - `undo [n]`, `sync <my_hand> [L=n] [D=n] [U=n] [lead]`, `status`, `budget [sec]`, `verbose [on|off]`, `reset`, `quit`
 
 ### 7. Local Self-Play (`selfplay`)

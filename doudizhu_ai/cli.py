@@ -667,6 +667,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_inter.add_argument("--rollout-policy", choices=["adp", "resnet"], default="adp")
     p_inter.add_argument("--verbose", action="store_true", help="Show extra strategy/telemetry line")
     p_inter.add_argument(
+        "--no-wp",
+        action="store_true",
+        help="Hide real-time win-rate bar & telemetry on PLAY/BID/DOUBLE lines",
+    )
+    p_inter.add_argument(
+        "--no-color",
+        action="store_true",
+        help="Disable ANSI terminal colors",
+    )
+    p_inter.add_argument(
+        "--plain",
+        action="store_true",
+        help="Ultra-minimal output (bare 'PLAY <cards>' only, disables WP bar & colors)",
+    )
+    p_inter.add_argument(
         "--card-format",
         choices=["compact", "spaced"],
         default="compact",
@@ -710,6 +725,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "interactive":
             from doudizhu_ai.session import InteractiveSession, run_interactive_repl
 
+            show_wp = not (args.no_wp or args.plain)
+            use_color = False if (args.no_color or args.plain) else None
             session = InteractiveSession(
                 registry=registry,
                 budget=args.budget,
@@ -718,6 +735,7 @@ def main(argv: list[str] | None = None) -> int:
                 mode=args.mode,
                 rollout_policy=args.rollout_policy,
                 verbose=args.verbose,
+                show_wp=show_wp,
                 card_format=args.card_format,
                 seed=args.seed,
             )
@@ -725,6 +743,7 @@ def main(argv: list[str] | None = None) -> int:
             return run_interactive_repl(
                 session,
                 show_prompt=show_prompt,
+                use_color=use_color,
                 preload=not args.no_preload,
             )
 

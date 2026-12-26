@@ -51,6 +51,18 @@ def _load_endgame_fns() -> tuple[Any, Any] | None:
     except (ImportError, OSError):
         return None
 
+
+def estimate_win_rate_from_resnet(base_score: float) -> float:
+    """Map DouZero_ResNet value output (~[-0.25, +0.25]) to calibrated win probability."""
+    clamped = max(-1.0, min(1.0, float(base_score)))
+    return round(1.0 / (1.0 + math.exp(-12.0 * clamped)), 4)
+
+
+def estimate_win_rate_from_sl(sl_score: float) -> float:
+    """Map SLModel Net2 bidding score to approximate win probability."""
+    clamped = max(-3.0, min(3.0, float(sl_score)))
+    return round(1.0 / (1.0 + math.exp(-2.5 * clamped)), 4)
+
 # ---------------------------------------------------------------------------
 # Persistent spawn-safe ProcessPoolExecutor (Linux + macOS safe with PyTorch)
 # ---------------------------------------------------------------------------
@@ -650,19 +662,35 @@ def search_play(
     # Fast path 1: forced single legal action.
     if len(actions) == 1:
         only_act = sorted(actions[0])
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         act_obj = _format_action_obj(only_act)
+        if len(only_act) == len(state.hand):
+            forced_base = 0.25
+            forced_wp: float | None = 1.0
+            forced_src = "forced_win"
+        else:
+            try:
+                forced_base = float(registry.score_actions_resnet(state, actions)[0][1])
+                forced_wp = estimate_win_rate_from_resnet(forced_base)
+                forced_src = "resnet_est"
+            except Exception:
+                forced_base = 0.0
+                forced_wp = None
+                forced_src = "forced_single_legal"
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "best_action": act_obj,
             "strategy_used": "forced_single_legal",
+            "win_rate": forced_wp,
+            "win_rate_source": forced_src,
             "candidates": [
                 {
                     "cards": act_obj["cards"],
                     "compact": act_obj["compact"],
                     "combo_type": act_obj["combo_type"],
-                    "base_score": 0.0,
-                    "search_adp": 0.0,
-                    "search_wp": None,
+                    "base_score": round(forced_base, 4),
+                    "search_adp": round(forced_base, 4),
+                    "search_wp": forced_wp if forced_src == "forced_win" else None,
+                    "est_wp": forced_wp,
                     "rollouts": 0,
                     "exact_solved": 0,
                 }
@@ -691,6 +719,7 @@ def search_play(
         cands_out = []
         for a, s in scored[: max(top_k, 1)]:
             ao = _format_action_obj(a)
+            est_wp = 1.0 if len(a) == len(state.hand) else estimate_win_rate_from_resnet(s)
             cands_out.append(
                 {
                     "cards": ao["cards"],
@@ -699,13 +728,17 @@ def search_play(
                     "base_score": round(s, 4),
                     "search_adp": round(s, 4),
                     "search_wp": None,
+                    "est_wp": est_wp,
                     "rollouts": 0,
                     "exact_solved": 0,
                 }
             )
+        best_est_wp = cands_out[0]["est_wp"]
         return {
             "best_action": _format_action_obj(best_cards),
             "strategy_used": "base_resnet",
+            "win_rate": best_est_wp,
+            "win_rate_source": "forced_win" if len(best_cards) == len(state.hand) else "resnet_est",
             "candidates": cands_out,
             "stats": {
                 "elapsed_ms": round(elapsed_ms, 2),
@@ -876,6 +909,8 @@ def search_play(
             return {
                 "best_action": _format_action_obj(cands_out[0]["cards"]),
                 "strategy_used": "endgame_exact",
+                "win_rate": cands_out[0]["search_wp"],
+                "win_rate_source": "endgame_exact",
                 "candidates": cands_out,
                 "stats": {
                     "elapsed_ms": round(elapsed_ms, 2),
@@ -906,6 +941,7 @@ def search_play(
         cands_out = []
         for a, s in scored[: max(top_k, 1)]:
             ao = _format_action_obj(a)
+            est_wp = 1.0 if len(a) == len(state.hand) else estimate_win_rate_from_resnet(s)
             cands_out.append(
                 {
                     "cards": ao["cards"],
@@ -914,6 +950,7 @@ def search_play(
                     "base_score": round(s, 4),
                     "search_adp": round(s * resnet_to_adp, 4),
                     "search_wp": None,
+                    "est_wp": est_wp,
                     "rollouts": 0,
                     "exact_solved": 0,
                 }
@@ -921,6 +958,8 @@ def search_play(
         return {
             "best_action": _format_action_obj(cand_actions[0]),
             "strategy_used": "base_resnet",
+            "win_rate": cands_out[0]["est_wp"],
+            "win_rate_source": "forced_win" if len(cand_actions[0]) == len(state.hand) else "resnet_est",
             "candidates": cands_out,
             "stats": {
                 "elapsed_ms": round(elapsed_ms, 2),
@@ -1073,6 +1112,11 @@ def search_play(
         cands_out = []
         for i in range(num_cands):
             ao = _format_action_obj(cand_actions[i])
+            est_wp = (
+                1.0
+                if len(cand_actions[i]) == len(state.hand)
+                else estimate_win_rate_from_resnet(cand_base_scores[i])
+            )
             cands_out.append(
                 {
                     "cards": ao["cards"],
@@ -1081,6 +1125,7 @@ def search_play(
                     "base_score": round(cand_base_scores[i], 4),
                     "search_adp": round(cand_base_scores[i] * resnet_to_adp, 4),
                     "search_wp": None,
+                    "est_wp": est_wp,
                     "rollouts": 0,
                     "exact_solved": 0,
                 }
@@ -1089,6 +1134,8 @@ def search_play(
         return {
             "best_action": _format_action_obj(cands_out[0]["cards"]),
             "strategy_used": "base_resnet",
+            "win_rate": cands_out[0]["est_wp"],
+            "win_rate_source": "resnet_est",
             "candidates": cands_out,
             "stats": {
                 "elapsed_ms": round(elapsed_ms, 2),
@@ -1162,6 +1209,8 @@ def search_play(
     return {
         "best_action": _format_action_obj(cands_out[0]["cards"]),
         "strategy_used": "pimc_rollout",
+        "win_rate": cands_out[0]["search_wp"],
+        "win_rate_source": "pimc_rollout",
         "candidates": cands_out,
         "stats": {
             "elapsed_ms": round(elapsed_ms, 2),
@@ -1522,6 +1571,8 @@ def search_bid(
         return {
             "best_action": chosen,
             "strategy_used": "sl_fast",
+            "win_rate": estimate_win_rate_from_sl(my_sl),
+            "win_rate_source": "sl_est",
             "sl_score": round(my_sl, 4),
             "candidates": cands_out,
             "stats": {
@@ -1639,6 +1690,8 @@ def search_bid(
     return {
         "best_action": best_act,
         "strategy_used": "mc_bid_rollout",
+        "win_rate": cands_out[0]["win_rate"],
+        "win_rate_source": "mc_bid_rollout",
         "sl_score": round(my_sl, 4),
         "candidates": cands_out,
         "stats": {
@@ -1714,6 +1767,8 @@ def search_double(
             "best_action": chosen_name,
             "multiplier": chosen_mult,
             "strategy_used": "fast_heuristic",
+            "win_rate": estimate_win_rate_from_resnet(proxy_ev),
+            "win_rate_source": "resnet_est",
             "candidates": cands_out,
             "stats": {
                 "elapsed_ms": round(elapsed_ms, 2),
@@ -1721,7 +1776,7 @@ def search_double(
                 "worlds_evaluated": 0,
                 "base_ev": round(proxy_ev, 4),
                 "base_se": None,
-                "win_rate": None,
+                "win_rate": estimate_win_rate_from_resnet(proxy_ev),
                 "belief": {},
             },
         }
@@ -1873,6 +1928,8 @@ def search_double(
         "best_action": chosen_name,
         "multiplier": chosen_mult,
         "strategy_used": "mc_double_rollout",
+        "win_rate": round(win_rate, 4),
+        "win_rate_source": "mc_double_rollout",
         "candidates": cands_out,
         "stats": {
             "elapsed_ms": round(elapsed_ms, 2),

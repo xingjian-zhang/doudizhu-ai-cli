@@ -85,6 +85,7 @@ def _mock_double_fn(state: GameState, **kwargs: Any) -> dict[str, Any]:
 
 
 def _make_session(**kwargs: Any) -> InteractiveSession:
+    kwargs.setdefault("show_wp", False)
     return InteractiveSession(
         registry=ModelRegistry(),
         budget=0.5,
@@ -128,7 +129,7 @@ def test_landlord_full_turn_cycle_and_undo():
     assert sess._state is not None
     assert sess._state.cards_left == {"landlord": 19, "landlord_down": 17, "landlord_up": 17}
 
-    # Other two players: down passes, up plays 5 -> landlord responds with 4? No, beats 5 -> plays 6!
+    # Other two players: down passes, up plays 5 -> landlord responds with 6
     lines, _ = sess.handle_line("pass 5")
     assert lines == ["PLAY 6"]
     assert sess._state.cards_left == {"landlord": 18, "landlord_down": 17, "landlord_up": 16}
@@ -182,7 +183,7 @@ def test_atomic_error_rejection_prevents_state_corruption():
     assert lines[0].startswith("ERR")
     assert (dict(sess._state.cards_left), list(sess._state.action_seq)) == snap_before
 
-    # 2) Deck overflow (landlord already holds two 2s; down cannot play three 2s)
+    # 2) Deck overflow (landlord already holds two 2s; down cannot play four 2s)
     lines, _ = sess.handle_line("2222 pass")
     assert lines[0].startswith("ERR")
     assert "not available in unseen deck" in lines[0]
@@ -225,22 +226,71 @@ def test_me_override_rethink_sync_status_bid_double_reset():
     assert lines[0] == "PLAY 3"
     assert "mock_b4" in lines[1]
 
-    # Status shows POS, LEFT, UNSEEN
+    # Status shows POS, TREND, LEFT, UNSEEN
     lines, _ = sess.handle_line("status")
-    assert len(lines) == 3
+    assert len(lines) == 4
     assert "POS: landlord" in lines[0]
-    assert "LEFT: L=19 D=17 U=17" in lines[1]
-    assert "UNSEEN(34):" in lines[2]
+    assert "WP: 60.0%" in lines[0]
+    assert lines[1].startswith("TREND:")
+    assert "LEFT: L=19 D=17 U=17" in lines[2]
+    assert "UNSEEN(34):" in lines[3]
 
     # Sync emergency hand & count correction
     lines, _ = sess.handle_line("sync 445566 D=10 U=12")
     assert lines[0].startswith("OK sync | L=6 D=10 U=12 | HAND(6): 445566")
 
-    # Budget / verbose / reset
+    # Budget / verbose / wp / reset
     assert sess.handle_line("budget 0.5")[0] == ["OK budget=0.5s"]
     assert sess.handle_line("verbose off")[0] == ["OK verbose=off"]
+    assert sess.handle_line("wp on")[0] == ["OK wp=on"]
     assert sess.handle_line("reset")[0] == ["OK reset"]
     assert not sess.active
+
+
+def test_fancy_win_rate_delta_bar_and_sparkline():
+    wp_seq = iter([0.55, 0.72, 0.48])
+
+    def _varying_wp_play(state: GameState, registry: ModelRegistry, **kwargs: Any) -> dict[str, Any]:
+        res = _deterministic_play_fn(state, registry, **kwargs)
+        wp_val = next(wp_seq)
+        res["win_rate"] = wp_val
+        res["win_rate_source"] = "pimc_rollout"
+        res["candidates"][0]["search_wp"] = wp_val
+        return res
+
+    sess = InteractiveSession(
+        registry=ModelRegistry(),
+        budget=1.0,
+        show_wp=True,
+        use_color=False,
+        play_fn=_varying_wp_play,
+    )
+    # Turn 1: 55.0% (no delta yet)
+    lines, _ = sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")
+    assert lines[0].startswith("PLAY 3   WP 55.0%  [")
+    assert "▲" not in lines[0] and "▼" not in lines[0]
+
+    # Turn 2: 72.0% (+17.0% ▲)
+    lines, _ = sess.handle_line("pass pass")
+    assert "WP 72.0% (+17.0% ▲)" in lines[0]
+
+    # Turn 3: 48.0% (-24.0% ▼)
+    lines, _ = sess.handle_line("pass pass")
+    assert "WP 48.0% (-24.0% ▼)" in lines[0]
+
+    # `trend` / `wp` shows full sparkline history
+    lines, _ = sess.handle_line("trend")
+    assert "WP 48.0% (-24.0% ▼)" in lines[0]
+    assert lines[1].startswith("TREND: ")
+    assert "(55% -> 72% -> 48%)" in lines[1]
+
+    # `undo` reverts wp_history cleanly back to 2 turns
+    sess.handle_line("undo")
+    assert sess._state is not None
+    assert sess._state.wp_history == [0.55, 0.72]
+
+    # `wp off` switches back to minimal output
+    assert sess.handle_line("wp off")[0] == ["OK wp=off"]
 
 
 def test_real_subprocess_interactive_end_to_end():
@@ -251,6 +301,7 @@ def test_real_subprocess_interactive_end_to_end():
             "new landlord 33445566778899TTJJ22 JJ2",
             "pass pass",
             "status",
+            "wp",
             "undo",
             "quit",
         ]
@@ -267,10 +318,24 @@ def test_real_subprocess_interactive_end_to_end():
     assert proc.returncode == 0, f"stderr={proc.stderr!r}\nstdout={proc.stdout!r}"
     out_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
     assert out_lines[0].startswith("READY budget=0s")
-    assert out_lines[1].startswith("BID ")
-    assert out_lines[2].startswith("PLAY ")
-    assert out_lines[3].startswith("PLAY ")
-    assert any(ln.startswith("POS: landlord") for ln in out_lines)
+    assert out_lines[1].startswith("BID ") and "WP ~" in out_lines[1]
+    assert out_lines[2].startswith("PLAY ") and "WP ~" in out_lines[2]
+    assert out_lines[3].startswith("PLAY ") and "WP ~" in out_lines[3]
+    assert any(ln.startswith("POS: landlord") and "WP:" in ln for ln in out_lines)
+    assert any(ln.startswith("TREND:") for ln in out_lines)
     assert any(ln.startswith("UNSEEN(") for ln in out_lines)
     assert any(ln.startswith("OK undo 1") for ln in out_lines)
     assert out_lines[-1] == "BYE"
+
+    # Also verify `--plain` emits bare `PLAY <cards>` with zero WP decoration
+    proc_plain = subprocess.run(
+        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload", "--plain"],
+        input="new landlord 33445566778899TTJJ22 JJ2\nquit\n",
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_plain.returncode == 0
+    plain_lines = [ln.strip() for ln in proc_plain.stdout.splitlines() if ln.strip()]
+    assert plain_lines[1].startswith("PLAY ") and "WP" not in plain_lines[1]

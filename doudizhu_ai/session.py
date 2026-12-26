@@ -168,6 +168,133 @@ def _remove_cards(hand: list[int], move: list[int]) -> list[int]:
     return out
 
 
+import math
+
+_SPARK_CHARS = "▁▂▃▄▅▆▇█"
+
+_ANSI_RESET = "\033[0m"
+_ANSI_BOLD = "\033[1m"
+_ANSI_DIM = "\033[2m"
+_ANSI_RED = "\033[31m"
+_ANSI_GREEN = "\033[32m"
+_ANSI_YELLOW = "\033[33m"
+_ANSI_CYAN = "\033[36m"
+_ANSI_BOLD_CYAN = "\033[1;36m"
+_ANSI_BOLD_GREEN = "\033[1;32m"
+_ANSI_BOLD_YELLOW = "\033[1;33m"
+_ANSI_BOLD_RED = "\033[1;31m"
+_ANSI_MAGENTA = "\033[35m"
+
+
+def _style(text: str, code: str, use_color: bool) -> str:
+    if not use_color or not code:
+        return text
+    return f"{code}{text}{_ANSI_RESET}"
+
+
+def _wp_color(wp: float) -> str:
+    if wp >= 0.60:
+        return _ANSI_BOLD_GREEN
+    if wp >= 0.40:
+        return _ANSI_BOLD_YELLOW
+    return _ANSI_BOLD_RED
+
+
+def _render_wp_bar(wp: float, width: int = 10, use_color: bool = False) -> str:
+    clamped = max(0.0, min(1.0, float(wp)))
+    filled = int(round(clamped * width))
+    bar = "█" * filled + "░" * (width - filled)
+    return "[" + _style(bar, _wp_color(clamped), use_color) + "]"
+
+
+def _render_sparkline(history: list[float]) -> str:
+    if not history:
+        return ""
+    out: list[str] = []
+    for v in history:
+        clamped = max(0.0, min(1.0, float(v)))
+        idx = min(len(_SPARK_CHARS) - 1, int(clamped * len(_SPARK_CHARS)))
+        out.append(_SPARK_CHARS[idx])
+    return "".join(out)
+
+
+def _extract_wp(result: dict[str, Any]) -> tuple[float | None, str]:
+    """Extract (win_rate, source) from any search_play/search_bid/search_double result."""
+    if isinstance(result.get("win_rate"), (int, float)):
+        return float(result["win_rate"]), str(result.get("win_rate_source") or result.get("strategy_used") or "")
+    cands = result.get("candidates") or []
+    if cands:
+        c0 = cands[0]
+        if isinstance(c0.get("search_wp"), (int, float)):
+            return float(c0["search_wp"]), str(result.get("strategy_used") or "search")
+        if isinstance(c0.get("win_rate"), (int, float)):
+            return float(c0["win_rate"]), str(result.get("strategy_used") or "search")
+        if isinstance(c0.get("est_wp"), (int, float)):
+            return float(c0["est_wp"]), "resnet_est"
+        if isinstance(c0.get("base_score"), (int, float)):
+            s = max(-1.0, min(1.0, float(c0["base_score"])))
+            return round(1.0 / (1.0 + math.exp(-12.0 * s)), 4), "resnet_est"
+    stats = result.get("stats") or {}
+    if isinstance(stats.get("win_rate"), (int, float)):
+        return float(stats["win_rate"]), str(result.get("strategy_used") or "search")
+    return None, ""
+
+
+def _format_delta(wp: float, prev_wp: float | None, use_color: bool) -> str:
+    if prev_wp is None:
+        return ""
+    diff_pp = (wp - prev_wp) * 100.0
+    if diff_pp >= 0.05:
+        return " " + _style(f"(+{diff_pp:.1f}% ▲)", _ANSI_GREEN, use_color)
+    if diff_pp <= -0.05:
+        return " " + _style(f"({diff_pp:.1f}% ▼)", _ANSI_RED, use_color)
+    return " " + _style("(±0.0%)", _ANSI_DIM, use_color)
+
+
+def _format_wp_badge(
+    wp: float | None,
+    prev_wp: float | None,
+    source: str,
+    use_color: bool,
+) -> str:
+    if wp is None:
+        return ""
+    pct = wp * 100.0
+    prefix = "~" if source in ("resnet_est", "sl_est") else ""
+    wp_str = _style(f"WP {prefix}{pct:.1f}%", _wp_color(wp), use_color)
+    exact_tag = " " + _style("★exact", _ANSI_MAGENTA, use_color) if source == "endgame_exact" else ""
+    delta_str = _format_delta(wp, prev_wp, use_color)
+    bar_str = _render_wp_bar(wp, width=10, use_color=use_color)
+    return f"{wp_str}{exact_tag}{delta_str}  {bar_str}"
+
+
+def _format_telemetry_tag(result: dict[str, Any], use_color: bool) -> str:
+    strat = str(result.get("strategy_used", ""))
+    stats = result.get("stats", {}) or {}
+    ms = stats.get("elapsed_ms")
+    worlds = stats.get("worlds_evaluated", 0)
+    short_strat = {
+        "pimc_rollout": "pimc",
+        "endgame_exact": "endgame",
+        "base_resnet": "resnet",
+        "forced_single_legal": "forced",
+        "mc_bid_rollout": "mc_bid",
+        "sl_fast": "sl",
+        "mc_double_rollout": "mc_double",
+        "fast_heuristic": "fast",
+    }.get(strat, strat)
+    parts: list[str] = []
+    if short_strat:
+        parts.append(short_strat)
+    if worlds:
+        parts.append(f"{worlds}w")
+    if isinstance(ms, (int, float)):
+        parts.append(f"{ms:.0f}ms")
+    if not parts:
+        return ""
+    return _style(" · ".join(parts), _ANSI_DIM, use_color)
+
+
 @dataclass
 class _SessionSnapshot:
     my_pos: str
@@ -186,6 +313,7 @@ class _SessionSnapshot:
     game_over: bool
     winner: str | None
     last_ai_result: dict[str, Any] | None
+    wp_history: list[float] = field(default_factory=list)
 
 
 class InteractiveSession:
@@ -201,6 +329,8 @@ class InteractiveSession:
         mode: str = "auto",
         rollout_policy: str = "adp",
         verbose: bool = False,
+        show_wp: bool = True,
+        use_color: bool = False,
         card_format: str = "compact",
         seed: int | None = None,
         play_fn: Callable[..., dict[str, Any]] | None = None,
@@ -214,6 +344,8 @@ class InteractiveSession:
         self.mode = str(mode)
         self.rollout_policy = str(rollout_policy)
         self.verbose = bool(verbose)
+        self.show_wp = bool(show_wp)
+        self.use_color = bool(use_color)
         self.card_format = str(card_format)
         self.seed = seed
         self._play_fn = play_fn
@@ -418,9 +550,14 @@ class InteractiveSession:
             lbl = c.get("compact") or "PASS"
             adp = c.get("search_adp")
             adp_s = f"{adp:+.2f}" if isinstance(adp, (int, float)) else "?"
-            top_parts.append(f"{lbl}({adp_s})")
+            c_wp = c.get("search_wp") if isinstance(c.get("search_wp"), (int, float)) else c.get("est_wp")
+            if isinstance(c_wp, (int, float)):
+                top_parts.append(f"{lbl}({c_wp * 100:.0f}% {adp_s})")
+            else:
+                top_parts.append(f"{lbl}({adp_s})")
         extra = f"nodes={nodes}" if nodes else f"sims={sims} w={worlds}"
-        return f"# {strat} {ms:.0f}ms {extra} | top: {' '.join(top_parts)}"
+        line = f"# {strat} {ms:.0f}ms {extra} | top: {' '.join(top_parts)}"
+        return _style(line, _ANSI_DIM, self.use_color)
 
     def _format_game_over(self, snap: _SessionSnapshot) -> str:
         assert snap.winner is not None
@@ -439,10 +576,12 @@ class InteractiveSession:
             spring_tag = " SPRING"
         elif snap.winner == "peasants" and snap.landlord_moves_count == 1:
             spring_tag = " ANTI-SPRING"
-        return (
+        color = _ANSI_BOLD_GREEN if my_score > 0 else _ANSI_BOLD_RED
+        text = (
             f"GAME OVER {snap.winner} win{spring_tag} "
             f"(bombs={snap.bomb_count} my_score={my_score:+.0f})"
         )
+        return _style(text, color, self.use_color)
 
     def _compute_and_apply_my_turn(
         self,
@@ -455,9 +594,29 @@ class InteractiveSession:
             not best["cards"] or isinstance(best["cards"][0], int)
         ) else parse_cards(best.get("compact", best.get("cards", [])))
 
+        prev_wp = snap.wp_history[-1] if snap.wp_history else None
+        wp, wp_src = _extract_wp(result)
+        if wp is not None:
+            snap.wp_history.append(wp)
+
         self._apply_move_to_snap(snap, snap.my_pos, move)
         snap.last_ai_result = result
-        lines = [format_play_line(move, self.card_format)]
+
+        raw_play = format_play_line(move, self.card_format)
+        play_styled = _style(
+            raw_play,
+            _ANSI_BOLD_CYAN if move else _ANSI_BOLD_YELLOW,
+            self.use_color,
+        )
+        if self.show_wp and wp is not None:
+            badge = _format_wp_badge(wp, prev_wp, wp_src, self.use_color)
+            tele = _format_telemetry_tag(result, self.use_color)
+            suffix = f"   {badge}" + (f"  {tele}" if tele else "")
+            main_line = play_styled + suffix
+        else:
+            main_line = play_styled
+
+        lines = [main_line]
         if self.verbose:
             lines.append(self._format_verbose_play(result))
         if snap.game_over:
@@ -633,6 +792,8 @@ class InteractiveSession:
                 snap.cards_left[pos] = len(snap.hand)
             else:
                 snap.cards_left[pos] += len(move)
+        if pos == snap.my_pos and snap.wp_history:
+            snap.wp_history.pop()
         snap.current_turn = pos
         snap.game_over = False
         snap.winner = None
@@ -752,10 +913,17 @@ class InteractiveSession:
             f"HAND({len(candidate.hand)}): {format_compact(candidate.hand)}"
         ]
 
+    def _format_trend_line(self, history: list[float]) -> str:
+        spark = _render_sparkline(history)
+        pcts = " -> ".join(f"{v * 100:.0f}%" for v in history[-10:])
+        prefix = "... -> " if len(history) > 10 else ""
+        return f"TREND: {spark}  ({prefix}{pcts})"
+
     def _cmd_status(self) -> list[str]:
         if not self.active or self._state is None:
             return [
-                f"NO ACTIVE GAME | budget={self.budget:g}s workers={self.workers} verbose={'on' if self.verbose else 'off'}"
+                f"NO ACTIVE GAME | budget={self.budget:g}s workers={self.workers} "
+                f"wp={'on' if self.show_wp else 'off'} verbose={'on' if self.verbose else 'off'}"
             ]
         s = self._state
         last_move, last_pos = _infer_last_move(s.action_seq, s.current_turn)
@@ -769,12 +937,47 @@ class InteractiveSession:
             f"need: {waiting}" if waiting else "YOUR TURN"
         )
         unseen = compute_unseen_cards(s.hand, s.played_cards)
-        return [
-            f"POS: {SHORT_POS_NAME[s.my_pos]} | {turn_str} | BUDGET: {self.budget:g}s | BOMBS: {s.bomb_count}",
-            f"LEFT: L={s.cards_left['landlord']} D={s.cards_left['landlord_down']} U={s.cards_left['landlord_up']} "
-            f"| LAST: {last_str} | HAND({len(s.hand)}): {format_compact(s.hand)}",
-            f"UNSEEN({len(unseen)}): {format_compact(unseen)}",
+
+        wp_part = ""
+        if s.wp_history:
+            cur_wp = s.wp_history[-1]
+            prev_wp = s.wp_history[-2] if len(s.wp_history) >= 2 else None
+            wp_part = " | " + _style(f"WP: {cur_wp * 100:.1f}%", _wp_color(cur_wp), self.use_color)
+            wp_part += _format_delta(cur_wp, prev_wp, self.use_color)
+
+        lines = [
+            f"POS: {SHORT_POS_NAME[s.my_pos]} | {turn_str} | BUDGET: {self.budget:g}s | BOMBS: {s.bomb_count}{wp_part}",
         ]
+        if s.wp_history:
+            lines.append(self._format_trend_line(s.wp_history))
+        lines.extend(
+            [
+                f"LEFT: L={s.cards_left['landlord']} D={s.cards_left['landlord_down']} U={s.cards_left['landlord_up']} "
+                f"| LAST: {last_str} | HAND({len(s.hand)}): {format_compact(s.hand)}",
+                f"UNSEEN({len(unseen)}): {format_compact(unseen)}",
+            ]
+        )
+        return lines
+
+    def _cmd_wp(self, tokens: list[str]) -> list[str]:
+        if tokens:
+            val = tokens[0].lower()
+            if val in ("on", "1", "true", "yes"):
+                self.show_wp = True
+                return ["OK wp=on"]
+            if val in ("off", "0", "false", "no"):
+                self.show_wp = False
+                return ["OK wp=off"]
+            return ["ERR usage: wp [on|off]"]
+
+        if not self.active or self._state is None or not self._state.wp_history:
+            return [f"WP: no turns evaluated yet (display={'on' if self.show_wp else 'off'})"]
+
+        hist = self._state.wp_history
+        cur_wp = hist[-1]
+        prev_wp = hist[-2] if len(hist) >= 2 else None
+        badge = _format_wp_badge(cur_wp, prev_wp, "", self.use_color)
+        return [badge, self._format_trend_line(hist)]
 
     def _cmd_bid(self, tokens: list[str]) -> list[str]:
         # Syntax: bid [classic|score] <hand17> [first|second|third] [hist_actions...]
@@ -820,12 +1023,24 @@ class InteractiveSession:
         result = self._run_ai_bid(hand17, seat, bid_history, rule_mode)
         raw_act = str(result.get("best_action", "pass")).lower()
         label = BID_ACTION_MAP.get(raw_act, raw_act.upper())
-        lines = [f"BID {label}"]
+        head = _style(f"BID {label}", _ANSI_BOLD_CYAN, self.use_color)
+        wp, wp_src = _extract_wp(result)
+        if self.show_wp and wp is not None:
+            badge = _format_wp_badge(wp, None, wp_src, self.use_color)
+            tele = _format_telemetry_tag(result, self.use_color)
+            main_line = f"{head}   {badge}" + (f"  {tele}" if tele else "")
+        else:
+            main_line = head
+        lines = [main_line]
         if self.verbose:
             stats = result.get("stats", {}) or {}
             lines.append(
-                f"# {result.get('strategy_used', '?')} {stats.get('elapsed_ms', 0):.0f}ms "
-                f"sl={result.get('sl_score', 0):+.3f} worlds={stats.get('worlds_evaluated', 0)}"
+                _style(
+                    f"# {result.get('strategy_used', '?')} {stats.get('elapsed_ms', 0):.0f}ms "
+                    f"sl={result.get('sl_score', 0):+.3f} worlds={stats.get('worlds_evaluated', 0)}",
+                    _ANSI_DIM,
+                    self.use_color,
+                )
             )
         return lines
 
@@ -852,12 +1067,24 @@ class InteractiveSession:
         result = self._run_ai_double(state)
         raw_act = str(result.get("best_action", "no_double")).lower()
         label = DOUBLE_ACTION_MAP.get(raw_act, raw_act.upper())
-        lines = [f"DOUBLE {label}"]
+        head = _style(f"DOUBLE {label}", _ANSI_BOLD_CYAN, self.use_color)
+        wp, wp_src = _extract_wp(result)
+        if self.show_wp and wp is not None:
+            badge = _format_wp_badge(wp, None, wp_src, self.use_color)
+            tele = _format_telemetry_tag(result, self.use_color)
+            main_line = f"{head}   {badge}" + (f"  {tele}" if tele else "")
+        else:
+            main_line = head
+        lines = [main_line]
         if self.verbose:
             stats = result.get("stats", {}) or {}
             lines.append(
-                f"# {result.get('strategy_used', '?')} {stats.get('elapsed_ms', 0):.0f}ms "
-                f"worlds={stats.get('worlds_evaluated', 0)} mult={result.get('multiplier', 1)}x"
+                _style(
+                    f"# {result.get('strategy_used', '?')} {stats.get('elapsed_ms', 0):.0f}ms "
+                    f"worlds={stats.get('worlds_evaluated', 0)} mult={result.get('multiplier', 1)}x",
+                    _ANSI_DIM,
+                    self.use_color,
+                )
             )
         return lines
 
@@ -901,6 +1128,7 @@ class InteractiveSession:
             "  double [<pos> <hand> [bottom3]]                   Recommend NO / 2X / 4X doubling",
             "  undo [n]                                          Revert last n turns",
             "  sync <my_hand> [L=n] [D=n] [U=n] [lead]           Resync hand / remaining counts",
+            "  wp [on|off] / trend                               Show win-rate trend sparkline or toggle display",
             "  status | budget [sec] | verbose [on|off] | reset | quit",
             "Pass aliases: pass, p, -, 0, 过, 不要",
         ]
@@ -937,6 +1165,8 @@ class InteractiveSession:
                 return self._cmd_sync(rest), False
             if cmd in ("status", "st"):
                 return self._cmd_status(), False
+            if cmd in ("wp", "trend"):
+                return self._cmd_wp(rest), False
             if cmd == "bid":
                 return self._cmd_bid(rest), False
             if cmd == "double":
@@ -951,7 +1181,7 @@ class InteractiveSession:
             # Default: treat the entire line as opponent move(s) in turn order.
             return self._cmd_opponent_moves(tokens), False
         except Exception as exc:
-            return [f"ERR {exc}"], False
+            return [_style(f"ERR {exc}", _ANSI_BOLD_RED, self.use_color)], False
 
 
 def run_interactive_repl(
@@ -960,29 +1190,36 @@ def run_interactive_repl(
     stdin: TextIO | None = None,
     stdout: TextIO | None = None,
     show_prompt: bool | None = None,
+    use_color: bool | None = None,
     preload: bool = True,
 ) -> int:
     """Run the stateful interactive REPL loop."""
     in_stream = sys.stdin if stdin is None else stdin
     out_stream = sys.stdout if stdout is None else stdout
 
+    is_tty = hasattr(out_stream, "isatty") and out_stream.isatty()
     if show_prompt is None:
         show_prompt = hasattr(in_stream, "isatty") and in_stream.isatty()
+    if use_color is not None:
+        session.use_color = bool(use_color)
+    else:
+        session.use_color = is_tty
 
     if preload:
         session.registry.load_resnet()
         session.registry.load_adp()
         session.registry.load_bid_sl()
 
-    out_stream.write(
+    banner = (
         f"READY budget={session.budget:g}s workers={session.workers} "
-        f"(type 'help' for commands)\n"
+        f"(type 'help' for commands)"
     )
+    out_stream.write(_style(banner, _ANSI_DIM, session.use_color) + "\n")
     out_stream.flush()
 
     while True:
         if show_prompt:
-            out_stream.write("> ")
+            out_stream.write(_style("> ", _ANSI_CYAN, session.use_color))
             out_stream.flush()
         raw_line = in_stream.readline()
         if not raw_line:
