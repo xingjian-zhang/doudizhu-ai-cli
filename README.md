@@ -3,10 +3,11 @@
 A self-contained, CPU-optimized **Classic Dou Dizhu (欢乐斗地主)** AI engine and Agent-friendly JSON CLI combining:
 
 - **DouZero_ResNet** (AlphaDou ResNet value prior & Top-$K$ action ranking)
-- **DouZero-ADP** (fast LSTM+MLP rollout policy for multi-core PIMC search)
+- **DouZero-ADP** (fast LSTM+MLP rollout policy for lockstep-batched multi-core PIMC search)
 - **SLModel (`Net2`)** (17-card bidding hand strength evaluator)
-- **C++17 Exact Endgame Alpha-Beta Solver** (`libendgame.so` on Linux / `libendgame.dylib` on macOS)
+- **C++17 Exact Endgame Alpha-Beta Solver & Batched Move Generator** (`libendgame.so` on Linux / `libendgame.dylib` on macOS)
 - **Constraint-Filtered PIMC Test-Time Search** (play, Classic/Score bidding, and 1x/2x/4x doubling under a configurable time budget)
+- **Split Agent CLI + Human Live Rich HUD** (`interactive --plain` for agents paired with `watch` live win-rate curve & card counter)
 
 All pretrained checkpoints (~67 MB) are bundled locally under `weights/` (`resnet/`, `adp/`, `sl/`), making the directory portable across **Linux** and **macOS (Apple Silicon arm64 & Intel)**.
 
@@ -16,26 +17,28 @@ All pretrained checkpoints (~67 MB) are bundled locally under `weights/` (`resne
 
 ### Linux
 ```bash
-cd doudizhu-ai
+git clone https://github.com/xingjian-zhang/doudizhu-ai-cli.git
+cd doudizhu-ai-cli
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python \
   --extra-index-url https://download.pytorch.org/whl/cpu \
-  --index-strategy unsafe-best-match torch numpy pytest
+  --index-strategy unsafe-best-match torch numpy rich pytest
 uv pip install --python .venv/bin/python --no-build-isolation --no-deps -e .
 make -C cpp
 ```
 
-### macOS (Apple Silicon M1/M2/M3/M4 & Intel)
+### macOS (Apple Silicon M1/M2/M3/M4/M5 & Intel)
 Requires Xcode Command Line Tools (`xcode-select --install`) and Python 3.10–3.12 (e.g. via `uv` or Homebrew):
 
 ```bash
-cd doudizhu-ai
-# 1. Create virtualenv and install standard macOS PyTorch + numpy + pytest
+git clone https://github.com/xingjian-zhang/doudizhu-ai-cli.git
+cd doudizhu-ai-cli
+# 1. Create virtualenv and install standard macOS PyTorch + numpy + rich + pytest
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python torch numpy pytest
+uv pip install --python .venv/bin/python torch numpy rich pytest
 uv pip install --python .venv/bin/python --no-build-isolation --no-deps -e .
 
-# 2. Build the native macOS C++17 endgame solver (produces cpp/libendgame.dylib)
+# 2. Build the native macOS C++17 endgame solver & batched move generator (produces cpp/libendgame.dylib)
 make -C cpp
 
 # 3. Verify everything passes
@@ -43,7 +46,7 @@ make -C cpp
 ./bin/doudizhu-ai legal --json '{"hand":"34567","last_move":""}'
 ```
 
-> **Note:** On Apple Silicon, standard PyPI `torch` includes native arm64 CPU kernels. `doudizhu-ai` automatically pins single-threaded BLAS/OpenMP (`OMP_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`, `torch.set_num_threads(1)`) so multi-core PIMC and C++ alpha-beta search scale cleanly without thread oversubscription.
+> **Note:** On Apple Silicon, standard PyPI `torch` includes native arm64 CPU kernels. `doudizhu-ai` automatically pins single-threaded BLAS/OpenMP (`OMP_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`, `torch.set_num_threads(1)`) so multi-core PIMC and C++ alpha-beta search scale cleanly without thread oversubscription. Re-run `make -C cpp` after pulling updates to `cpp/endgame.cpp`.
 
 ---
 
@@ -182,6 +185,8 @@ Useful commands inside `interactive`:
 ### 7. Split Agent + Human Live HUD (`watch`)
 Keep the Agent's terminal ultra-minimal (`--plain`, 1-line `PLAY <cards>` only) while watching a fixed, live-updating Rich dashboard (win-rate curve, Top-4 candidates table, hand, and visual card counter) in a second terminal or split pane:
 
+![Split Agent CLI and Human Live Rich HUD](docs/watch_preview.png)
+
 ```bash
 # Terminal 1 (Agent — clean 1-line I/O, auto-writes ~/.doudizhu_ai/live.json)
 ./bin/doudizhu-ai interactive --plain --budget 1.0
@@ -192,9 +197,13 @@ Keep the Agent's terminal ultra-minimal (`--plain`, 1-line `PLAY <cards>` only) 
 
 Options: `--live-file <path>` (custom sync path on both `interactive` and `watch`), `--no-live` (disable snapshot writes in `interactive`).
 
-### 8. Local Self-Play (`selfplay`)
+### 8. Local Self-Play (`selfplay`) & Full-Game Simulation
 ```bash
+# Multi-game self-play benchmark
 ./bin/doudizhu-ai selfplay --games 10 --budget 0 --seed 42
+
+# Simulate a complete 3-player game with step-by-step trace
+.venv/bin/python scripts/simulate_game.py
 ```
 
 ---

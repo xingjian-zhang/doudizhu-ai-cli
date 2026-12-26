@@ -9,7 +9,7 @@ Classic Dou Dizhu (欢乐斗地主) engine exposed as a JSON CLI. See `README.md
 ```bash
 # Setup (macOS; for Linux add the CPU torch index flags from README.md)
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python torch numpy pytest
+uv pip install --python .venv/bin/python torch numpy rich pytest
 uv pip install --python .venv/bin/python --no-build-isolation --no-deps -e .
 make -C cpp        # required; rerun after editing cpp/endgame.cpp
 
@@ -35,7 +35,7 @@ for f in core endgame interactive rollout search; do .venv/bin/pytest -q tests/t
 
 ## Architecture
 
-`cli.py` parses JSON and dispatches to `search.py`, which combines the models (`models.py`), hidden-hand sampling (`belief.py`), and the C++ solver (`endgame.py` → `cpp/endgame.cpp`). `cards.py` (moves) and `state.py` (`GameState`, scoring) sit underneath everything. `session.py` is the stateful REPL behind `interactive`: it tracks the game between turns and calls the same `search_*` functions.
+`cli.py` parses JSON and dispatches to `search.py`, which combines the models (`models.py`), hidden-hand sampling (`belief.py`), batched lockstep rollouts (`rollout.py`), and the C++ solver (`endgame.py` → `cpp/endgame.cpp`). `cards.py` (moves) and `state.py` (`GameState`, scoring) sit underneath everything. `session.py` is the stateful REPL behind `interactive`: it tracks the game between turns, calls the same `search_*` functions, and writes live state snapshots consumed by the Rich HUD (`ui.py` / `watch`).
 
 ### `search_play` pipeline
 
