@@ -4,8 +4,9 @@
     .venv/bin/python research/real_games.py --source real
     .venv/bin/python research/real_games.py --source real --latex
 
-Only finished games count. `score` is the table score entered with `result <score>`; games without one
-still count towards the win rate. Overridden moves are reported because those games are not pure engine
+A game counts once it has an outcome: the last move was entered, or `result <score>` gives the real table
+score. The score decides who won if the last move is missing. Games without a score still count towards
+the win rate. Overridden moves are reported because those games are not pure engine
 play. Mixed engine versions, modes or budgets are listed so they are not pooled by accident.
 """
 
@@ -41,9 +42,17 @@ def load(games_dir: Path) -> list[dict[str, Any]]:
     return games
 
 
+def won(game: dict[str, Any]) -> bool | None:
+    """Outcome of a game, or None if it is unknown. A zero table score does not decide it."""
+    if game["outcome"]["we_won"] is not None:
+        return bool(game["outcome"]["we_won"])
+    score = (game.get("table_result") or {}).get("score")
+    return score > 0 if score else None
+
+
 def summarise(games: list[dict[str, Any]]) -> dict[str, Any]:
     n = len(games)
-    wins = sum(bool(g["outcome"]["we_won"]) for g in games)
+    wins = sum(bool(won(g)) for g in games)
     scores = [g["table_result"]["score"] for g in games if g.get("table_result")]
     out: dict[str, Any] = {"games": n, "wins": wins, "scored_games": len(scores)}
     if n:
@@ -76,16 +85,19 @@ def main() -> int:
     args = ap.parse_args()
 
     games = load(Path(args.games_dir).expanduser())
+    unlabelled = sum(g.get("source") is None and won(g) is not None for g in games)
     if args.source is not None:
         games = [g for g in games if g.get("source") == args.source]
     if args.mode is not None:
         games = [g for g in games if (g.get("search") or {}).get("mode") == args.mode]
-    done = [g for g in games if g["outcome"]["we_won"] is not None]
+    done = [g for g in games if won(g) is not None]
     groups = {
         "landlord": [g for g in done if g["position"] == "landlord"],
         "farmer": [g for g in done if g["position"] != "landlord"],
         "all": done,
     }
+    if args.source is not None and unlabelled:
+        print(f"note: {unlabelled} finished games have no --source label and are not included", file=sys.stderr)
     if args.latex:
         for name, group in groups.items():
             print(latex_row(name, summarise(group)))
@@ -97,6 +109,7 @@ def main() -> int:
     print(json.dumps({
         **{name: summarise(group) for name, group in groups.items()},
         "unfinished_games": len(games) - len(done),
+        "won_from_score_only": sum(g["outcome"]["we_won"] is None for g in done),
         "games_with_overridden_moves": sum(any(t["source"] == "me_override" for t in g["turns"]) for g in done),
         "games_with_sync": sum(any(e["cmd"] == "sync" for e in g["events"]) for g in done),
         "by_source": tally(lambda g: g.get("source")),

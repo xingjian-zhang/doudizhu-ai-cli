@@ -330,7 +330,7 @@ def test_real_subprocess_interactive_end_to_end():
     ) + "\n"
 
     proc = subprocess.run(
-        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload", "--no-save-games"],
+        [str(BIN_PATH), "interactive", "--budget", "0", "--no-preload", "--no-live", "--no-save-games"],
         input=script,
         text=True,
         capture_output=True,
@@ -546,13 +546,16 @@ def test_real_games_summary(tmp_path: Path) -> None:
         sess.handle_line("sync 3456789TJQKA222XD L=1")
         sess.handle_line("J")
         sess.handle_line(f"result {score}")
+    sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")  # last move never entered, score known
+    sess.handle_line("result 6")
     sess.handle_line("new landlord 33445566778899TTJJ22 JJ2")  # unfinished: must not count
     script = Path(__file__).resolve().parent.parent / "research" / "real_games.py"
     cmd = [sys.executable, str(script), "--games-dir", str(tmp_path), "--source"]
     report = json.loads(subprocess.run([*cmd, "real"], capture_output=True, text=True, check=True).stdout)
     summary = report["farmer"]
     assert report["unfinished_games"] == 1
-    assert report["landlord"]["games"] == 0
+    assert (report["landlord"]["games"], report["landlord"]["wins"]) == (1, 1)
+    assert report["won_from_score_only"] == 1
     assert json.loads(subprocess.run([*cmd, "test"], capture_output=True, text=True, check=True).stdout)["all"]["games"] == 0
     assert (summary["games"], summary["wins"]) == (2, 0)
     assert summary["mean_score"] == -3.0

@@ -48,15 +48,15 @@
 
 \begin{abstract}
 Dou Dizhu uses 54 cards and ends after a few dozen plays, so we expected it to be much easier for a computer than Go.
-Self-play seemed to confirm this: a policy trained by reinforcement learning against itself plays strongly in simulation.
-In games against real players, however, the same policy did not play well (\todo{real-game result}).
-We trace the difficulty to the cards a player cannot see.
+Self-play seemed to confirm this: agents that learn by playing against themselves are strong in simulation.
+In games against real players, however, our agent did not play well (\todo{real-game result}).
+We argue that much of the difficulty lies in the cards a player cannot see.
 Before the first play, a typical deal leaves about two million possible splits of the hidden cards, and the best move often depends on which one is real.
 This report describes an agent designed around that problem.
 A belief network infers the hidden hands from the play so far, and a search tests candidate moves on hands sampled from it.
 We explain why we replaced a residual convolutional belief network with a Transformer, and what the evidence for that change does and does not show.
 With one second per move on one CPU core, the final agent scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ points per game against the base policy in two runs on the same 200 simulated deals.
-Whether the gain carries over to real players is still open, and we release the logging tools that we use to measure it.
+Simulated gains do not guarantee results against real players, so the agent also records every real game for analysis.
 \end{abstract}
 
 \section{Introduction}
@@ -68,9 +68,9 @@ The deck has 54 cards, and in our simulations a game lasts about 34 plays, inclu
 We therefore began this project with a simple hypothesis: Dou Dizhu should be much easier than Go.
 
 The first evidence agreed with us.
-Reinforcement learning from self-play already produces strong Dou Dizhu policies \citep{zha2021douzero,yang2022perfectdou}, and we started from a released policy of this kind.
-In simulation, against copies of itself and related programs, it plays quickly and well.
-We then used it in games against real players, where it did not perform well.
+Reinforcement learning from self-play already produces strong Dou Dizhu policies \citep{zha2021douzero,yang2022perfectdou}.
+We built an agent on a policy of this kind and trained its other networks on self-play games as well.
+The agent did well in simulation but not in games against real players.
 \todo{one sentence with the number of real games, the win rate and its interval, from Table~\ref{tab:real}}
 
 Our hypothesis compared the wrong quantity.
@@ -98,7 +98,7 @@ The farmers win together but cannot show each other their cards, so the game mix
 \paragraph{How much is hidden.}
 We count the hidden hands that fit what a player knows before the first play: the player's own cards, the three public cards and the hand sizes.
 Suits do not matter, so we count only ranks.
-Over 100 simulated deals, the median is 1.9 million possible splits from the landlord's seat and 1.8 to 1.9 million from the farmers' seats, or about 21 bits of uncertainty.
+Over 100 simulated deals, the median is 1.9 million possible splits from the landlord's seat and 1.8 to 1.9 million from the farmers' seats, or about $2^{21}$.
 Our search evaluates about 110 sampled hands per second.
 It cannot cover this space, so the choice of which hands to sample matters.
 
@@ -116,14 +116,14 @@ A search needs it explicitly, because it has to deal concrete cards to the other
 \paragraph{The starting point.}
 Our base policy is \basepolicy \citep{douzeroresnet}, an open-source variant of DouZero \citep{zha2021douzero} with a residual network \citep{he2016resnet}.
 DouZero learns action values by deep Monte Carlo: three copies of the agent play one another, and the final score of each game is the training target.
-We use the released weights and do not retrain this policy by reinforcement learning.
+We use the released weights and do not run reinforcement learning ourselves.
+Our only change to this policy is supervised fine-tuning of the landlord's network on solved endgames.
 It answers in a few milliseconds and never looks ahead.
 
 \paragraph{What happened against real players.}
 Table~\ref{tab:real} is reserved for our real games.
-\todo{describe the platform, the dates, how opponents were matched, and whether all games were kept}
-The base policy did not play as well as its simulated results had led us to expect.
-We observed this before the logging described below was in place, so the claim must be checked against the table once it is filled in.
+\todo{state which version and time budget played, the platform, the dates, how opponents were matched, and whether all games were kept}
+The agent did not play as well as its simulated results had led us to expect.
 
 \begin{table}[t]
 \centering
@@ -133,13 +133,11 @@ We observed this before the logging described below was in place, so the claim m
 \label{tab:real}
 \begin{tabular}{llccc}
 \toprule
-agent & role & games & win rate (\%) & score per game \\
+version & role & games & win rate (\%) & score per game \\
 \midrule
-base policy & landlord & \tbd & \tbd & \tbd \\
-base policy & farmer & \tbd & \tbd & \tbd \\
-\midrule
-final agent & landlord & \tbd & \tbd & \tbd \\
-final agent & farmer & \tbd & \tbd & \tbd \\
+\tbd & landlord & \tbd & \tbd & \tbd \\
+\tbd & farmer & \tbd & \tbd & \tbd \\
+\tbd & all & \tbd & \tbd & \tbd \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -148,10 +146,10 @@ final agent & farmer & \tbd & \tbd & \tbd \\
 We see two possible reasons and cannot yet separate them.
 First, people do not play like the agent's own copies.
 Agents trained by self-play are known to do worse with human partners than with copies of themselves \citep{carroll2019utility,hu2020otherplay,strouse2021collaborating}, and a farmer has exactly this problem with a human teammate.
-Second, the base policy never states what it believes about the hidden cards.
-It cannot reconsider a move when a pass or an unusual play makes some hands unlikely.
-The rest of this report addresses the second reason.
-The first remains, because our belief network also learns from self-play.
+Second, the agent may guess the hidden cards badly, and a search that starts from the wrong hands gives confident but wrong answers.
+The two are linked: our belief network learns from self-play games, so unfamiliar play can mislead it.
+The rest of this report describes how we improved the guesses in simulation.
+It does not show that they are equally good against people.
 
 \paragraph{Recording real games.}
 To replace impressions with data, the agent saves every game to a file and updates it after each command, so an interrupted game is not lost.
@@ -197,15 +195,16 @@ A dynamic program then draws hands that respect the exact number of cards in eve
 This version treats the ranks as independent apart from the card counts.
 
 The second version added residual convolutions across the 15 ranks and predicted the ranks one after another, so that each prediction could depend on the earlier ones.
-We considered convolutions a poor match for the evidence in this game.
+We considered convolutions alone a poor match for the evidence in this game.
 A convolution mixes neighboring plays, whereas the informative play may be far back: a player who declined to beat a single king ten plays ago probably lacks a spare two.
 The relevant plays also differ by rank.
 What matters for the jokers is not what matters for the sevens.
 
 \subsection{The Current Belief Network: a Transformer}
 
-These two observations led us to attention \citep{vaswani2017attention}, which can connect any rank to any earlier play.
-The current network works on two axes:
+These two considerations point to attention \citep{vaswani2017attention}, which can connect any rank to any earlier play.
+The link between ranks and history appears to matter: we rejected an intermediate version that had attention among the ranks but not from ranks to plays.
+The current network keeps small convolutional layers at its input and adds attention on two axes:
 
 \begin{itemize}
 \item \textbf{History.} Two self-attention layers relate the last 32 plays to one another. Each play carries its cards, its player and the number of cards left at that time.
@@ -360,7 +359,7 @@ More simulations help only if they start from plausible hands, so the belief net
 
 The most important limitation is that our evidence comes from simulation.
 The belief network learns how strong programs play, and people may pass, take risks and cooperate differently.
-Its guesses may therefore be least reliable in the games that motivated it.
+Its guesses may therefore be least reliable in real games.
 The records of real games allow a direct test: replay each game, ask the network for its belief at every move, and compare the prediction with the cards that were later played. Cards still in hand at the end stay unknown unless the platform reveals them.
 If the information gain is much lower than in self-play, the next step is to train the belief on human games, not to enlarge the network.
 Other limitations are the reused test deals, the unresolved strategy fusion and the lack of matches against other published agents.
