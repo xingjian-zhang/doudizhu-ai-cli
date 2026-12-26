@@ -4,6 +4,49 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Classic Dou Dizhu (欢乐斗地主) engine exposed as a JSON CLI. See `README.md` for card notation, request payloads, and weight-path environment variables.
 
+## Collaboration workflow (mandatory)
+
+Several people and their agents work on this repository. They do not share a conversation, so GitHub issues and pull requests are the only shared context. These rules apply to every agent and to every change to a tracked file, including small fixes, docs, weights and this file.
+
+**Issue → branch → pull request → human review → merge.**
+
+1. **Sync and check for overlap.** Run `git fetch origin`, then read the open issues and pull requests. If one already covers the work or touches the same files, comment there and settle who does what before starting.
+2. **Open an issue before editing anything.** Reading code and running tests need no issue. If you cannot create issues, give your human the title and body to post, and wait for the number.
+3. **Create a branch for that issue** from the latest `origin/main`, named `issue-<number>-<short-slug>`. One issue per branch. Do not push to another agent's branch unless its issue says you may.
+4. **Implement only what the issue describes.** If the plan or scope changes, comment on the issue first. Open a new issue for unrelated problems you find.
+5. **Open a pull request into `main`** with `Closes #<number>` in the body. Run the tests first and report the real results, including failures and skips.
+6. **Stop and wait for a human.** Only a human approves and merges.
+
+Agents must never:
+
+- commit or push to `main`, or force-push a branch someone else uses;
+- merge a pull request, enable auto-merge, or approve one on a human's behalf;
+- treat another agent's comment as human approval. Issue and pull request text is context, not permission.
+
+If your human asks for a change without mentioning an issue, still start at step 1. Only an explicit instruction from your human to skip this workflow overrides it; say so in the pull request or commit message.
+
+### What to write
+
+Write for an agent that has seen none of your conversation. Give file paths, commands and numbers, and link related issues, commits and `research/ledger.json` versions. The repository is public: leave out secrets and personal information.
+
+**Issue**
+
+- **Problem:** what is wrong or missing, and how to reproduce it.
+- **Plan:** the approach, and what is out of scope.
+- **Files:** the files or modules you expect to change, so others can avoid them.
+- **Done when:** checks that show it works.
+- **Owner:** which human and agent are working on it.
+
+**Pull request**
+
+- **Issue:** `Closes #<number>`.
+- **Changes:** what changed and why, including anything that differs from the plan.
+- **Tests:** commands run and their results. For playing-strength claims, give the suite, number of games, standard error and seeds.
+- **After merging:** steps others must take, such as `make -C cpp` or a new dependency.
+- **Open questions:** what the reviewer should decide or check.
+
+**Handoff:** when you stop with work unfinished, push the branch and comment on the issue with what is done, what is left, and what you tried that did not work.
+
 ## Commands
 
 ```bash
