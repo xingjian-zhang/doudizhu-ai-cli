@@ -71,9 +71,8 @@ for f in core endgame interactive rollout search belief_net bid_double_net; do .
   --suite research/deals_dev100.json --budget 1.0 --procs 4 --json-out build/my-change.json
 ```
 
-- **New worktree or clone:** `.venv/` and the compiled C++ library are not tracked, so run the setup commands there before running tests.
+- **New worktree or clone:** `.venv/` and the compiled C++ library are not tracked, so run the setup commands there before running tests. If `cpp/endgame.cpp` is unchanged, you can set `DOUDIZHU_ENDGAME_LIB` to the absolute path of an already compiled library instead of rebuilding it.
 - `scripts/bench_scaling.py` is an older benchmark that needs a deals file (`eval_200.pkl`) that is not in the repo.
-
 - No linter or formatter is configured.
 - `bin/doudizhu-ai` uses `.venv/bin/python` if present, otherwise the system `python3`.
 - Without the compiled library, `tests/test_endgame.py` and part of `tests/test_rollout.py` fail, `play` logs a warning and uses rollouts instead of exact endgame solving, and rollouts generate moves in Python, which is slower. After pulling a change to `endgame.cpp`, rebuild it.
@@ -106,11 +105,12 @@ for f in core endgame interactive rollout search belief_net bid_double_net; do .
 
 ### Evaluating playing strength
 
+- **Endgame suite:** `research/endgame_dev100.json` holds mid-game positions, so run it with `--mode endgame`; the default, `full`, expects complete deals.
 - **Report uncertainty.** Give `overall_unit_adp` with `paired_se`, which `eval_suite.py` computes per deal, plus the suite, budget and seed. Differences between neighbouring versions are often within noise.
 - **Reruns are not new samples.** Running the same deals with another seed does not double the number of independent deals.
 - **`deals_test200.json` is no longer a clean held-out set.** Every version was scored on it, and some rejections cite it. Use fresh deals, scored once with the code frozen, for final claims.
 - **The budget is wall-clock time,** so other load reduces the number of worlds searched. Keep `--procs` at or below the number of fast cores, compare versions under the same load, and check `avg_pimc_worlds`.
-- **More rollouts alone help little.** In the ledger, v2.6's search changes gained 2.4 times as much as giving v2.5 four times the CPU time.
+- **More CPU time alone may help less than better search.** The ledger has one such comparison: v2.6's search changes beat v2.5 by +0.042 ± 0.023 over 600 games, 2.4 times the gain from giving v2.5 four times the CPU time. Treat it as a hint, not a rule.
 
 ### Invariants across files
 
