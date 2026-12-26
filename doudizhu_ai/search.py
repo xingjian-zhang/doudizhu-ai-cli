@@ -586,26 +586,28 @@ def _select_top_k_candidates(
 def _endgame_landlord_score_to_player_score(
     raw_landlord_score: float,
     state: GameState,
-    unit_scale_cache: tuple[float, float, float],
 ) -> float:
-    """Convert C++ endgame solver's `landlord_score` into Classic-Mode score for `state.position`.
+    """Convert the solver's `landlord_score` into the Classic-Mode score for `state.position`.
 
-    `unit_scale_cache` holds `(landlord_unit, down_unit, up_unit)` for `base_score=1, bombs=0, no_spring`
-    computed from `classic_terminal_score`, ensuring 100% scale consistency with doubling multipliers.
+    The solver returns `+/- base_score * common_mult` (bombs and spring only). As in
+    `classic_terminal_score`, `max_multiplier` caps each landlord-vs-farmer settlement after
+    individual doubling. That payoff never decreases as the raw score rises, so converting
+    the solver's minimax value afterwards is still exact.
     """
-    l_unit, d_unit, u_unit = unit_scale_cache
-    # The C++ solver returns ± base_score * 2**bombs * spring (unit=1 for base_score=1, bombs=0).
-    # In Classic Mode zero-sum scoring:
-    #   landlord gets +raw * (l_unit / 1.0) if raw > 0 else raw * (l_unit / 1.0)
-    #   farmer gets -raw * (farmer_unit / 1.0)
-    # Wait: if C++ solver already returns 2*base_score for landlord, calibrate dynamically by checking
-    # classic_terminal_score for base_score=1, multipliers=1!
+    common_mult = abs(raw_landlord_score) / state.base_score
+    landlord_mult = state.multipliers["landlord"]
+
+    def _stake(farmer: str) -> float:
+        mult = common_mult * landlord_mult * state.multipliers[farmer]
+        if state.max_multiplier is not None and state.max_multiplier > 0:
+            mult = min(mult, state.max_multiplier)
+        return state.base_score * mult
+
     if state.position == "landlord":
-        return raw_landlord_score * l_unit
-    elif state.position == "landlord_down":
-        return -raw_landlord_score * d_unit
-    else:
-        return -raw_landlord_score * u_unit
+        stake = _stake("landlord_down") + _stake("landlord_up")
+        return stake if raw_landlord_score > 0 else -stake
+    stake = _stake(state.position)
+    return -stake if raw_landlord_score > 0 else stake
 
 
 def _compute_endgame_unit_scales(state: GameState) -> tuple[float, float, float]:
@@ -857,7 +859,7 @@ def search_play(
                             idx = eg_key_to_idx.get(tuple(sorted(asc.action)))
                             if idx is not None:
                                 mapped[idx] = _endgame_landlord_score_to_player_score(
-                                    float(asc.landlord_score), state, unit_scales
+                                    float(asc.landlord_score), state
                                 )
                         if len(mapped) == eg_num_cands:
                             eg_solved_worlds += 1
