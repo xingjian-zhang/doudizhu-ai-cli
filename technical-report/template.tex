@@ -55,7 +55,8 @@ Before the first play, a typical deal leaves about two million possible splits o
 This report describes an agent designed around that problem.
 A belief network infers the hidden hands from the play so far, and a search tests candidate moves on hands sampled from it.
 We explain why we replaced a residual convolutional belief network with a Transformer, and what the evidence for that change does and does not show.
-With one second per move on one CPU core, the final agent scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ points per game against the base policy in two runs on the same 200 simulated deals.
+In simulation, the first learned belief network beat our earlier rule-based agent by $+0.130 \pm 0.061$ points per farmer per game.
+With one second per move on one CPU core, the final agent scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ against the policy it is built on, in two runs on the same 200 deals.
 Simulated gains do not guarantee results against real players, so the agent also records every real game for analysis.
 \end{abstract}
 
@@ -73,16 +74,16 @@ We built an agent on a policy of this kind and trained its other networks on sel
 The agent did well in simulation but not in games against real players.
 \todo{one sentence with the number of real games, the win rate and its interval, from Table~\ref{tab:real}}
 
-Our hypothesis compared the wrong quantity.
+We now think that our hypothesis compared the wrong quantity.
 In Go, both players see the whole board, and the difficulty lies in looking ahead.
 In Dou Dizhu, a player sees only one hand and must act without knowing who holds the remaining bombs, jokers and high cards.
 Looking ahead helps little if the search starts from the wrong hands.
-The central problem is thus inference: every play and every pass says something about the hidden cards, and the agent has to use it.
+We therefore treat inference as the central problem: every play and every pass says something about the hidden cards, and the agent has to use it.
 
 This report describes the agent we built around this view.
 A belief network predicts the hidden hands, a search evaluates moves on hands sampled from the network, and an exact solver handles the last few cards.
 The belief network is the part we changed most, moving from a residual convolutional network to a Transformer.
-None of these ingredients is new on its own, and Section~\ref{sec:related} discusses close prior work, including a system with a very similar belief model \citep{sokota2025ataraxos}.
+None of these ingredients is new on its own, and Section~\ref{sec:related} discusses close prior work, including a system with a very similar belief model \citep{sokota2026ataraxos}.
 Our contribution is an account of how the parts fit together on a single CPU core, which changes helped, and how certain we are about each.
 
 \section{Why Dou Dizhu Is Hard}
@@ -92,7 +93,7 @@ Our contribution is an account of how the parts fit together on a single CPU cor
 One player, the landlord, plays alone against two farmers.
 Each player is dealt 17 cards, and the landlord then takes three extra cards that everyone can see.
 Players take turns to beat the previous combination or pass, and the first to empty their hand wins for their side.
-Bombs and a few special endings double the score.
+Each bomb doubles the score, and so does a win in which the farmers never play or the landlord plays only once.
 The farmers win together but cannot show each other their cards, so the game mixes competition with cooperation under hidden information \citep{zha2021douzero}.
 
 \paragraph{How much is hidden.}
@@ -104,7 +105,7 @@ It cannot cover this space, so the choice of which hands to sample matters.
 
 \paragraph{Why a wrong guess is costly.}
 Suppose that a farmer holds a pair of twos and must decide whether to spend it.
-If the landlord still has a rocket, the pair wins nothing.
+If the landlord still has the rocket (both jokers, which beat everything), the pair wins nothing.
 If the other farmer has the rocket, the pair may win the game.
 The visible state is the same in both cases, and only the history of plays tells them apart.
 A policy network can learn some of this implicitly.
@@ -119,6 +120,7 @@ DouZero learns action values by deep Monte Carlo: three copies of the agent play
 We use the released weights and do not run reinforcement learning ourselves.
 Our only change to this policy is supervised fine-tuning of the landlord's network on solved endgames.
 It answers in a few milliseconds and never looks ahead.
+In all experiments, ``base policy'' as an opponent means the original network without this fine-tuning.
 
 \paragraph{What happened against real players.}
 Table~\ref{tab:real} is reserved for our real games.
@@ -226,20 +228,21 @@ Counts that would break the hand sizes or use a card twice have $h=0$, so every 
 The landlord's unplayed public cards are fixed in the landlord's hand.
 
 The network has 1.4 million parameters and is trained by maximum likelihood on self-play games, where the true hands are known.
-The final version uses 8.8 million states and then a further stage on 6.8 million, all from strong policies of the \basepolicy family.
+The final network uses 8.8 million states and then a further stage on 6.8 million, all from strong policies of the \basepolicy family.
 
 \subsection{Using the Belief in Search}
 
-The search is perfect information Monte Carlo \citep{ginsberg2001gib,long2010pimc}: sample hidden hands, evaluate each move as if the hands were known, and average.
+The search is perfect information Monte Carlo \citep{ginsberg2001gib,long2010pimc}: sample hidden hands, evaluate each move on every sample, and average.
 Its known weakness is strategy fusion \citep{frank1998search}, since it assumes that a player could act differently in situations that in fact look the same.
-We reduce the damage in three ways, but we do not remove it.
-Playouts use policies that see only their own cards.
+We reduce the damage in two ways, but we do not remove it.
+First, playouts use policies that see only their own cards, except that the landlord's search finishes late playouts with an exact solver that sees all cards.
+Second, the base policy's choice stands unless another move has a higher score, no lower win rate and a positive lower confidence bound over at least 24 hands.
 All candidates are compared on the same sampled hands, which lowers the variance of the comparison.
-The base policy's choice stands unless another move has a higher score, no lower win rate and a positive lower confidence bound over at least 24 hands.
 
 When few cards remain, a C++ solver computes exact results for each sampled hand.
 Exact solving assumes that both farmers know all cards, which real farmers do not.
-If the solver disagrees with the base policy, the agent checks the move with ordinary playouts before it changes a farmer's play.
+If the solver disagrees with the base policy, the agent therefore checks the move with ordinary playouts.
+A farmer drops the solver's move if the playouts show that it is clearly worse, and the landlord changes its move only if the solver and the playouts agree.
 Separate small networks handle bidding and doubling, which this report does not evaluate.
 
 \section{What the Evidence Shows}
@@ -248,44 +251,9 @@ Separate small networks handle bidding and doubling, which this report does not 
 \paragraph{Setup.}
 All results in this section come from simulated games against the base policy or an earlier version of our agent.
 Each deal is played twice with the sides swapped.
-The score is in points per farmer, where a win without bombs is worth one point, and $\pm$ is the standard error over deals.
+The score is in points per farmer per game, where a win without doubling is worth one point, and $\pm$ is the standard error over deals.
 Our agent uses one second per move on one CPU core, while the base policy uses a few milliseconds.
 The comparison therefore measures what extra thinking time buys, not strength at equal cost.
-
-\begin{table}[t]
-\centering
-\footnotesize
-\renewcommand{\arraystretch}{1.15}
-\caption{Belief networks and the agents that used them. Information gain is the average number of bits per state by which the network improves on random dealing. The first network was measured on a different validation set, marked $^\dagger$. Scores are points per game $\pm$ standard error. Other parts of the agent also changed between rows, so the score columns do not isolate the belief network.}
-\label{tab:belief}
-\begin{tabular}{llccc}
-\toprule
-version & belief model & information gain & score vs.\ base policy & score vs.\ first engine \\
- & & (bits per state) & (200 deals) & (100 deals) \\
-\midrule
-v0.0 & hand-written rules & -- & $-0.005 \pm 0.034$ & -- \\
-v1.0 & residual convolutions & $2.10^\dagger$ & $+0.138 \pm 0.038$ & $+0.130 \pm 0.061$ \\
-v2.1 & residual convolutions, rank by rank & 3.75 & $+0.113 \pm 0.031$ & $+0.105 \pm 0.088$ \\
-v2.5 & Transformer & 4.06 & $+0.173 \pm 0.038$ & $+0.305 \pm 0.081$ \\
-v2.10 & deeper Transformer, more data & 4.44 & $+0.158 \pm 0.041$ & $+0.105 \pm 0.092$ \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\paragraph{The Transformer guesses better.}
-Table~\ref{tab:belief} lists the main belief networks.
-Replacing the convolutional network with the first Transformer raised the information gain from 3.75 to 4.06 bits per state, although the new network was 23\% smaller.
-The final version reaches 4.44 bits.
-It gives the true hidden hand about 22 times the probability that random dealing gives it, in geometric mean, compared with about 13 times for the last convolutional network.
-The final step combined a deeper network with more data, so we cannot credit the architecture alone.
-
-\paragraph{Better guesses help play, but the effect is small.}
-The cleanest test keeps the agent fixed and swaps only the belief network.
-When the first Transformer replaced the convolutional network, the score against the base policy moved from $+0.168 \pm 0.036$ to $+0.173 \pm 0.038$, which is no measurable change.
-Against our first engine it moved from $+0.135 \pm 0.098$ to $+0.305 \pm 0.081$.
-The final Transformer played directly against the first one in otherwise identical agents and won by $+0.082 \pm 0.036$ and $+0.040 \pm 0.034$ in two runs on the same 300 deals.
-That last test compares two Transformers, so it supports the added depth and data rather than the change of architecture.
-The case for the Transformer over convolutions thus rests mainly on the information gain.
 
 \begin{figure}[t]
 \centering
@@ -308,7 +276,7 @@ The case for the Transformer over convolutions thus rests mainly on the informat
 \legend{new belief network, other changes}
 \end{axis}
 \end{tikzpicture}
-\caption{Score of each accepted version against the base policy on the same 200 deals, with one standard error. Versions v2.0 and v2.4 changed only bidding and doubling and are omitted. The first learned belief network brought the largest step. Later differences between neighboring versions are mostly within noise.}
+\caption{Score of each accepted version against the base policy on the same 200 deals, with one standard error. For v2.10 we show the first of two runs; the second scored $+0.225 \pm 0.045$. Versions v2.0 and v2.4 changed only bidding and doubling and are omitted. The first learned belief network brought the largest step. Later differences between neighboring versions are mostly within noise.}
 \label{fig:progress}
 \end{figure}
 
@@ -316,8 +284,48 @@ The case for the Transformer over convolutions thus rests mainly on the informat
 Figure~\ref{fig:progress} shows every accepted version that changed card play.
 The first engine searched with hand-written beliefs and only tied with the base policy.
 With the first learned belief network, the score rose to $+0.138 \pm 0.038$.
-Later versions improved the playouts, the solver and the belief network, and the final version scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ in two runs on the same deals.
+This version also beat the first engine directly, by $+0.130 \pm 0.061$ on 100 other deals.
+Later versions improved the playouts, the solver and the belief network, and the final agent scores $+0.158 \pm 0.041$ and $+0.225 \pm 0.045$ in two runs on the same deals.
 This agrees with our view that the hidden cards are the main obstacle, although it does not prove it.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\caption{Belief networks and the agents that used them. Information gain is the average number of bits per state by which the network improves on random dealing. The first network was measured on a different validation set, marked $^\dagger$. Scores are points per farmer per game $\pm$ standard error. For v2.10 we show the first of two runs against the base policy; the second scored $+0.225 \pm 0.045$. Other parts of the agent also changed between rows, so the score columns do not isolate the belief network.}
+\label{tab:belief}
+\begin{tabular}{llccc}
+\toprule
+version & belief model & information gain & score vs.\ base policy & score vs.\ first engine \\
+ & & (bits per state) & (200 deals) & (100 deals) \\
+\midrule
+v0.0 & hand-written rules & -- & $-0.005 \pm 0.034$ & -- \\
+v1.0 & residual convolutions & $2.10^\dagger$ & $+0.138 \pm 0.038$ & $+0.130 \pm 0.061$ \\
+v2.1 & residual convolutions, rank by rank & 3.75 & $+0.113 \pm 0.031$ & $+0.105 \pm 0.088$ \\
+v2.5 & Transformer & 4.06 & $+0.173 \pm 0.038$ & $+0.305 \pm 0.081$ \\
+v2.10 & deeper Transformer, more data & 4.44 & $+0.158 \pm 0.041$ & $+0.105 \pm 0.092$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{The Transformer guesses better.}
+Table~\ref{tab:belief} lists the main belief networks.
+Replacing the convolutional network with the first Transformer raised the information gain from 3.75 to 4.06 bits per state, although the new network was 23\% smaller.
+The final network reaches 4.44 bits.
+It gives the true hidden hand about 22 times the probability that random dealing gives it, in geometric mean, compared with about 13 times for the last convolutional network.
+The final step combined a deeper network with more data, so we cannot credit the architecture alone.
+
+\paragraph{Better guesses help play, but the effect is small.}
+The cleanest test keeps the agent fixed and swaps only the belief network.
+When the first Transformer replaced the convolutional network, the score against the base policy moved from $+0.168 \pm 0.036$ to $+0.173 \pm 0.038$, which is no measurable change.
+Against our first engine it moved from $+0.135 \pm 0.098$ to $+0.305 \pm 0.081$.
+The final Transformer played directly against the first one in otherwise identical agents and won by $+0.082 \pm 0.036$ and $+0.040 \pm 0.034$ in two runs on the same 300 deals.
+That last test compares two Transformers, so it supports the added depth and data rather than the change of architecture.
+The case for the Transformer over convolutions thus rests mainly on the information gain.
+
+The matches against our first engine need the same caution.
+The final agent leads it by $+0.105 \pm 0.092$ on 100 deals, which is not statistically significant and is less than the lead measured for v2.5.
+These matches are too few to rank the later versions.
 
 \paragraph{How far these results can be trusted.}
 We evaluated every version on the same 200 deals and rejected some versions partly because of them.
@@ -332,7 +340,7 @@ A final claim needs new deals, played once with the code frozen.
 DeltaDou \citep{jiang2019deltadou} combines self-play, tree search and Bayesian inference of the hidden cards, and reports expert human level.
 Other systems choose moves directly from a learned network.
 \citet{you2020cqn} decompose the large action space, DouZero \citep{zha2021douzero} learns action values by deep Monte Carlo, and PerfectDou \citep{yang2022perfectdou} lets the critic see all cards during training.
-Residual networks improve on the original DouZero architecture \citep{chen2023dourn,douzeroresnet}, and AlphaDou \citep{lei2024alphadou} adds bidding.
+Residual networks improve on the original DouZero architecture \citep{douzeroresnet,chen2023dourn}, and AlphaDou \citep{lei2024alphadou} adds bidding.
 We build on one of these policies instead of training a new one.
 
 \paragraph{Inferring hidden cards.}
@@ -340,7 +348,7 @@ The idea that guessing the hidden cards matters is well established.
 DouZero+ \citep{zhao2022douzeroplus,zhao2024fulldouzeroplus} trains a recurrent network to predict the next player's hand and feeds the prediction to the policy, and GtDou \citep{kong2026gtdou} combines a Transformer over the play history with a hand-guessing module.
 In Skat, \citet{solinas2019improving} predict card locations from the play history, and \citet{rebstock2019policy} infer them from models of the players' policies.
 Learned Belief Search \citep{hu2021lbs} samples from an autoregressive belief model for search in Hanabi.
-Closest to our work, Ataraxos \citep{sokota2025ataraxos} trains an autoregressive Transformer that assigns the unseen Dou Dizhu cards in descending order of rank, uses it in search, and defeats both PerfectDou and DouZero.
+Closest to our work, Ataraxos \citep{sokota2026ataraxos} trains an autoregressive Transformer that assigns the unseen Dou Dizhu cards in descending order of rank, uses it in search, and defeats both PerfectDou and DouZero.
 Our belief model shares these main ideas and differs in scale and setting: it predicts counts per rank as a correction to random dealing, is trained on games of a fixed released policy, and runs within one second on one CPU core.
 We have not played against Ataraxos or PerfectDou and make no claim about relative strength.
 
@@ -353,7 +361,8 @@ We use the simpler method because it fits the time budget, and we accept its kno
 \section{Conclusion and Discussion}
 
 We expected a small game to be an easy one.
-The size of the deck was the wrong guide, because the difficulty of Dou Dizhu lies less in how far a player must look ahead than in what the player does not know.
+The size of the deck was a poor guide, and our results suggest that much of the difficulty lies in what a player does not know.
+A direct test would let the search use the true hidden hands: the gap to the current agent would show how much better guesses could still bring.
 Treating the hidden cards as the main problem also set our priorities.
 More simulations help only if they start from plausible hands, so the belief network came before faster search.
 
