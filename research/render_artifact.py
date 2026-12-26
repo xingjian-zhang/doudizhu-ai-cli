@@ -73,7 +73,8 @@ def _build_curve_svg(entries: list[dict[str, Any]], lang: str) -> str:
     def sx(idx: int) -> float:
         if len(pts) == 1:
             return pad_l + plot_w * 0.5
-        return pad_l + (idx / (len(pts) - 1)) * plot_w
+        inner = min(38.0, plot_w * 0.08)
+        return pad_l + inner + (idx / (len(pts) - 1)) * (plot_w - 2.0 * inner)
 
     def sy(val: float) -> float:
         return pad_t + (y_hi - val) / max(1e-9, y_hi - y_lo) * plot_h
