@@ -916,9 +916,25 @@ _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_fast_belief_net(weights_path: str | Path) -> Any:
-    """Auto-detect architecture from `.npz` metadata and load V1, AR (v1.1), ARV2 (v1.2), or V2DP."""
+    """Auto-detect architecture from `.npz` metadata and load V1..Transformer."""
     d = np.load(weights_path)
     arch = int(d["meta_arch"][0]) if "meta_arch" in d else 1
+    if arch == 8:
+        from doudizhu_ai.belief_transformer_v2 import FastBeliefNetTransformerV2
+
+        return FastBeliefNetTransformerV2(weights_path)
+    if arch == 7:
+        from doudizhu_ai.belief_transformer import FastBeliefNetTransformer
+
+        return FastBeliefNetTransformer(weights_path)
+    if arch == 6:
+        from doudizhu_ai.belief_ar_v4 import FastBeliefNetARV4
+
+        return FastBeliefNetARV4(weights_path)
+    if arch == 5:
+        from doudizhu_ai.belief_ar_v3 import FastBeliefNetARV3
+
+        return FastBeliefNetARV3(weights_path)
     if arch == 4:
         from doudizhu_ai.belief_v2_dp import FastBeliefNetV2DP
 

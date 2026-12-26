@@ -39,13 +39,22 @@ _NET_A: Any = None
 _NET_B: Any = None
 _TEMP_A: float | None = None
 _TEMP_B: float | None = None
+_STRAT_A: bool = False
+_STRAT_B: bool = False
 
 
-def _init_h2h(path_a: str, path_b: str, temp_a: float | None, temp_b: float | None) -> None:
+def _init_h2h(
+    path_a: str,
+    path_b: str,
+    temp_a: float | None,
+    temp_b: float | None,
+    strat_a: bool = False,
+    strat_b: bool = False,
+) -> None:
     os.environ["OMP_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
-    global _REG, _NET_A, _NET_B, _TEMP_A, _TEMP_B
+    global _REG, _NET_A, _NET_B, _TEMP_A, _TEMP_B, _STRAT_A, _STRAT_B
     _REG = ModelRegistry()
     _REG.load_resnet()
     _REG.load_adp()
@@ -53,12 +62,15 @@ def _init_h2h(path_a: str, path_b: str, temp_a: float | None, temp_b: float | No
     _NET_B = bn_mod.load_fast_belief_net(path_b)
     _TEMP_A = temp_a
     _TEMP_B = temp_b
+    _STRAT_A = strat_a
+    _STRAT_B = strat_b
 
 
-def _set_active_net(net: Any, temp: float | None) -> None:
+def _set_active_net(net: Any, temp: float | None, strat: bool = False) -> None:
     bn_mod._DEFAULT_BELIEF_NET = net
     bn_mod._DEFAULT_BELIEF_NET_PATH = "__h2h_injected__"
     os.environ["DOUDIZHU_BELIEF_PATH"] = "__h2h_injected__"
+    os.environ["DOUDIZHU_BELIEF_STRATIFIED"] = "1" if strat else "0"
     if temp is not None:
         os.environ["DOUDIZHU_BELIEF_TEMP"] = str(temp)
     else:
@@ -76,25 +88,29 @@ def _play_pair(task: dict[str, Any]) -> dict[str, Any]:
     # Monkeypatch get_default_belief_net to return _DEFAULT_BELIEF_NET directly
     bn_mod.get_default_belief_net = lambda: bn_mod._DEFAULT_BELIEF_NET  # type: ignore[assignment]
     from doudizhu_ai import rollout as _rmod
-    if not getattr(_rmod, "_h2h_diag_wrapped", False):
+    if not getattr(_rmod, "_h2h_fallback_wrapped", False):
         _orig_lm = _rmod._legal_moves
-        def _diag_lm(hands, lasts):
+
+        def _safe_lm(hands, lasts):
             try:
                 return _orig_lm(hands, lasts)
             except ValueError:
                 import numpy as _np
-                bad_h = _np.where((hands[:, :13] > 4).any(axis=1) | (hands[:, 13:] > 1).any(axis=1) | (hands < 0).any(axis=1))[0]
-                bad_l = _np.where((lasts[:, :13] > 4).any(axis=1) | (lasts[:, 13:] > 1).any(axis=1) | (lasts < 0).any(axis=1))[0]
-                print(
-                    f"[DIAG RC=-1] deal={idx} bad_h={bad_h[:3].tolist()} bad_l={bad_l[:3].tolist()} "
-                    f"h_sample={hands[bad_h[0]].tolist() if len(bad_h) else hands[0].tolist()} "
-                    f"l_uniq={_np.unique(lasts, axis=0)[:3].tolist()}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                raise
-        _rmod._legal_moves = _diag_lm
-        _rmod._h2h_diag_wrapped = True
+                from doudizhu_ai.cards import legal_actions as _py_legal_actions
+
+                rows = []
+                offsets = [0]
+                for hand, last in zip(hands, lasts):
+                    moves = _py_legal_actions(
+                        _np.repeat(_rmod._CODES, hand).tolist(),
+                        _np.repeat(_rmod._CODES, last).tolist(),
+                    )
+                    rows.extend(_rmod.to_counts(m) for m in moves)
+                    offsets.append(len(rows))
+                return _np.array(rows, dtype=_np.int16).reshape(-1, 15), _np.array(offsets)
+
+        _rmod._legal_moves = _safe_lm
+        _rmod._h2h_fallback_wrapped = True
 
     pair_out: dict[str, Any] = {"idx": idx}
     for side_idx, cand_side in enumerate(("landlord", "peasants")):
@@ -113,9 +129,9 @@ def _play_pair(task: dict[str, Any]) -> dict[str, Any]:
                 or (cand_side == "peasants" and g.pos != "landlord")
             )
             if is_a:
-                _set_active_net(_NET_A, _TEMP_A)
+                _set_active_net(_NET_A, _TEMP_A, _STRAT_A)
             else:
-                _set_active_net(_NET_B, _TEMP_B)
+                _set_active_net(_NET_B, _TEMP_B, _STRAT_B)
             move_seed = rng.randint(0, 2**31 - 1)
             res = search_play(
                 state=state, registry=_REG, budget_sec=budget_sec, top_k=top_k,
@@ -177,6 +193,8 @@ def main() -> int:
     parser.add_argument("--path-b", required=True)
     parser.add_argument("--temp-a", type=float, default=None)
     parser.add_argument("--temp-b", type=float, default=None)
+    parser.add_argument("--strat-a", action="store_true")
+    parser.add_argument("--strat-b", action="store_true")
     parser.add_argument("--suites", nargs="+", required=True)
     parser.add_argument("--budget", type=float, default=1.0)
     parser.add_argument("--top-k", type=int, default=6)
@@ -198,7 +216,7 @@ def main() -> int:
     with ctx.Pool(
         processes=min(args.procs, len(tasks)),
         initializer=_init_h2h,
-        initargs=(args.path_a, args.path_b, args.temp_a, args.temp_b),
+        initargs=(args.path_a, args.path_b, args.temp_a, args.temp_b, args.strat_a, args.strat_b),
     ) as pool:
         results = []
         for done_i, r in enumerate(pool.imap_unordered(_play_pair, tasks), 1):

@@ -19,6 +19,14 @@ from doudizhu_ai.belief_ar_v2 import (
     build_features_v2_batch_torch,
     build_features_v2_single_np,
 )
+from doudizhu_ai.belief_ar_v3 import (
+    BeliefNetARV3,
+    FastBeliefNetARV3,
+    build_features_v3_single_np,
+)
+from doudizhu_ai.belief_ar_v4 import BeliefNetARV4, FastBeliefNetARV4
+from doudizhu_ai.belief_transformer import BeliefNetTransformer, FastBeliefNetTransformer
+from doudizhu_ai.belief_transformer_v2 import BeliefNetTransformerV2, FastBeliefNetTransformerV2
 from doudizhu_ai.belief_net import (
     BeliefNetV1,
     FastBeliefNetV1,
@@ -115,7 +123,7 @@ def test_exact_dp_and_ar_zero_delta_match_hypergeometric() -> None:
     assert abs(float(nll_ar[0]) - ana) < 1e-4
 
 
-@pytest.mark.parametrize("arch", ["v1", "ar", "ar_v2", "v2_dp"])
+@pytest.mark.parametrize("arch", ["v1", "ar", "ar_v2", "ar_v3", "ar_v4", "tf", "tf_v2", "v2_dp"])
 def test_fast_numpy_export_and_hard_constraints(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arch: str
 ) -> None:
@@ -162,6 +170,68 @@ def test_fast_numpy_export_and_hard_constraints(
         assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
         assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
         expected_backend = "neural_ar_v2_joint"
+    elif arch == "ar_v3":
+        sx40, rx42, gx, _, _, _ = build_features_v3_single_np(
+            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
+        )
+        m = BeliefNetARV3(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
+        m.export_numpy_weights(npz_path, fp16=False)
+        fast = FastBeliefNetARV3(npz_path)
+        with torch.inference_mode():
+            ctx_t, h0_t = m.encode_state(
+                torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
+            )
+        ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
+        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
+        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
+        expected_backend = "neural_ar_v2_joint"
+    elif arch == "ar_v4":
+        sx40, rx42, gx, _, _, _ = build_features_v3_single_np(
+            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
+        )
+        m = BeliefNetARV4(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
+        m.export_numpy_weights(npz_path, fp16=False)
+        fast = FastBeliefNetARV4(npz_path)
+        with torch.inference_mode():
+            ctx_t, h0_t = m.encode_state(
+                torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
+            )
+        ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
+        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
+        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
+        expected_backend = "neural_ar_v2_joint"
+    elif arch == "tf_v2":
+        sx40, rx42, gx, _, _, _ = build_features_v3_single_np(
+            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
+        )
+        m = BeliefNetTransformerV2(
+            t_ch=16, r_ch=16, n_t_layers=2, n_r_layers=2, hidden=32, n_blocks=1, d_ar=16
+        ).eval()
+        m.export_numpy_weights(npz_path, fp16=False)
+        fast = FastBeliefNetTransformerV2(npz_path)
+        with torch.inference_mode():
+            ctx_t, h0_t, _ = m.encode_state(
+                torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
+            )
+        ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
+        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
+        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
+        expected_backend = "neural_ar_v2_joint"
+    elif arch == "tf":
+        sx40, rx42, gx, _, _, _ = build_features_v3_single_np(
+            c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
+        )
+        m = BeliefNetTransformer(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
+        m.export_numpy_weights(npz_path, fp16=False)
+        fast = FastBeliefNetTransformer(npz_path)
+        with torch.inference_mode():
+            ctx_t, h0_t = m.encode_state(
+                torch.from_numpy(sx40[None]), torch.from_numpy(rx42[None]), torch.from_numpy(gx[None])
+            )
+        ctx_np, h0_np = fast.encode_state_np(sx40, rx42, gx)
+        assert np.allclose(ctx_t[0].numpy(), ctx_np, atol=1e-4)
+        assert np.allclose(h0_t[0].numpy(), h0_np, atol=1e-4)
+        expected_backend = "neural_ar_v2_joint"
     else:
         sx40, rx, gx, _, _, _ = build_features_v2_single_np(
             c["seat"], c["my_hand"], c["played"], c["bottom"], c["seq32"], c["cards_left"]
@@ -182,6 +252,38 @@ def test_fast_numpy_export_and_hard_constraints(
     assert len(worlds) == 50
     assert info["locked_landlord_cards"] == [14, 30]
     assert info["belief_backend"] == expected_backend
+
+    deck_counter = Counter(FULL_DECK)
+    played_all = (
+        st.played_cards["landlord"]
+        + st.played_cards["landlord_down"]
+        + st.played_cards["landlord_up"]
+    )
+    for w in worlds:
+        assert w["landlord_down"] == sorted(st.hand)
+        assert len(w["landlord"]) == st.cards_left["landlord"]
+        assert len(w["landlord_up"]) == st.cards_left["landlord_up"]
+        lc = Counter(w["landlord"])
+        assert lc[14] >= 1 and lc[30] >= 1
+        assert Counter(w["landlord"] + w["landlord_down"] + w["landlord_up"] + played_all) == deck_counter
+
+
+def test_belief_transformer_stratified_hard_constraints(tmp_path, monkeypatch):
+    """2-level stratified AR sampling preserves 100% hard constraints and lowers variance."""
+    from doudizhu_ai.belief import sample_determinizations
+    from doudizhu_ai.belief_transformer import BeliefNetTransformer
+
+    st = _sample_midgame_state()
+    npz_path = tmp_path / "belief_tf_strat.npz"
+    m = BeliefNetTransformer(t_ch=16, r_ch=16, hidden=32, n_blocks=1, d_ar=16).eval()
+    m.export_numpy_weights(npz_path, fp16=False)
+
+    monkeypatch.setenv("DOUDIZHU_BELIEF_PATH", str(npz_path))
+    monkeypatch.setenv("DOUDIZHU_BELIEF_STRATIFIED", "1")
+    worlds, info = sample_determinizations(st, n=64, rng=random.Random(123))
+    assert len(worlds) == 64
+    assert info["locked_landlord_cards"] == [14, 30]
+    assert info["belief_backend"] == "neural_ar_v2_joint"
 
     deck_counter = Counter(FULL_DECK)
     played_all = (

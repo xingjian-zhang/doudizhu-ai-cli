@@ -1,0 +1,751 @@
+"""BeliefNetTransformerV2 (v1.8, meta_arch=8): Deep Dual-Axis GELU Transformer + Rich AR GRU.
+
+Upgrades over BeliefNetTransformer (v1.6, meta_arch=7):
+  1. 2 stacked layers of 32x32 Masked Temporal Self-Attention (Pre-LN + GELU FFN) for 2-hop
+     trick-sequence reasoning across the 32 recent plies.
+  2. 3 stacked layers of [15x32 Rank-to-History Cross-Attention -> 15x15 Rank Self-Attention + GELU FFN].
+  3. Lean Global Fusion (hidden=192, 1 ResMLP block) freeing parameter budget for attention & AR.
+  4. Enhanced d_ar=80 High-to-Low Autoregressive GRU with 13 dynamic features per rank step:
+     prev_k_oh (5), rem_n0/20, rt_i/40, rem_n0/rt_i, u_i/4, k_min/4, k_max/4, opp0_has_rj, opp0_has_bj.
+  5. Training-only auxiliary Rocket & Bomb heads (dropped at .npz export, 0 inference overhead).
+  6. 1-slot encoder cache in FastBeliefNetTransformerV2 (PIMC refill = 0.00ms encode) +
+     optional zero-bias 2-level stratified AR sampling (`DOUDIZHU_BELIEF_STRATIFIED=1`).
+"""
+
+from __future__ import annotations
+
+import math
+import os
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+from doudizhu_ai.belief_ar import AR_ORDER, _AR_ORDER_NP, _LGAMMA_NP, _NEG_INF, _log_comb_torch
+from doudizhu_ai.belief_ar_v2 import SEQ_IN_CHANNELS_V2, _LGAMMA_F32
+from doudizhu_ai.belief_ar_v3 import (
+    RANK_IN_CHANNELS_V3,
+    _layernorm_2d_np,
+    build_features_v3_single_np,
+)
+from doudizhu_ai.belief_ar_v4 import RankHistoryCrossAttentionBlock
+from doudizhu_ai.belief_net import GLOBAL_FEATURES_DIM, _conv1d_k3_np, _layernorm_np
+from doudizhu_ai.belief_transformer import _run_cross_attn_np
+
+_SQRT_2_OVER_PI = math.sqrt(2.0 / math.pi)
+
+
+def _gelu_np(x: np.ndarray) -> np.ndarray:
+    """Fast tanh-approximated GELU matching PyTorch `F.gelu(..., approximate='tanh')`."""
+    return np.float32(0.5) * x * (
+        np.float32(1.0) + np.tanh(np.float32(_SQRT_2_OVER_PI) * (x + np.float32(0.044715) * x * x * x))
+    )
+
+
+class SelfAttentionGeluBlock(nn.Module):
+    """4-Head Pre-LN (Optionally Masked) Self-Attention + GELU FFN."""
+
+    def __init__(self, d_model: int, n_heads: int = 4, dropout: float = 0.08) -> None:
+        super().__init__()
+        assert d_model % n_heads == 0
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.d_head = d_model // n_heads
+
+        self.ln1 = nn.LayerNorm(d_model)
+        self.qkv = nn.Linear(d_model, 3 * d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.ln2 = nn.LayerNorm(d_model)
+        self.ff1 = nn.Linear(d_model, d_model * 2)
+        self.ff2 = nn.Linear(d_model * 2, d_model)
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor, valid_mask: torch.Tensor | None = None) -> torch.Tensor:
+        B, L, D = x.shape
+        h = self.ln1(x)
+        qkv = self.qkv(h).view(B, L, 3, self.n_heads, self.d_head).permute(2, 0, 3, 1, 4)
+        q, k, v = qkv[0], qkv[1], qkv[2]
+        scores = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(float(self.d_head)))
+        if valid_mask is not None:
+            safe_mask = valid_mask.clone()
+            safe_mask[:, 0] = True
+            scores = scores.masked_fill(~safe_mask[:, None, None, :], -1e4)
+            attn = torch.softmax(scores, dim=-1)
+            any_valid = valid_mask.any(dim=1).float().view(B, 1, 1, 1)
+            ctx = ((attn * any_valid) @ v).transpose(1, 2).contiguous().view(B, L, D)
+        else:
+            attn = torch.softmax(scores, dim=-1)
+            ctx = (attn @ v).transpose(1, 2).contiguous().view(B, L, D)
+        x = x + self.drop(self.out_proj(ctx))
+        x = x + self.drop(self.ff2(F.gelu(self.ff1(self.ln2(x)), approximate="tanh")))
+        return x
+
+
+class BeliefNetTransformerV2(nn.Module):
+    """Deep Dual-Axis GELU Belief Transformer (v1.8, meta_arch=8)."""
+
+    def __init__(
+        self,
+        t_ch: int = 72,
+        r_ch: int = 80,
+        n_t_layers: int = 2,
+        n_r_layers: int = 3,
+        hidden: int = 192,
+        n_blocks: int = 1,
+        d_ar: int = 80,
+        dropout: float = 0.08,
+    ) -> None:
+        super().__init__()
+        self.t_ch = t_ch
+        self.r_ch = r_ch
+        self.n_t_layers = n_t_layers
+        self.n_r_layers = n_r_layers
+        self.hidden = hidden
+        self.n_blocks = n_blocks
+        self.d_ar = d_ar
+
+        # 1. Temporal stream: Dilated Conv1d + N stacked 32x32 Masked Temporal Self-Attention blocks
+        self.t_in = nn.Conv1d(SEQ_IN_CHANNELS_V2, t_ch, kernel_size=3, padding=1)
+        self.t_b1_c1 = nn.Conv1d(t_ch, t_ch, kernel_size=3, padding=1)
+        self.t_b1_c2 = nn.Conv1d(t_ch, t_ch, kernel_size=3, padding=1)
+        self.t_b2_c1 = nn.Conv1d(t_ch, t_ch, kernel_size=3, padding=3, dilation=3)
+        self.t_b2_c2 = nn.Conv1d(t_ch, t_ch, kernel_size=3, padding=1)
+        self.t_pos = nn.Parameter(torch.randn(1, 32, t_ch) * 0.02)
+        self.t_layers = nn.ModuleList(
+            [SelfAttentionGeluBlock(d_model=t_ch, n_heads=4, dropout=dropout) for _ in range(n_t_layers)]
+        )
+
+        # 2. Rank stream: Conv1d + M stacked [15x32 Cross-Attn -> 15x15 Self-Attn + GELU FFN]
+        self.r_in = nn.Conv1d(RANK_IN_CHANNELS_V3, r_ch, kernel_size=3, padding=1)
+        self.r_b1_c1 = nn.Conv1d(r_ch, r_ch, kernel_size=3, padding=1)
+        self.r_b1_c2 = nn.Conv1d(r_ch, r_ch, kernel_size=3, padding=1)
+        self.r_pos = nn.Parameter(torch.randn(1, 15, r_ch) * 0.02)
+
+        self.cross_layers = nn.ModuleList(
+            [
+                RankHistoryCrossAttentionBlock(d_model=r_ch, d_kv_in=t_ch, n_heads=4, dropout=dropout)
+                for _ in range(n_r_layers)
+            ]
+        )
+        self.self_layers = nn.ModuleList(
+            [SelfAttentionGeluBlock(d_model=r_ch, n_heads=4, dropout=dropout) for _ in range(n_r_layers)]
+        )
+
+        self.r_to_flat = nn.Linear(r_ch, 24)
+        self.r_to_ar = nn.Linear(r_ch, d_ar)
+
+        # 3. Lean Global Fusion
+        in_dim = 15 * 24 + GLOBAL_FEATURES_DIM + 5 * t_ch
+        self.fc_in = nn.Linear(in_dim, hidden)
+        self.ln_in = nn.LayerNorm(hidden)
+        self.blocks = nn.ModuleList(
+            [
+                nn.ModuleDict(
+                    {
+                        "fc1": nn.Linear(hidden, hidden),
+                        "ln1": nn.LayerNorm(hidden),
+                        "fc2": nn.Linear(hidden, hidden),
+                        "ln2": nn.LayerNorm(hidden),
+                    }
+                )
+                for _ in range(n_blocks)
+            ]
+        )
+        self.drop = nn.Dropout(dropout)
+
+        # 4. Richer d_ar=80 High-to-Low Autoregressive GRU Decoder (13 dynamic features)
+        self.ctx_proj = nn.Linear(hidden, 15 * d_ar)
+        self.h0_proj = nn.Linear(hidden, d_ar)
+        self.gru = nn.GRUCell(d_ar + 13, d_ar)
+        self.ar_head = nn.Linear(d_ar, 5)
+        nn.init.zeros_(self.ar_head.bias)
+        nn.init.normal_(self.ar_head.weight, mean=0.0, std=0.01)
+
+        # 5. Training-only auxiliary heads (omitted from .npz export!)
+        self.aux_rocket_head = nn.Linear(hidden, 1)
+        self.aux_bomb_head = nn.Linear(hidden, 1)
+
+    def encode_state(
+        self, seq_x: torch.Tensor, rank_x: torch.Tensor, glob_x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        valid_mask = seq_x[:, 30, :] > 0.5  # (B, 32) bool
+
+        ht = F.relu(self.t_in(seq_x))
+        rt = F.relu(self.t_b1_c1(ht))
+        ht = F.relu(ht + self.t_b1_c2(rt))
+        rt = F.relu(self.t_b2_c1(ht))
+        ht = F.relu(ht + self.t_b2_c2(rt))
+        hist_seq = ht.transpose(1, 2) + self.t_pos
+        for t_blk in self.t_layers:
+            hist_seq = t_blk(hist_seq, valid_mask)
+        t_pool = torch.cat(
+            [
+                hist_seq[:, 0, :],
+                hist_seq[:, 1, :],
+                hist_seq[:, 2, :],
+                hist_seq.mean(dim=1),
+                hist_seq.amax(dim=1),
+            ],
+            dim=-1,
+        )
+
+        hr = F.relu(self.r_in(rank_x))
+        rr = F.relu(self.r_b1_c1(hr))
+        hr = F.relu(hr + self.r_b1_c2(rr))
+        hr_seq = hr.transpose(1, 2) + self.r_pos
+        for cross_blk, self_blk in zip(self.cross_layers, self.self_layers):
+            hr_seq = self_blk(cross_blk(hr_seq, hist_seq, valid_mask))
+
+        r_flat = F.gelu(self.r_to_flat(hr_seq), approximate="tanh").reshape(seq_x.shape[0], -1)
+        r_ar_ord = torch.flip(self.r_to_ar(hr_seq), dims=[1])
+
+        x = torch.cat([r_flat, glob_x, t_pool], dim=-1)
+        x = F.gelu(self.ln_in(self.fc_in(x)), approximate="tanh")
+        for blk in self.blocks:
+            r = F.gelu(blk["ln1"](blk["fc1"](x)), approximate="tanh")
+            r = self.drop(r)
+            x = F.gelu(x + blk["ln2"](blk["fc2"](r)), approximate="tanh")
+
+        step_ctx = self.ctx_proj(x).view(-1, 15, self.d_ar) + r_ar_ord
+        h0 = torch.tanh(self.h0_proj(x))
+        return step_ctx, h0, x
+
+    def forward_teacher_forced(
+        self,
+        seq_x: torch.Tensor,
+        rank_x: torch.Tensor,
+        glob_x: torch.Tensor,
+        free_pool: torch.Tensor,
+        target_k0: torch.Tensor,
+        need0: torch.Tensor,
+        temperature: float = 1.0,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        dev = seq_x.device
+        B = seq_x.shape[0]
+        lgamma_tab = torch.tensor(_LGAMMA_NP, device=dev, dtype=torch.float32)
+        k_grid = torch.arange(5, device=dev, dtype=torch.long).view(1, 5)
+
+        step_ctx, h, g_emb = self.encode_state(seq_x, rank_x, glob_x)
+        aux_rocket_logit = self.aux_rocket_head(g_emb).squeeze(-1)
+        aux_bomb_logit = self.aux_bomb_head(g_emb).squeeze(-1)
+
+        with torch.amp.autocast(device_type=dev.type, enabled=False):
+            step_ctx = step_ctx.float()
+            h = h.float()
+            aux_rocket_logit = aux_rocket_logit.float()
+            aux_bomb_logit = aux_bomb_logit.float()
+
+            order = torch.tensor(AR_ORDER, device=dev, dtype=torch.long)
+            u_ord = free_pool[:, order]
+            k_ord = target_k0[:, order]
+            rev_cs = torch.cumsum(torch.flip(u_ord, dims=[1]), dim=1)
+            rem_tot_all = torch.flip(rev_cs, dims=[1])
+            rem_after_all = rem_tot_all - u_ord
+
+            rem_n0 = need0.clone()
+            prev_k_oh = torch.zeros((B, 5), device=dev, dtype=torch.float32)
+            opp0_has_rj = torch.zeros(B, device=dev, dtype=torch.float32)
+            opp0_has_bj = torch.zeros(B, device=dev, dtype=torch.float32)
+            total_nll = torch.zeros(B, device=dev, dtype=torch.float32)
+            deltas_list: list[torch.Tensor] = []
+            step0_probs = torch.zeros((B, 5), device=dev, dtype=torch.float32)
+
+            for i in range(15):
+                u_i = u_ord[:, i]
+                ra_i = rem_after_all[:, i]
+                rt_i = rem_tot_all[:, i]
+                k_min_1d = torch.clamp(rem_n0 - ra_i, min=0)
+                k_max_1d = torch.minimum(u_i, rem_n0)
+                dyn = torch.stack(
+                    [
+                        rem_n0.float() / 20.0,
+                        rt_i.float() / 40.0,
+                        rem_n0.float() / torch.clamp(rt_i, min=1).float(),
+                        u_i.float() / 4.0,
+                        k_min_1d.float() / 4.0,
+                        k_max_1d.float() / 4.0,
+                        opp0_has_rj,
+                        opp0_has_bj,
+                    ],
+                    dim=1,
+                )
+                z_i = torch.cat([step_ctx[:, i, :], prev_k_oh, dyn], dim=1)
+                h = self.gru(z_i, h)
+                delta_i = self.ar_head(h).float()
+                deltas_list.append(delta_i)
+
+                legal = (k_grid >= k_min_1d.unsqueeze(1)) & (k_grid <= k_max_1d.unsqueeze(1))
+                log_hg = (
+                    _log_comb_torch(u_i.unsqueeze(1), k_grid, lgamma_tab)
+                    + _log_comb_torch(ra_i.unsqueeze(1), rem_n0.unsqueeze(1) - k_grid, lgamma_tab)
+                    - _log_comb_torch(rt_i.unsqueeze(1), rem_n0.unsqueeze(1), lgamma_tab)
+                )
+                logits_i = torch.where(
+                    legal, log_hg + delta_i * float(temperature), torch.full_like(delta_i, _NEG_INF)
+                )
+                log_probs_i = F.log_softmax(logits_i, dim=1)
+                if i == 0:
+                    step0_probs = torch.exp(log_probs_i)
+
+                gt_i = torch.clamp(k_ord[:, i], 0, 4)
+                total_nll = total_nll - log_probs_i.gather(dim=1, index=gt_i.unsqueeze(1)).squeeze(1)
+                if i == 0:
+                    opp0_has_rj = (gt_i > 0).float()
+                elif i == 1:
+                    opp0_has_bj = (gt_i > 0).float()
+                rem_n0 = torch.clamp(rem_n0 - gt_i, min=0)
+                prev_k_oh = F.one_hot(gt_i, num_classes=5).float()
+
+            delta_all = torch.stack(deltas_list, dim=1)
+        return total_nll, delta_all, step0_probs, aux_rocket_logit, aux_bomb_logit
+
+    @torch.no_grad()
+    def sample_batch_torch(
+        self,
+        seq_x: torch.Tensor,
+        rank_x: torch.Tensor,
+        glob_x: torch.Tensor,
+        free_pool: torch.Tensor,
+        need0: torch.Tensor,
+        n_samples: int = 16,
+        temperature: float = 1.0,
+    ) -> torch.Tensor:
+        dev = seq_x.device
+        B = seq_x.shape[0]
+        K = n_samples
+        BK = B * K
+        lgamma_tab = torch.tensor(_LGAMMA_NP, device=dev, dtype=torch.float32)
+        k_grid = torch.arange(5, device=dev, dtype=torch.long).view(1, 5)
+
+        step_ctx, h0, _ = self.encode_state(seq_x, rank_x, glob_x)
+        with torch.amp.autocast(device_type=dev.type, enabled=False):
+            step_ctx = step_ctx.float().repeat_interleave(K, dim=0)
+            h = h0.float().repeat_interleave(K, dim=0)
+            order = torch.tensor(AR_ORDER, device=dev, dtype=torch.long)
+            u_ord = free_pool[:, order].repeat_interleave(K, dim=0)
+            rev_cs = torch.cumsum(torch.flip(u_ord, dims=[1]), dim=1)
+            rem_tot_all = torch.flip(rev_cs, dims=[1])
+            rem_after_all = rem_tot_all - u_ord
+
+            rem_n0 = need0.repeat_interleave(K, dim=0)
+            prev_k_oh = torch.zeros((BK, 5), device=dev, dtype=torch.float32)
+            opp0_has_rj = torch.zeros(BK, device=dev, dtype=torch.float32)
+            opp0_has_bj = torch.zeros(BK, device=dev, dtype=torch.float32)
+            out_ord = torch.zeros((BK, 15), device=dev, dtype=torch.long)
+
+            for i in range(15):
+                u_i = u_ord[:, i]
+                ra_i = rem_after_all[:, i]
+                rt_i = rem_tot_all[:, i]
+                k_min_1d = torch.clamp(rem_n0 - ra_i, min=0)
+                k_max_1d = torch.minimum(u_i, rem_n0)
+                dyn = torch.stack(
+                    [
+                        rem_n0.float() / 20.0,
+                        rt_i.float() / 40.0,
+                        rem_n0.float() / torch.clamp(rt_i, min=1).float(),
+                        u_i.float() / 4.0,
+                        k_min_1d.float() / 4.0,
+                        k_max_1d.float() / 4.0,
+                        opp0_has_rj,
+                        opp0_has_bj,
+                    ],
+                    dim=1,
+                )
+                z_i = torch.cat([step_ctx[:, i, :], prev_k_oh, dyn], dim=1)
+                h = self.gru(z_i, h)
+                delta_i = self.ar_head(h).float()
+
+                legal = (k_grid >= k_min_1d.unsqueeze(1)) & (k_grid <= k_max_1d.unsqueeze(1))
+                log_hg = (
+                    _log_comb_torch(u_i.unsqueeze(1), k_grid, lgamma_tab)
+                    + _log_comb_torch(ra_i.unsqueeze(1), rem_n0.unsqueeze(1) - k_grid, lgamma_tab)
+                    - _log_comb_torch(rt_i.unsqueeze(1), rem_n0.unsqueeze(1), lgamma_tab)
+                )
+                logits_i = torch.where(
+                    legal, log_hg + delta_i * float(temperature), torch.full_like(delta_i, _NEG_INF)
+                )
+                probs_i = F.softmax(logits_i, dim=1)
+                chosen = torch.multinomial(probs_i, num_samples=1).squeeze(1)
+                out_ord[:, i] = chosen
+                if i == 0:
+                    opp0_has_rj = (chosen > 0).float()
+                elif i == 1:
+                    opp0_has_bj = (chosen > 0).float()
+                rem_n0 = torch.clamp(rem_n0 - chosen, min=0)
+                prev_k_oh = F.one_hot(chosen, num_classes=5).float()
+
+        return torch.flip(out_ord, dims=[1]).view(B, K, 15)
+
+    def export_numpy_weights(self, path: str | Path, fp16: bool = True, temperature: float = 1.0) -> None:
+        dtype = np.float16 if fp16 else np.float32
+        sd = {k: v.detach().cpu().numpy() for k, v in self.state_dict().items()}
+        arrays: dict[str, np.ndarray] = {
+            "meta_arch": np.array([8], dtype=np.int32),  # 8 = BeliefNetTransformerV2
+            "meta_t_ch": np.array([self.t_ch], dtype=np.int32),
+            "meta_r_ch": np.array([self.r_ch], dtype=np.int32),
+            "meta_n_t_layers": np.array([self.n_t_layers], dtype=np.int32),
+            "meta_n_r_layers": np.array([self.n_r_layers], dtype=np.int32),
+            "meta_hidden": np.array([self.hidden], dtype=np.int32),
+            "meta_n_blocks": np.array([self.n_blocks], dtype=np.int32),
+            "meta_d_ar": np.array([self.d_ar], dtype=np.int32),
+            "meta_temperature": np.array([temperature], dtype=np.float32),
+        }
+        for k, v in sd.items():
+            if k.startswith("aux_"):
+                continue  # Training-only heads dropped at export
+            arrays[k] = v.astype(dtype) if v.ndim >= 2 else v.astype(np.float32)
+        out = Path(path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(out, **arrays)
+
+
+def _run_self_attn_gelu_np(
+    x: np.ndarray,
+    n_heads: int,
+    ln1: tuple[np.ndarray, np.ndarray],
+    qkv: tuple[np.ndarray, np.ndarray],
+    out_p: tuple[np.ndarray, np.ndarray],
+    ln2: tuple[np.ndarray, np.ndarray],
+    ff1: tuple[np.ndarray, np.ndarray],
+    ff2: tuple[np.ndarray, np.ndarray],
+    valid_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    L, D = x.shape
+    Dh = D // n_heads
+    if valid_mask is None or np.any(valid_mask):
+        h_ln = _layernorm_2d_np(x, *ln1)
+        qkv_v = (h_ln @ qkv[0] + qkv[1]).reshape(L, 3, n_heads, Dh)
+        q = qkv_v[:, 0].transpose(1, 0, 2)
+        k = qkv_v[:, 1].transpose(1, 0, 2)
+        v = qkv_v[:, 2].transpose(1, 0, 2)
+        sc = np.matmul(q, k.transpose(0, 2, 1)) * np.float32(1.0 / math.sqrt(float(Dh)))
+        if valid_mask is not None:
+            sc = np.where(valid_mask[None, None, :], sc, np.float32(-1e4))
+        sc -= sc.max(axis=-1, keepdims=True)
+        att = np.exp(sc)
+        att /= att.sum(axis=-1, keepdims=True)
+        ctx = np.matmul(att, v).transpose(1, 0, 2).reshape(L, D)
+        x = x + (ctx @ out_p[0] + out_p[1])
+    else:
+        x = x + out_p[1]
+    ff = _gelu_np(_layernorm_2d_np(x, *ln2) @ ff1[0] + ff1[1])
+    return x + (ff @ ff2[0] + ff2[1])
+
+
+class FastBeliefNetTransformerV2:
+    """Pure-NumPy fast CPU runtime for BeliefNetTransformerV2 (v1.8, meta_arch=8)."""
+
+    def __init__(self, weights_path: str | Path) -> None:
+        d = np.load(weights_path)
+        self.t_ch = int(d["meta_t_ch"][0])
+        self.r_ch = int(d["meta_r_ch"][0])
+        self.n_t_layers = int(d["meta_n_t_layers"][0])
+        self.n_r_layers = int(d["meta_n_r_layers"][0])
+        self.hidden = int(d["meta_hidden"][0])
+        self.n_blocks = int(d["meta_n_blocks"][0])
+        self.d_ar = int(d["meta_d_ar"][0])
+        self.temperature = float(d["meta_temperature"][0]) if "meta_temperature" in d else 1.0
+
+        def prep_conv(name: str) -> tuple[np.ndarray, np.ndarray]:
+            w = d[f"{name}.weight"].astype(np.float32)
+            return np.ascontiguousarray(w.transpose(2, 1, 0).reshape(-1, w.shape[0])), np.ascontiguousarray(
+                d[f"{name}.bias"].astype(np.float32)
+            )
+
+        def prep_lin(name: str) -> tuple[np.ndarray, np.ndarray]:
+            return np.ascontiguousarray(d[f"{name}.weight"].astype(np.float32).T), np.ascontiguousarray(
+                d[f"{name}.bias"].astype(np.float32)
+            )
+
+        def prep_ln(name: str) -> tuple[np.ndarray, np.ndarray]:
+            return np.ascontiguousarray(d[f"{name}.weight"].astype(np.float32)), np.ascontiguousarray(
+                d[f"{name}.bias"].astype(np.float32)
+            )
+
+        def prep_self(prefix: str) -> tuple[Any, ...]:
+            return (
+                prep_ln(f"{prefix}.ln1"),
+                prep_lin(f"{prefix}.qkv"),
+                prep_lin(f"{prefix}.out_proj"),
+                prep_ln(f"{prefix}.ln2"),
+                prep_lin(f"{prefix}.ff1"),
+                prep_lin(f"{prefix}.ff2"),
+            )
+
+        def prep_cross(prefix: str) -> tuple[Any, ...]:
+            return (
+                prep_ln(f"{prefix}.ln_q"),
+                prep_ln(f"{prefix}.ln_kv"),
+                prep_lin(f"{prefix}.q_proj"),
+                prep_lin(f"{prefix}.kv_proj"),
+                prep_lin(f"{prefix}.out_proj"),
+            )
+
+        self.t_in = prep_conv("t_in")
+        self.t_b1_c1 = prep_conv("t_b1_c1")
+        self.t_b1_c2 = prep_conv("t_b1_c2")
+        self.t_b2_c1 = prep_conv("t_b2_c1")
+        self.t_b2_c2 = prep_conv("t_b2_c2")
+        self.t_pos = np.ascontiguousarray(d["t_pos"].astype(np.float32)[0])
+        self.t_layers = [prep_self(f"t_layers.{i}") for i in range(self.n_t_layers)]
+
+        self.r_in = prep_conv("r_in")
+        self.r_b1_c1 = prep_conv("r_b1_c1")
+        self.r_b1_c2 = prep_conv("r_b1_c2")
+        self.r_pos = np.ascontiguousarray(d["r_pos"].astype(np.float32)[0])
+        self.cross_layers = [prep_cross(f"cross_layers.{i}") for i in range(self.n_r_layers)]
+        self.self_layers = [prep_self(f"self_layers.{i}") for i in range(self.n_r_layers)]
+
+        self.r_to_flat = prep_lin("r_to_flat")
+        self.r_to_ar = prep_lin("r_to_ar")
+        self.fc_in = prep_lin("fc_in")
+        self.ln_in = prep_ln("ln_in")
+        self.blocks = [
+            (
+                prep_lin(f"blocks.{i}.fc1"),
+                prep_ln(f"blocks.{i}.ln1"),
+                prep_lin(f"blocks.{i}.fc2"),
+                prep_ln(f"blocks.{i}.ln2"),
+            )
+            for i in range(self.n_blocks)
+        ]
+        self.ctx_proj = prep_lin("ctx_proj")
+        self.h0_proj = prep_lin("h0_proj")
+
+        w_ih = d["gru.weight_ih"].astype(np.float32).T
+        self.w_ih_ctx = np.ascontiguousarray(w_ih[: self.d_ar, :])
+        self.w_ih_dyn = np.ascontiguousarray(w_ih[self.d_ar :, :])
+        self.b_ih = np.ascontiguousarray(d["gru.bias_ih"].astype(np.float32))
+        self.w_hh = np.ascontiguousarray(d["gru.weight_hh"].astype(np.float32).T)
+        self.b_hh = np.ascontiguousarray(d["gru.bias_hh"].astype(np.float32))
+        self.ar_head = prep_lin("ar_head")
+        self._k_slices = [np.arange(u + 1, dtype=np.int32)[None, :] for u in range(5)]
+        self._cache_key: tuple[Any, ...] | None = None
+        self._cache_val: tuple[np.ndarray, int, np.ndarray, np.ndarray] | None = None
+
+    def encode_state_np(
+        self, seq_x40: np.ndarray, rank_x42: np.ndarray, glob_x: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        valid_mask = seq_x40[30] > 0.5
+        s = np.ascontiguousarray(seq_x40.T, dtype=np.float32)
+        ht = np.maximum(0.0, _conv1d_k3_np(s, *self.t_in, dilation=1))
+        rt = np.maximum(0.0, _conv1d_k3_np(ht, *self.t_b1_c1, dilation=1))
+        ht = np.maximum(0.0, ht + _conv1d_k3_np(rt, *self.t_b1_c2, dilation=1))
+        rt = np.maximum(0.0, _conv1d_k3_np(ht, *self.t_b2_c1, dilation=3))
+        ht = np.maximum(0.0, ht + _conv1d_k3_np(rt, *self.t_b2_c2, dilation=1))
+        hist_seq = ht + self.t_pos
+        for t_blk in self.t_layers:
+            hist_seq = _run_self_attn_gelu_np(hist_seq, 4, *t_blk, valid_mask=valid_mask)
+        t_pool = np.concatenate(
+            [hist_seq[0], hist_seq[1], hist_seq[2], hist_seq.mean(axis=0), hist_seq.max(axis=0)], axis=0
+        )
+
+        rk = np.ascontiguousarray(rank_x42.T, dtype=np.float32)
+        hr = np.maximum(0.0, _conv1d_k3_np(rk, *self.r_in, dilation=1))
+        rr = np.maximum(0.0, _conv1d_k3_np(hr, *self.r_b1_c1, dilation=1))
+        hr = np.maximum(0.0, hr + _conv1d_k3_np(rr, *self.r_b1_c2, dilation=1))
+        hr = hr + self.r_pos
+
+        for cross_blk, self_blk in zip(self.cross_layers, self.self_layers):
+            hr = _run_cross_attn_np(hr, hist_seq, valid_mask, 4, *cross_blk)
+            hr = _run_self_attn_gelu_np(hr, 4, *self_blk)
+
+        r_flat = _gelu_np(hr @ self.r_to_flat[0] + self.r_to_flat[1]).reshape(-1)
+        r_ar_ord = (hr @ self.r_to_ar[0] + self.r_to_ar[1])[::-1]
+
+        x = np.concatenate([r_flat, glob_x, t_pool], axis=0)
+        x = _gelu_np(_layernorm_np(x @ self.fc_in[0] + self.fc_in[1], *self.ln_in))
+        for (fc1, ln1, fc2, ln2) in self.blocks:
+            r = _gelu_np(_layernorm_np(x @ fc1[0] + fc1[1], *ln1))
+            x = _gelu_np(x + _layernorm_np(r @ fc2[0] + fc2[1], *ln2))
+
+        step_ctx = (x @ self.ctx_proj[0] + self.ctx_proj[1]).reshape(15, self.d_ar) + r_ar_ord
+        h0 = np.tanh(x @ self.h0_proj[0] + self.h0_proj[1])
+        return step_ctx, h0
+
+    def sample_worlds_v2_np(
+        self,
+        canon: dict[str, Any],
+        n_samples: int,
+        rng: Any,
+        temperature: float | None = None,
+        extra_rank_bias: np.ndarray | None = None,
+        stratified: bool | None = None,
+    ) -> tuple[np.ndarray, float]:
+        if n_samples <= 0:
+            return np.zeros((0, 15), dtype=np.int32), 1.0
+
+        ckey = (
+            int(canon["seat"]),
+            canon["my_hand"].tobytes(),
+            canon["played"].tobytes(),
+            canon["bottom"].tobytes(),
+            canon["seq32"].tobytes(),
+            canon["cards_left"].tobytes(),
+        )
+        if ckey == self._cache_key and self._cache_val is not None:
+            free_pool, need0, ctx_gates, h0 = self._cache_val
+        else:
+            seq_x40, rank_x42, glob_x, free_pool, need0, _ = build_features_v3_single_np(
+                canon["seat"],
+                canon["my_hand"],
+                canon["played"],
+                canon["bottom"],
+                canon["seq32"],
+                canon["cards_left"],
+            )
+            step_ctx, h0 = self.encode_state_np(seq_x40, rank_x42, glob_x)
+            ctx_gates = step_ctx @ self.w_ih_ctx + self.b_ih
+            self._cache_key = ckey
+            self._cache_val = (free_pool, need0, ctx_gates, h0)
+
+        total_free = int(free_pool.sum())
+        if need0 <= 0:
+            return np.zeros((n_samples, 15), dtype=np.int32), 1.0
+        if need0 >= total_free:
+            return np.repeat(free_pool[None, :], n_samples, axis=0).astype(np.int32), 1.0
+
+        temp = np.float32(self.temperature if temperature is None else temperature)
+        use_strat = (
+            os.environ.get("DOUDIZHU_BELIEF_STRATIFIED", "0") == "1"
+            if stratified is None
+            else bool(stratified)
+        )
+
+        if isinstance(rng, np.random.Generator):
+            np_rng = rng
+        elif hasattr(rng, "getrandbits"):
+            np_rng = np.random.default_rng(rng.getrandbits(64))
+        else:
+            np_rng = np.random.default_rng()
+        u_draws = np_rng.random((n_samples, 15), dtype=np.float32)
+
+        D = self.d_ar
+        h = np.repeat(h0[None, :], n_samples, axis=0).astype(np.float32)
+        dyn = np.zeros((n_samples, 13), dtype=np.float32)
+        rem_n0 = np.full(n_samples, need0, dtype=np.int32)
+        out_std = np.zeros((n_samples, 15), dtype=np.int32)
+        log_ratio_sum = np.zeros(n_samples, dtype=np.float64)
+
+        u_ord = free_pool[_AR_ORDER_NP]
+        rem_tot_ord = np.cumsum(u_ord[::-1])[::-1]
+        rem_after_ord = rem_tot_ord - u_ord
+        n_idx = np.arange(n_samples, dtype=np.int32)
+        bias_f32 = extra_rank_bias.astype(np.float32) if extra_rank_bias is not None else None
+        w_head, b_head = self.ar_head
+        strat_level = 0
+        strat_group = np.zeros(n_samples, dtype=np.int32)
+
+        for i in range(15):
+            r = int(AR_ORDER[i])
+            u_i = int(u_ord[i])
+            ra_i = int(rem_after_ord[i])
+            rt_i = int(rem_tot_ord[i])
+
+            if use_strat and u_i > 0 and strat_level < 2 and n_samples >= 4:
+                if strat_level == 0:
+                    perm = np_rng.permutation(n_samples).astype(np.float32)
+                    u_draws[:, i] = (perm + np_rng.random(n_samples, dtype=np.float32)) / np.float32(n_samples)
+                else:
+                    for g_val in range(5):
+                        idx_g = np.nonzero(strat_group == g_val)[0]
+                        m_g = len(idx_g)
+                        if m_g >= 2:
+                            perm_g = np_rng.permutation(m_g).astype(np.float32)
+                            u_draws[idx_g, i] = (
+                                perm_g + np_rng.random(m_g, dtype=np.float32)
+                            ) / np.float32(m_g)
+
+            k_min_1d = np.maximum(0, rem_n0 - ra_i)
+            k_max_1d = np.minimum(u_i, rem_n0)
+            dyn[:, 5] = rem_n0 * np.float32(0.05)
+            dyn[:, 6] = np.float32(rt_i * 0.025)
+            dyn[:, 7] = rem_n0 * np.float32(1.0 / float(max(1, rt_i)))
+            dyn[:, 8] = np.float32(u_i * 0.25)
+            dyn[:, 9] = k_min_1d * np.float32(0.25)
+            dyn[:, 10] = k_max_1d * np.float32(0.25)
+            # dyn[:, 11] = opp0_has_rj, dyn[:, 12] = opp0_has_bj (persistent across steps)
+
+            gi = ctx_gates[i] + dyn @ self.w_ih_dyn
+            gh = h @ self.w_hh + self.b_hh
+            rz = gi[:, : 2 * D] + gh[:, : 2 * D]
+            np.clip(rz, -18.0, 18.0, out=rz)
+            rz = 1.0 / (1.0 + np.exp(-rz))
+            n_g = np.tanh(gi[:, 2 * D :] + rz[:, :D] * gh[:, 2 * D :])
+            h = (1.0 - rz[:, D:]) * n_g + rz[:, D:] * h
+
+            if u_i == 0:
+                chosen = np.zeros(n_samples, dtype=np.int32)
+            elif u_i == 1:
+                d01 = (h @ w_head[:, :2] + b_head[:2]) * temp
+                if bias_f32 is not None:
+                    d01 = d01 + bias_f32[r, :2]
+                diff_d = d01[:, 1] - d01[:, 0]
+                rem_f = rem_n0.astype(np.float32)
+                opp_f = np.float32(rt_i) - rem_f
+                interior = (rem_n0 > 0) & (rem_n0 < rt_i)
+                log_hg_odds = np.where(
+                    interior, np.log(np.maximum(rem_f, 1.0) / np.maximum(opp_f, 1.0)), np.float32(0.0)
+                )
+                p1 = 1.0 / (1.0 + np.exp(-np.clip(log_hg_odds + diff_d, -18.0, 18.0)))
+                p1 = np.where(rem_n0 <= 0, np.float32(0.0), np.where(rem_n0 >= rt_i, np.float32(1.0), p1))
+                chosen = np.clip((u_draws[:, i] < p1).astype(np.int32), k_min_1d, k_max_1d)
+                if np.any(interior):
+                    p1_i = np.clip(p1[interior], 1e-7, 1.0 - 1e-7)
+                    q1_i = rem_f[interior] / np.float32(rt_i)
+                    c_i = chosen[interior]
+                    log_ratio_sum[interior] += np.where(
+                        c_i == 1, np.log(p1_i / q1_i), np.log((1.0 - p1_i) / (1.0 - q1_i))
+                    )
+            else:
+                ku = u_i + 1
+                k_arr = self._k_slices[u_i]
+                delta = (h @ w_head[:, :ku] + b_head[:ku]) * temp
+                if bias_f32 is not None:
+                    delta = delta + bias_f32[r, :ku]
+                k_min = k_min_1d[:, None]
+                k_max = k_max_1d[:, None]
+                legal = (k_arr >= k_min) & (k_arr <= k_max)
+                rn_col = rem_n0[:, None]
+                k_safe = np.where(legal, k_arr, 0)
+                rk_safe = np.where(legal, rn_col - k_arr, 0)
+                log_hg = (
+                    (_LGAMMA_F32[u_i] - _LGAMMA_F32[k_safe] - _LGAMMA_F32[u_i - k_safe])
+                    + (_LGAMMA_F32[ra_i] - _LGAMMA_F32[rk_safe] - _LGAMMA_F32[ra_i - rk_safe])
+                    - (_LGAMMA_F32[rt_i] - _LGAMMA_F32[rn_col] - _LGAMMA_F32[rt_i - rn_col])
+                )
+                logits = np.where(legal, log_hg + delta, np.float32(-1e9))
+                m = np.max(logits, axis=1, keepdims=True)
+                ex = np.where(legal, np.exp(logits - m), np.float32(0.0))
+                z_sum = np.sum(ex, axis=1, keepdims=True)
+                probs = ex / z_sum
+                cdf = np.cumsum(probs, axis=1)
+                cdf = np.where(k_arr >= k_max, np.float32(1.0), cdf)
+                chosen = np.clip(
+                    (u_draws[:, i : i + 1] > cdf[:, :-1]).sum(axis=1).astype(np.int32),
+                    k_min_1d,
+                    k_max_1d,
+                )
+                log_p_chosen = logits[n_idx, chosen] - m[:, 0] - np.log(z_sum[:, 0])
+                log_ratio_sum += (log_p_chosen - log_hg[n_idx, chosen]).astype(np.float64)
+
+            out_std[:, r] = chosen
+            if i == 0:
+                dyn[:, 11] = (chosen > 0).astype(np.float32)
+            elif i == 1:
+                dyn[:, 12] = (chosen > 0).astype(np.float32)
+            if use_strat and u_i > 0 and strat_level < 2:
+                if strat_level == 0:
+                    strat_group = chosen
+                strat_level += 1
+            rem_n0 -= chosen
+            dyn[:, :5] = 0.0
+            dyn[n_idx, chosen] = 1.0
+
+        kl_est = float(np.mean(log_ratio_sum))
+        ess_ratio = float(max(1e-4, min(1.0, math.exp(-max(0.0, kl_est)))))
+        return out_std, ess_ratio
