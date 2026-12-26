@@ -573,7 +573,12 @@ class InteractiveSession:
         rule_mode: str,
         budget_override: float | None = None,
     ) -> dict[str, Any]:
-        budget = self.budget if budget_override is None else float(budget_override)
+        if budget_override is not None:
+            budget = float(budget_override)
+        elif hasattr(self.registry, "has_bid_double") and self.registry.has_bid_double():
+            budget = 0.0  # Instant <1ms Bid17Net (faster and stronger than slow MC bidding)
+        else:
+            budget = self.budget
         if self._bid_fn is not None:
             return self._bid_fn(
                 hand17=hand17,
@@ -599,7 +604,12 @@ class InteractiveSession:
         )
 
     def _run_ai_double(self, state: GameState, budget_override: float | None = None) -> dict[str, Any]:
-        budget = self.budget if budget_override is None else float(budget_override)
+        if budget_override is not None:
+            budget = float(budget_override)
+        elif hasattr(self.registry, "has_bid_double") and self.registry.has_bid_double():
+            budget = 0.0  # Instant <1ms Double20Net (hits Happy Dou Dizhu's <3s double window)
+        else:
+            budget = self.budget
         if self._double_fn is not None:
             return self._double_fn(
                 state=state,
@@ -1328,6 +1338,11 @@ def run_interactive_repl(
         session.registry.load_resnet()
         session.registry.load_adp()
         session.registry.load_bid_sl()
+        if session.registry.has_bid_double():
+            session.registry.load_bid17()
+            session.registry.load_double20()
+        if session.registry.has_student():
+            session.registry.load_student()
 
     session._publish_live()
 

@@ -405,3 +405,28 @@ def test_live_file_and_watch_dashboard(tmp_path: Path) -> None:
     assert "Win-Rate Curve" in rendered
     assert "Card Counter" in rendered
     assert "PLAY" in rendered
+
+
+def test_interactive_bid_and_double_default_instant_when_nets_present() -> None:
+    seen_budgets: dict[str, float] = {}
+
+    def _cap_bid(**kwargs: Any) -> dict[str, Any]:
+        seen_budgets["bid"] = float(kwargs["budget_sec"])
+        return _mock_bid_fn(**kwargs)
+
+    def _cap_double(**kwargs: Any) -> dict[str, Any]:
+        seen_budgets["double"] = float(kwargs["budget_sec"])
+        return _mock_double_fn(**kwargs)
+
+    sess = InteractiveSession(
+        registry=ModelRegistry(),
+        budget=1.5,
+        show_wp=False,
+        play_fn=_deterministic_play_fn,
+        bid_fn=_cap_bid,
+        double_fn=_cap_double,
+    )
+    sess.handle_line("bid classic BJRJ2222AAAAKKKQQJJ first")
+    sess.handle_line("double landlord BJRJ2222AAAAKKKQQJJ345 345")
+    assert seen_budgets["bid"] == 0.0
+    assert seen_budgets["double"] == 0.0

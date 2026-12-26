@@ -292,7 +292,7 @@ def _handle_bid(
     registry: ModelRegistry,
     *,
     rule: str = "classic",
-    budget: float = 5.0,
+    budget: float = 0.0,
     workers: int = 4,
     seed: int | None = None,
 ) -> dict[str, Any]:
@@ -369,7 +369,7 @@ def _handle_double(
     params: dict[str, Any],
     registry: ModelRegistry,
     *,
-    budget: float = 5.0,
+    budget: float = 0.0,
     workers: int = 4,
     seed: int | None = None,
 ) -> dict[str, Any]:
@@ -635,14 +635,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_bid = sub.add_parser("bid", help="Decide Classic call/rob or Score 0-3 bidding action")
     _add_io_flags(p_bid)
     p_bid.add_argument("--rule", choices=["classic", "score"], default="classic")
-    p_bid.add_argument("--budget", type=float, default=5.0, help="Search time budget in seconds (0 = fast SLModel)")
+    p_bid.add_argument("--budget", type=float, default=0.0, help="Search time budget in seconds (0 = instant Bid17Net)")
     p_bid.add_argument("--workers", type=int, default=4)
     p_bid.add_argument("--seed", type=int, default=None)
 
     # double
     p_double = sub.add_parser("double", help="Decide no_double (1x) / double (2x) / super_double (4x)")
     _add_io_flags(p_double)
-    p_double.add_argument("--budget", type=float, default=5.0)
+    p_double.add_argument("--budget", type=float, default=0.0, help="Search time budget in seconds (0 = instant Double20Net)")
     p_double.add_argument("--workers", type=int, default=4)
     p_double.add_argument("--seed", type=int, default=None)
 
