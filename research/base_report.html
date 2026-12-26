@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>doudizhu-ai 算法与系统技术报告</title>
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("ddz_report_theme");
+    if (saved === "light" || saved === "dark") {
+      document.documentElement.setAttribute("data-theme", saved);
+    }
+  } catch (e) {}
+})();
+</script>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1f2328;
+    --muted: #59636e;
+    --border: #d1d9e0;
+    --subtle: #f6f8fa;
+    --card: #ffffff;
+    --code-bg: #eff2f5;
+    --accent: #0969da;
+    --accent-soft: #ddf4ff;
+    --good: #1a7f37;
+    --good-soft: #dafbe1;
+    --warn: #9a6700;
+    --warn-soft: #fff8c5;
+    --bad: #cf222e;
+    --bad-soft: #ffebe9;
+    --purple: #8250df;
+    --purple-soft: #fbefff;
+    --shadow: 0 1px 2px rgba(31, 35, 40, 0.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0d1117;
+      --fg: #e6edf3;
+      --muted: #9198a1;
+      --border: #30363d;
+      --subtle: #161b22;
+      --card: #131820;
+      --code-bg: #1c2128;
+      --accent: #58a6ff;
+      --accent-soft: #12263f;
+      --good: #3fb950;
+      --good-soft: #122c1b;
+      --warn: #d29922;
+      --warn-soft: #2e2208;
+      --bad: #f85149;
+      --bad-soft: #3a1518;
+      --purple: #bc8cff;
+      --purple-soft: #251a3a;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --muted: #9198a1;
+    --border: #30363d;
+    --subtle: #161b22;
+    --card: #131820;
+    --code-bg: #1c2128;
+    --accent: #58a6ff;
+    --accent-soft: #12263f;
+    --good: #3fb950;
+    --good-soft: #122c1b;
+    --warn: #d29922;
+    --warn-soft: #2e2208;
+    --bad: #f85149;
+    --bad-soft: #3a1518;
+    --purple: #bc8cff;
+    --purple-soft: #251a3a;
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.68 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 36px 20px 72px;
+  }
+
+  /* Header */
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+    margin-bottom: 20px;
+  }
+  .topbar h1 {
+    font-size: 1.85rem;
+    line-height: 1.25;
+    font-weight: 700;
+    margin: 0;
+    letter-spacing: -0.015em;
+  }
+  .subtitle {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 0.96rem;
+  }
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin-top: 10px;
+    font-size: 0.84rem;
+    color: var(--muted);
+  }
+  .meta-row a { color: var(--accent); text-decoration: none; }
+  .meta-row a:hover { text-decoration: underline; }
+
+  .theme-btn {
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    color: var(--fg);
+    border-radius: 7px;
+    padding: 6px 11px;
+    font: 500 0.82rem/1.2 inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .theme-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* TOC */
+  .toc {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 28px;
+    padding: 12px 14px;
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 0.86rem;
+  }
+  .toc a {
+    color: var(--fg);
+    text-decoration: none;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  .toc a:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* Headings & Prose */
+  h2 {
+    font-size: 1.35rem;
+    line-height: 1.3;
+    margin: 44px 0 14px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    letter-spacing: -0.01em;
+  }
+  h3 {
+    font-size: 1.05rem;
+    line-height: 1.35;
+    margin: 24px 0 10px;
+  }
+  p { margin: 10px 0 14px; }
+  ul, ol { margin: 8px 0 16px; padding-left: 1.4rem; }
+  li { margin: 6px 0; }
+  code {
+    font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    font-size: 0.87em;
+    background: var(--code-bg);
+    padding: 0.12em 0.4em;
+    border-radius: 5px;
+  }
+  strong { font-weight: 600; }
+
+  /* Callouts & KPI Grid */
+  .tldr {
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--accent);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin: 0 0 22px;
+  }
+  .tldr p { margin: 0; }
+  .tldr p + p { margin-top: 8px; }
+
+  .callout {
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--warn);
+    border-radius: 10px;
+    padding: 13px 16px;
+    margin: 16px 0 20px;
+    font-size: 0.94rem;
+  }
+  .callout.good { border-left-color: var(--good); }
+  .callout.accent { border-left-color: var(--accent); }
+  .callout b { color: var(--fg); }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 0 0 28px;
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 15px;
+    box-shadow: var(--shadow);
+  }
+  .kpi .val {
+    font-size: 1.42rem;
+    font-weight: 700;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+  }
+  .kpi.good .val { color: var(--good); }
+  .kpi.purple .val { color: var(--purple); }
+  .kpi.warn .val { color: var(--warn); }
+  .kpi .lbl {
+    margin-top: 5px;
+    font-size: 0.84rem;
+    font-weight: 600;
+  }
+  .kpi .sub {
+    margin-top: 3px;
+    font-size: 0.78rem;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+
+  /* Diagrams */
+  .figure {
+    margin: 20px 0 24px;
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 16px 12px;
+    overflow-x: auto;
+  }
+  .figure svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 620px;
+  }
+  .figcaption {
+    margin-top: 10px;
+    font-size: 0.84rem;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    margin: 16px 0 20px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.91rem;
+    background: var(--card);
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 13px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  tr:last-child td { border-bottom: 0; }
+  th {
+    background: var(--subtle);
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .num {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pill {
+    display: inline-block;
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .pill.accent { background: var(--accent-soft); color: var(--accent); border-color: var(--border); }
+  .pill.good { background: var(--good-soft); color: var(--good); border-color: var(--border); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--border); }
+  .pill.purple { background: var(--purple-soft); color: var(--purple); border-color: var(--border); }
+
+  /* Two-column cards */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin: 16px 0 20px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 15px 16px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 0.98rem; }
+  .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+
+  /* Interactive Decision Simulator */
+  .sim-box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin: 18px 0 24px;
+  }
+  .sim-title {
+    font-size: 0.94rem;
+    font-weight: 600;
+    margin: 0 0 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .sim-controls {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 14px;
+  }
+  .sim-ctrl label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.82rem;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .sim-ctrl label b {
+    color: var(--fg);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .sim-ctrl input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .sim-result {
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 12px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .sim-path {
+    font-weight: 700;
+    font-size: 0.96rem;
+  }
+  .sim-explain {
+    font-size: 0.88rem;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+
+  /* Guard Grid */
+  .guard-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin: 16px 0 20px;
+  }
+  .guard {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 13px 15px;
+    position: relative;
+  }
+  .guard-num {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 0.76rem;
+    font-weight: 700;
+    margin-right: 7px;
+    vertical-align: text-top;
+  }
+  .guard h4 {
+    display: inline;
+    font-size: 0.94rem;
+    margin: 0;
+  }
+  .guard p {
+    margin: 7px 0 0;
+    font-size: 0.87rem;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+
+  /* Formula block */
+  .formula {
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin: 12px 0 16px;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.88rem;
+    overflow-x: auto;
+    line-height: 1.55;
+  }
+
+  footer {
+    margin-top: 48px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 0.84rem;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  footer a { color: var(--accent); text-decoration: none; }
+
+  @media (max-width: 720px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-2, .guard-grid, .sim-controls { grid-template-columns: 1fr; }
+    .topbar h1 { font-size: 1.48rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header class="topbar">
+    <div>
+      <h1>doudizhu-ai 算法与系统技术报告</h1>
+      <p class="subtitle">如何把开源斗地主直觉网络，改造成纯 CPU 可跑的「猜牌 + 批处理推演 + 残局算死」测试时搜索（Test-Time Search）引擎</p>
+      <div class="meta-row">
+        <span>仓库：<a href="https://github.com/xingjian-zhang/doudizhu-ai-cli" target="_blank" rel="noopener">xingjian-zhang/doudizhu-ai-cli</a></span>
+        <span>适用规则：经典斗地主（叫/抢 + 叫分 + 炸弹 + 春天 + 1x/2x/4x 加倍）</span>
+        <span>运行环境：macOS (Apple Silicon / Intel) &amp; Linux 纯 CPU</span>
+      </div>
+    </div>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="切换明暗主题">切换明暗</button>
+  </header>
+
+  <nav class="toc" aria-label="目录">
+    <a href="#pipeline">1. 整体决策流水线</a>
+    <a href="#models">2. 三个神经网络的分工</a>
+    <a href="#belief">3. 猜牌机制（Belief）</a>
+    <a href="#pimc">4. 中盘 PIMC 与防退化门禁</a>
+    <a href="#batching">5. 7–12× 锁步批处理加速</a>
+    <a href="#endgame">6. C++17 残局算死</a>
+    <a href="#system">7. 叫加倍与双窗口工程架构</a>
+    <a href="#training">8. 可继续训练的神经网络</a>
+  </nav>
+
+  <section class="tldr">
+    <p><strong>一句话核心思路：</strong>市面上最强的开源斗地主模型（<code>DouZero_ResNet</code>）只有<strong>“5 毫秒的直觉”</strong>，给它 10 秒也不会变强。<code>doudizhu-ai</code> 不重新烧卡训练，而是把 <strong>ResNet 直觉</strong>、<strong>约束概率猜牌</strong>、<strong>多核锁步批处理模拟（PIMC）</strong> 和 <strong>C++17 精确 Alpha-Beta 残局求解器</strong> 串成一条流水线——把 1～10 秒思考时间实打实转化成胜率提升。</p>
+  </section>
+
+  <section class="kpi-grid" aria-label="核心指标">
+    <div class="kpi good">
+      <div class="val">+0.175</div>
+      <div class="lbl">Unit ADP 净提升</div>
+      <div class="sub">1s 搜索 vs 原版 ResNet（20 副牌 40 局对称测试，0 副败局，t = +2.33）</div>
+    </div>
+    <div class="kpi">
+      <div class="val">7–12×</div>
+      <div class="lbl">批处理推演吞吐加速</div>
+      <div class="sub">锁步批量推理 + C++ 批量走法生成（Apple M5 1s 达 265–478 平行世界）</div>
+    </div>
+    <div class="kpi purple">
+      <div class="val">≤ 22 张</div>
+      <div class="lbl">C++ 残局算死触发线</div>
+      <div class="sub">总余牌 ≤ 22，或任一家 ≤ 5 且总余牌 ≤ 28 时自动切换精确算杀</div>
+    </div>
+    <div class="kpi warn">
+      <div class="val">67 MB</div>
+      <div class="lbl">全本地权重零依赖</div>
+      <div class="sub">内置 ResNet + ADP + SL 权重，纯 CPU 运行，160 项回归测试全绿</div>
+    </div>
+  </section>
+
+  <!-- SECTION 1 -->
+  <h2 id="pipeline">1. 整体决策流水线：一次出牌是怎么算出来的？</h2>
+  <p>
+    斗地主每一步的难度极度不均匀：有时全场只剩唯一合法出牌（被迫“不要”）；有时头号出牌遥遥领先根本没必要犹豫；中盘需要推演未来十几手怎么走更稳；到了残局十几张牌则是“一步错、满盘输”的精确算杀。因此引擎没有一刀切，而是把每次出牌（<code>search_play</code>）拆成 <strong>4 条按需触发的通道</strong>：
+  </p>
+
+  <div class="figure">
+    <svg viewBox="0 0 840 338" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="doudizhu-ai 端到端出牌决策流水线">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--muted)"/>
+        </marker>
+        <marker id="arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--accent)"/>
+        </marker>
+        <marker id="arr-good" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--good)"/>
+        </marker>
+        <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--purple)"/>
+        </marker>
+      </defs>
+
+      <!-- Step 0 -->
+      <rect x="14" y="132" width="124" height="66" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="1.5"/>
+      <text x="76" y="158" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="700">当前牌局状态</text>
+      <text x="76" y="179" text-anchor="middle" fill="var(--muted)" font-size="11.5">生成全部合法走法</text>
+
+      <!-- Path 1: Forced -->
+      <path d="M 138 144 L 190 48 L 236 48" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)"/>
+      <text x="150" y="84" text-anchor="end" fill="var(--muted)" font-size="11">仅 1 种</text>
+      <rect x="242" y="22" width="214" height="52" rx="9" fill="var(--card)" stroke="var(--border)" stroke-width="1.5"/>
+      <text x="349" y="44" text-anchor="middle" fill="var(--fg)" font-size="12.5" font-weight="700">通道 1：forced_single_legal</text>
+      <text x="349" y="62" text-anchor="middle" fill="var(--muted)" font-size="11.5">&lt; 0.2 ms 直接出牌（零推理）</text>
+
+      <!-- Step 1: ResNet -->
+      <path d="M 138 165 L 188 165" fill="none" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arr-accent)"/>
+      <rect x="194" y="124" width="160" height="82" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="274" y="150" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">DouZero_ResNet</text>
+      <text x="274" y="170" text-anchor="middle" fill="var(--fg)" font-size="11.5">~5 ms 给全部走法打分</text>
+      <text x="274" y="189" text-anchor="middle" fill="var(--muted)" font-size="11">初筛排名 + 胜率先验</text>
+
+      <!-- Path 2: Base ResNet -->
+      <path d="M 354 142 L 408 106 L 464 106" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)"/>
+      <text x="412" y="88" text-anchor="middle" fill="var(--muted)" font-size="10.5">预算≤0.05s</text>
+      <text x="412" y="100" text-anchor="middle" fill="var(--muted)" font-size="10.5">或领先&gt;0.075</text>
+      <rect x="470" y="80" width="214" height="52" rx="9" fill="var(--card)" stroke="var(--border)" stroke-width="1.5"/>
+      <text x="577" y="102" text-anchor="middle" fill="var(--fg)" font-size="12.5" font-weight="700">通道 2：base_resnet</text>
+      <text x="577" y="120" text-anchor="middle" fill="var(--muted)" font-size="11.5">直觉遥遥领先，直接采用第 1 名</text>
+
+      <!-- Path 3: Endgame Exact -->
+      <path d="M 354 166 L 464 176" fill="none" stroke="var(--purple)" stroke-width="1.8" marker-end="url(#arr-purple)"/>
+      <text x="412" y="164" text-anchor="middle" fill="var(--purple)" font-size="11" font-weight="600">余牌≤22</text>
+      <rect x="470" y="146" width="214" height="62" rx="9" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="1.6"/>
+      <text x="577" y="169" text-anchor="middle" fill="var(--purple)" font-size="12.5" font-weight="700">通道 3：endgame_exact</text>
+      <text x="577" y="187" text-anchor="middle" fill="var(--fg)" font-size="11.5">猜牌采样 → C++17 Alpha-Beta</text>
+      <text x="577" y="202" text-anchor="middle" fill="var(--muted)" font-size="10.5">多线程精确算死（超时多则回退 PIMC）</text>
+
+      <!-- Path 4: PIMC -->
+      <path d="M 354 190 L 408 262 L 464 262" fill="none" stroke="var(--good)" stroke-width="1.8" marker-end="url(#arr-good)"/>
+      <text x="380" y="278" text-anchor="middle" fill="var(--good)" font-size="11" font-weight="600">中盘 Top-K 竞争</text>
+      <rect x="470" y="224" width="214" height="78" rx="9" fill="var(--good-soft)" stroke="var(--good)" stroke-width="1.6"/>
+      <text x="577" y="247" text-anchor="middle" fill="var(--good)" font-size="12.5" font-weight="700">通道 4：pimc_rollout</text>
+      <text x="577" y="265" text-anchor="middle" fill="var(--fg)" font-size="11.5">猜牌采样 → 锁步批处理推演</text>
+      <text x="577" y="282" text-anchor="middle" fill="var(--fg)" font-size="11.5">→ 4 道 CRN 统计门禁判定</text>
+      <text x="577" y="296" text-anchor="middle" fill="var(--muted)" font-size="10.5">打不过门禁则安全保底 ResNet 第 1 名</text>
+
+      <!-- Final Output -->
+      <path d="M 456 48 L 779 48 L 779 130" fill="none" stroke="var(--border)" stroke-width="1.4" marker-end="url(#arr)"/>
+      <path d="M 684 106 L 732 146" fill="none" stroke="var(--border)" stroke-width="1.4" marker-end="url(#arr)"/>
+      <path d="M 684 177 L 724 168" fill="none" stroke="var(--purple)" stroke-width="1.6" marker-end="url(#arr-purple)"/>
+      <path d="M 684 262 L 738 202" fill="none" stroke="var(--good)" stroke-width="1.6" marker-end="url(#arr-good)"/>
+
+      <rect x="730" y="136" width="98" height="64" rx="10" fill="var(--card)" stroke="var(--accent)" stroke-width="1.8"/>
+      <text x="779" y="161" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="700">最佳出牌</text>
+      <text x="779" y="181" text-anchor="middle" fill="var(--muted)" font-size="11">+ 实时胜率</text>
+    </svg>
+    <div class="figcaption">图 1：<code>search_play</code> 决策总览。每一步自动在“速度”与“深度”之间路由，并且由 <code>strategy_used</code> 字段透明汇报实际触发了哪一条通道。</div>
+  </div>
+
+  <!-- Interactive Router Simulator -->
+  <div class="sim-box">
+    <div class="sim-title">
+      <span>交互试玩：拖动牌局条件，看看引擎会走哪条通道</span>
+      <span class="pill accent" id="simTag">pimc_rollout</span>
+    </div>
+    <div class="sim-controls">
+      <div class="sim-ctrl">
+        <label for="slTotal">三家总余牌数 <b id="valTotal">36 张</b></label>
+        <input id="slTotal" type="range" min="6" max="54" value="36">
+      </div>
+      <div class="sim-ctrl">
+        <label for="slBudget">思考预算 <b id="valBudget">1.0 s</b></label>
+        <input id="slBudget" type="range" min="0" max="10" step="0.5" value="1.0">
+      </div>
+      <div class="sim-ctrl">
+        <label for="slGap">ResNet 第 1 / 2 名分差 <b id="valGap">0.030</b></label>
+        <input id="slGap" type="range" min="0" max="0.15" step="0.005" value="0.030">
+      </div>
+    </div>
+    <div class="sim-result">
+      <div>
+        <div class="sim-path" id="simPath">通道 4：中盘批处理 PIMC 推演（pimc_rollout）</div>
+        <div class="sim-explain" id="simExplain">前两名分差 ≤ 0.075，值得花 1.0s 做猜牌 + 锁步推演，再由 4 道 CRN 统计门禁决定是否推翻直觉。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SECTION 2 -->
+  <h2 id="models">2. 三个开源神经网络：为什么这么选、各自干什么？</h2>
+  <p>
+    在搭搜索框架之前，我们先在本地并行复现了三大开源斗地主项目（<code>DouZero</code>、<code>PerfectDou</code>、<code>AlphaDou</code>），做了 <strong>400 局对称互换副牌评测</strong>。结果很直接：<code>AlphaDou</code> 仓库中真正好用的底层强权重其实是 <code>DouZero_ResNet</code>（带残差块的深度值网络），在纯对战中以 <strong>54.0% 胜率 / +0.150 ADP</strong> 击败 <code>PerfectDou</code>，而且纯 PyTorch 跨平台，不依赖 <code>PerfectDou</code> 那套锁死在 Linux + Python 3.7 的闭源 <code>.so</code>。
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>模型组件</th>
+          <th>结构与权重位置</th>
+          <th>单次耗时</th>
+          <th>在引擎里的角色</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>DouZero_ResNet</code></td>
+          <td>1D ResNet 值网络<br><code>weights/resnet/</code></td>
+          <td class="num">~5 ms</td>
+          <td><strong>大脑直觉 &amp; 前几手推演</strong>：给所有合法走法打分（刻度约 <code>±0.125</code> 对应无炸弹输赢，<code>×8</code> 换算为 ADP），负责 Top-K 剪枝和 Hybrid Rollout 的前几手强走法。</td>
+        </tr>
+        <tr>
+          <td><code>DouZero-ADP</code></td>
+          <td>轻量 LSTM + MLP<br><code>weights/adp/</code></td>
+          <td class="num">&lt; 1 ms</td>
+          <td><strong>中盘快跑引擎</strong>：在 PIMC 推演中接管后续手数，以极低 CPU 成本把几百个平行世界一路打到终局，按经典模式精确算分。</td>
+        </tr>
+        <tr>
+          <td><code>SLModel (Net2)</code></td>
+          <td>监督学习 17 张牌力网络<br><code>weights/sl/</code></td>
+          <td class="num">&lt; 1 ms</td>
+          <td><strong>叫地主先验 &amp; 对手建模</strong>：评估叫牌阶段 17 张起手牌强度，并在叫/抢地主模拟中充当另外两家的理性叫牌对手。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout accent">
+    <b>实时胜率怎么来的？</b> 当走了残局精确算死（<code>endgame_exact</code>）或中盘 PIMC 推演（<code>pimc_rollout</code>）时，胜率直接来自平行世界的真实胜局占比；当走快速直觉通道（<code>base_resnet</code>）时，引擎用校准后的 Sigmoid 曲线 <code>1 / (1 + exp(-12 · score))</code> 把 ResNet 分值映射成 0–100% 胜率。
+  </div>
+
+  <!-- SECTION 3 -->
+  <h2 id="belief">3. 猜牌机制（Belief Sampling）：看不见对手牌怎么猜？</h2>
+  <p>
+    斗地主是不完全信息博弈——你只知道自己手里的牌和桌面上打过的牌，不知道剩下几十张牌在另外两家手里怎么分。如果乱洗牌，AI 就会算出离谱的结论（比如对手连单 2 都不要，你却猜他攥着大王）。<code>belief.py</code> 用<strong>三层漏斗</strong>构造高可信度的“平行世界”：
+  </p>
+
+  <div class="figure">
+    <svg viewBox="0 0 840 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="猜牌三层漏斗：硬约束、软约束打分、系统重要性重采样">
+      <defs>
+        <marker id="b-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--accent)"/>
+        </marker>
+      </defs>
+
+      <!-- Stage 1 -->
+      <rect x="14" y="24" width="232" height="252" rx="11" fill="var(--card)" stroke="var(--accent)" stroke-width="1.6"/>
+      <rect x="14" y="24" width="232" height="36" rx="11" fill="var(--accent-soft)"/>
+      <text x="130" y="47" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">第一层：100% 硬约束</text>
+
+      <text x="28" y="84" fill="var(--fg)" font-size="12.5" font-weight="700">1. 精确 54 张牌池扣减</text>
+      <text x="28" y="103" fill="var(--muted)" font-size="11.2">未知牌 = 54 − 我手牌 − 已出牌</text>
+      <text x="28" y="121" fill="var(--muted)" font-size="11.2">严格对齐另外两家的剩余张数</text>
+
+      <line x1="28" y1="142" x2="232" y2="142" stroke="var(--border)" stroke-width="1"/>
+
+      <text x="28" y="166" fill="var(--fg)" font-size="12.5" font-weight="700">2. 地主三张底牌强锁定</text>
+      <text x="28" y="185" fill="var(--muted)" font-size="11.2">农民视角下，计算每点数：</text>
+      <text x="28" y="204" fill="var(--accent)" font-size="11" font-family="monospace">必留 = max(0, 底牌 − 地主已出)</text>
+      <text x="28" y="224" fill="var(--muted)" font-size="11.2">未打出的底牌 100% 锁在地主手里，</text>
+      <text x="28" y="242" fill="var(--muted)" font-size="11.2">绝不会错分给队友农民</text>
+
+      <!-- Arrow 1->2 -->
+      <path d="M 246 150 L 298 150" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#b-arr)"/>
+      <text x="272" y="128" text-anchor="middle" fill="var(--muted)" font-size="10.5">4–6×</text>
+      <text x="272" y="141" text-anchor="middle" fill="var(--muted)" font-size="10.5">超采样</text>
+
+      <!-- Stage 2 -->
+      <rect x="304" y="24" width="252" height="252" rx="11" fill="var(--card)" stroke="var(--warn)" stroke-width="1.6"/>
+      <rect x="304" y="24" width="252" height="36" rx="11" fill="var(--warn-soft)"/>
+      <text x="430" y="47" text-anchor="middle" fill="var(--warn)" font-size="13" font-weight="700">第二层：软约束对数似然打分</text>
+
+      <text x="318" y="84" fill="var(--fg)" font-size="12.2" font-weight="700">1. 敌方“不要”推理（跳过队友让牌）</text>
+      <text x="318" y="103" fill="var(--muted)" font-size="11.2">• 过小王 → 有大王重罚 (-2.4 × urg)</text>
+      <text x="318" y="121" fill="var(--muted)" font-size="11.2">• 过单 2 → 散王重罚，王炸前期宽容</text>
+      <text x="318" y="139" fill="var(--muted)" font-size="11.2">• 过 A / K / 高对子 → 降权更大牌</text>
+      <text x="318" y="157" fill="var(--muted)" font-size="11.2">• 敌剩 ≤2 张还过 → 炸弹/大单重罚</text>
+
+      <line x1="318" y1="175" x2="542" y2="175" stroke="var(--border)" stroke-width="1"/>
+
+      <text x="318" y="198" fill="var(--fg)" font-size="12.2" font-weight="700">2. 紧急度 &amp; 叫牌先验</text>
+      <text x="318" y="217" fill="var(--muted)" font-size="11.2">• 敌剩 ≤3 张 urg=1.6x；己 ≤6 张 1.3x</text>
+      <text x="318" y="235" fill="var(--muted)" font-size="11.2">• 叫 3 分 / 多次抢地主 → 偏向给地主</text>
+      <text x="318" y="253" fill="var(--muted)" font-size="11.2">  加大小王、2、A 正权（bid_prior）</text>
+
+      <!-- Arrow 2->3 -->
+      <path d="M 556 150 L 606 150" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#b-arr)"/>
+      <text x="581" y="139" text-anchor="middle" fill="var(--muted)" font-size="10.5">exp(lw)</text>
+
+      <!-- Stage 3 -->
+      <rect x="612" y="24" width="214" height="252" rx="11" fill="var(--card)" stroke="var(--good)" stroke-width="1.6"/>
+      <rect x="612" y="24" width="214" height="36" rx="11" fill="var(--good-soft)"/>
+      <text x="719" y="47" text-anchor="middle" fill="var(--good)" font-size="13" font-weight="700">第三层：SIR 低方差重采样</text>
+
+      <text x="626" y="88" fill="var(--fg)" font-size="12.2" font-weight="700">为什么不用“硬剔除”？</text>
+      <text x="626" y="109" fill="var(--muted)" font-size="11.2">如果对手故意憋大王/拆牌演戏，</text>
+      <text x="626" y="127" fill="var(--muted)" font-size="11.2">硬剔除会筛出 0 个合法世界直接</text>
+      <text x="626" y="145" fill="var(--muted)" font-size="11.2">死锁。</text>
+
+      <text x="626" y="177" fill="var(--fg)" font-size="12.2" font-weight="700">Systematic Resampling</text>
+      <text x="626" y="198" fill="var(--good)" font-size="11" font-family="monospace">P(w) ∝ exp(log_weight(w))</text>
+      <text x="626" y="220" fill="var(--muted)" font-size="11.2">合理牌型高概率入选，极端骗牌仍</text>
+      <text x="626" y="238" fill="var(--muted)" font-size="11.2">保留小概率——永不死锁、微秒级。</text>
+    </svg>
+    <div class="figcaption">图 2：<code>belief.py</code> 的三层猜牌流水线。农民队友之间的“不要”被刻意排除，避免把队友让牌误判为“管不上”。</div>
+  </div>
+
+  <div class="callout">
+    <b>边界与未来升级空间：</b>目前的软约束是确定性规则 + 贝叶斯重采样，几乎零开销，抓“底牌 / 大牌不要 / 残局炸弹 / 叫牌强弱”非常准；但还没有专门训练神经网络暗牌预测器（Belief Net），因此对“对手开局出单 4 不打顺子所以大概率缺 7”这类隐晦细节还不会做后验更新。
+  </div>
+
+  <!-- SECTION 4 -->
+  <h2 id="pimc">4. 中盘 PIMC 搜索：怎么做到“只变强、绝不退化”？</h2>
+  <p>
+    做不完全信息搜索最大的坑，就是<strong>“看似多算了几秒，结果反而比原版模型更弱”</strong>。我们在早期原型里就实打实踩过这个坑：朴素 PIMC 在中盘直接让棋力掉到 <strong>-0.900 ADP</strong>。原因有三个：
+  </p>
+  <ol>
+    <li><strong>采样噪声大</strong>：不同候选走法如果面对不同的随机发牌，赢了只是因为刚好发到好牌；</li>
+    <li><strong>弱模型带偏</strong>：如果推演全程用弱一点的快速网络，它看错前两步，就会推翻强模型 <code>DouZero_ResNet</code> 本来下对的棋；</li>
+    <li><strong>信息泄露/高方差炸弹</strong>：在全知模拟里，AI 容易因为猜错对手有炸弹而乱出或乱留炸弹。</li>
+  </ol>
+
+  <p>我们通过 <strong>CRN 对照实验 + 混合策略推演 + 4 道统计防退化门禁</strong> 彻底解决了这个问题，最终在 20 副牌 40 局对称测试里实现 <strong>+0.175 Unit ADP、0 副败局</strong>：</p>
+
+  <div class="figure">
+    <svg viewBox="0 0 840 248" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CRN 共用平行世界与 4 道统计防退化门禁">
+      <defs>
+        <marker id="p-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--accent)"/>
+        </marker>
+      </defs>
+
+      <!-- Left: CRN matrix -->
+      <rect x="16" y="20" width="350" height="208" rx="11" fill="var(--card)" stroke="var(--border)" stroke-width="1.5"/>
+      <text x="191" y="45" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="700">CRN（共用随机数）配对推演矩阵</text>
+      <text x="191" y="64" text-anchor="middle" fill="var(--muted)" font-size="11.5">同一平行世界 W_m，同时测试全部 Top-K 候选走法</text>
+
+      <!-- Matrix headers -->
+      <text x="96" y="92" text-anchor="middle" fill="var(--accent)" font-size="11.5" font-weight="700">候选 0 (ResNet #1)</text>
+      <text x="206" y="92" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-weight="700">候选 1</text>
+      <text x="296" y="92" text-anchor="middle" fill="var(--good)" font-size="11.5" font-weight="700">配对差值 Δ</text>
+
+      <!-- Row 1 -->
+      <rect x="30" y="102" width="322" height="28" rx="5" fill="var(--subtle)"/>
+      <text x="42" y="120" fill="var(--muted)" font-size="11" font-family="monospace">W_1</text>
+      <text x="108" y="120" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-family="monospace">+1.0</text>
+      <text x="206" y="120" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-family="monospace">+2.0</text>
+      <text x="296" y="120" text-anchor="middle" fill="var(--good)" font-size="11.5" font-family="monospace" font-weight="700">+1.0</text>
+
+      <!-- Row 2 -->
+      <rect x="30" y="136" width="322" height="28" rx="5" fill="var(--subtle)"/>
+      <text x="42" y="154" fill="var(--muted)" font-size="11" font-family="monospace">W_2</text>
+      <text x="108" y="154" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-family="monospace">-2.0</text>
+      <text x="206" y="154" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-family="monospace">-1.0</text>
+      <text x="296" y="154" text-anchor="middle" fill="var(--good)" font-size="11.5" font-family="monospace" font-weight="700">+1.0</text>
+
+      <!-- Row 3 -->
+      <rect x="30" y="170" width="322" height="28" rx="5" fill="var(--subtle)"/>
+      <text x="42" y="188" fill="var(--muted)" font-size="11" font-family="monospace">W_M</text>
+      <text x="108" y="188" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-family="monospace">+1.0</text>
+      <text x="206" y="188" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-family="monospace">+1.0</text>
+      <text x="296" y="188" text-anchor="middle" fill="var(--muted)" font-size="11.5" font-family="monospace">0.0</text>
+
+      <text x="191" y="216" text-anchor="middle" fill="var(--muted)" font-size="11">前几手用 ResNet，后续用 ADP 跑完精确经典计分</text>
+
+      <!-- Arrow -->
+      <path d="M 366 124 L 414 124" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#p-arr)"/>
+
+      <!-- Right: 4 Guards -->
+      <rect x="420" y="20" width="404" height="208" rx="11" fill="var(--card)" stroke="var(--good)" stroke-width="1.6"/>
+      <text x="622" y="45" text-anchor="middle" fill="var(--good)" font-size="13" font-weight="700">4 道统计防退化门禁（全过才推翻 ResNet #1）</text>
+
+      <rect x="438" y="60" width="368" height="32" rx="6" fill="var(--subtle)"/>
+      <text x="450" y="80" fill="var(--fg)" font-size="12"><tspan fill="var(--accent)" font-weight="700">① 样本门槛：</tspan>有效平行世界数 M ≥ 24</text>
+
+      <rect x="438" y="99" width="368" height="32" rx="6" fill="var(--subtle)"/>
+      <text x="450" y="119" fill="var(--fg)" font-size="12"><tspan fill="var(--accent)" font-weight="700">② 均分反超：</tspan>CRN 模拟均分 ADP_i &gt; ADP_0</text>
+
+      <rect x="438" y="138" width="368" height="32" rx="6" fill="var(--subtle)"/>
+      <text x="450" y="158" fill="var(--fg)" font-size="12"><tspan fill="var(--accent)" font-weight="700">③ 胜率不降：</tspan>模拟胜率 WP_i ≥ WP_0</text>
+
+      <rect x="438" y="177" width="368" height="36" rx="6" fill="var(--good-soft)"/>
+      <text x="450" y="199" fill="var(--good)" font-size="12" font-weight="700">④ 贝叶斯收缩下置信界 LCB &gt; 0（炸弹需 z=2.2，普通 z=1.85）</text>
+    </svg>
+    <div class="figcaption">图 3：CRN 对照矩阵与零退化门禁。配对差值 Δ 直接抵消了“这副世界牌好还是牌烂”的方差，显著提高统计检验效力。</div>
+  </div>
+
+  <div class="formula">
+    post_mean_d = (M · mean(Δ) + 18 · prior_d) / (M + 18)<br>
+    LCB = post_mean_d − z · post_se_d &nbsp;&nbsp;(其中 z = 2.2 若用炸弹替代非炸弹，否则 z = 1.85)
+  </div>
+
+  <p>
+    这个公式非常直白：<strong>先验强度相当于 18 个虚拟世界</strong>（<code>prior_n = 18</code>）。当你的预算短、只跑了二三十个世界时，替代走法必须打出极其压倒性的优势才能说服引擎放弃 ResNet 第一名；而当预算充足（几百个世界）时，真实推演证据自然占据主导地位。
+  </p>
+
+  <!-- SECTION 5 -->
+  <h2 id="batching">5. 7–12× 推理加速：锁步批处理 Rollout（PR #2）</h2>
+  <p>
+    早期版本的推演是<strong>“一次只跑一局”</strong>：Python 循环里每走一手，就做一次 batch size = 1（仅当前局的合法走法）的 PyTorch 前向推理，再调一次 Python 走法生成。CPU 大量时间浪费在 Python 循环调度和小矩阵开销上。
+  </p>
+  <p>
+    合并 <strong>PR #2</strong>（<code>rollout.py</code> + <code>cpp/endgame.cpp</code>）之后，整个推演引擎升级成 <strong>Lockstep Batched Rollout（锁步批处理）</strong>：
+  </p>
+
+  <div class="figure">
+    <svg viewBox="0 0 840 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="逐局串行推演 vs 锁步批处理推演对比">
+      <!-- Before -->
+      <rect x="16" y="18" width="376" height="208" rx="11" fill="var(--card)" stroke="var(--border)" stroke-width="1.5"/>
+      <text x="204" y="43" text-anchor="middle" fill="var(--muted)" font-size="13" font-weight="700">改造前：逐局串行（1 局 × N 次小推理）</text>
+
+      <rect x="34" y="60" width="340" height="32" rx="6" fill="var(--subtle)" stroke="var(--border)"/>
+      <text x="46" y="80" fill="var(--muted)" font-size="11.5">世界 1 候选 A：步 1 → 步 2 → 步 3 → … → 终局</text>
+
+      <rect x="34" y="100" width="340" height="32" rx="6" fill="var(--subtle)" stroke="var(--border)"/>
+      <text x="46" y="120" fill="var(--muted)" font-size="11.5">世界 1 候选 B：步 1 → 步 2 → 步 3 → … → 终局</text>
+
+      <rect x="34" y="140" width="340" height="32" rx="6" fill="var(--subtle)" stroke="var(--border)"/>
+      <text x="46" y="160" fill="var(--muted)" font-size="11.5">世界 2 候选 A：步 1 → 步 2 → 步 3 → … → 终局</text>
+
+      <text x="204" y="204" text-anchor="middle" fill="var(--bad)" font-size="11.5">每手各自调 Python 走法生成 + 微小 Tensor 推理，开销极高</text>
+
+      <!-- After -->
+      <rect x="416" y="18" width="408" height="208" rx="11" fill="var(--card)" stroke="var(--good)" stroke-width="1.6"/>
+      <text x="620" y="43" text-anchor="middle" fill="var(--good)" font-size="13" font-weight="700">改造后：锁步批处理（全部活跃局共享 1 次大推理）</text>
+
+      <!-- Ply columns -->
+      <rect x="434" y="60" width="114" height="114" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/>
+      <text x="491" y="80" text-anchor="middle" fill="var(--accent)" font-size="12" font-weight="700">第 t 手（全地主）</text>
+      <text x="491" y="102" text-anchor="middle" fill="var(--fg)" font-size="11">C++ 1 次生成</text>
+      <text x="491" y="118" text-anchor="middle" fill="var(--fg)" font-size="11">所有局合法走法</text>
+      <text x="491" y="140" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="700">1 次大 Batch 推理</text>
+      <text x="491" y="158" text-anchor="middle" fill="var(--muted)" font-size="10.5">ResNet GEMM / ADP</text>
+
+      <rect x="562" y="60" width="114" height="114" rx="8" fill="var(--good-soft)" stroke="var(--good)"/>
+      <text x="619" y="80" text-anchor="middle" fill="var(--good)" font-size="12" font-weight="700">第 t+1 手（下家）</text>
+      <text x="619" y="102" text-anchor="middle" fill="var(--fg)" font-size="11">剔除已结束对局</text>
+      <text x="619" y="118" text-anchor="middle" fill="var(--fg)" font-size="11">剩余局继续对齐</text>
+      <text x="619" y="140" text-anchor="middle" fill="var(--good)" font-size="11" font-weight="700">1 次大 Batch 推理</text>
+      <text x="619" y="158" text-anchor="middle" fill="var(--muted)" font-size="10.5">ADP 状态仅算 1 次</text>
+
+      <rect x="690" y="60" width="114" height="114" rx="8" fill="var(--purple-soft)" stroke="var(--purple)"/>
+      <text x="747" y="80" text-anchor="middle" fill="var(--purple)" font-size="12" font-weight="700">第 t+2 手（上家）</text>
+      <text x="747" y="102" text-anchor="middle" fill="var(--fg)" font-size="11">所有局共享同一</text>
+      <text x="747" y="118" text-anchor="middle" fill="var(--fg)" font-size="11">座位模型权重</text>
+      <text x="747" y="140" text-anchor="middle" fill="var(--purple)" font-size="11" font-weight="700">1 次大 Batch 推理</text>
+      <text x="747" y="158" text-anchor="middle" fill="var(--muted)" font-size="10.5">直至全部终局</text>
+
+      <text x="620" y="204" text-anchor="middle" fill="var(--good)" font-size="11.5" font-weight="600">同一时间预算内可评估 7–12× 平行世界，1 秒即稳过 24 世界门禁</text>
+    </svg>
+    <div class="figcaption">图 4：因为所有平行世界从同一个座位开局，每一手恰好轮到同一个座位（地主 → 下家 → 上家），天然满足锁步对齐，共享同一次大 Batch 模型推理。</div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h3>四项底层加速手段</h3>
+      <ul>
+        <li><strong>锁步合批（<code>rollout.py</code>）</strong>：全部平行世界 × 候选走法同步推进，手牌用 <code>(G, 15)</code> 计数矩阵表示。</li>
+        <li><strong>ResNet 卷积改 GEMM</strong>：把 1D 卷积权重展开成矩阵乘法，大幅减少小张量卷积开销。</li>
+        <li><strong>ADP 状态部分复用</strong>：同一局的几十种合法动作共享完全相同的状态编码，只算一次 state 分支再广播叠加 action 分支。</li>
+        <li><strong>C++ 批量走法生成</strong>：新增 <code>generate_legal_moves_batch_c</code>，一次 ctypes 调用生成全部活跃对局的合法走法（保留 Python 回退）。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>实测吞吐提升（Apple M5，地主开局）</h3>
+      <div class="table-wrap" style="margin:8px 0 0;">
+        <table>
+          <thead>
+            <tr><th>预算 / 并发</th><th>优化前</th><th>优化后</th><th>倍率</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>0.5s 单进程</td><td class="num">6–11</td><td class="num">70–128</td><td class="num"><strong>~11×</strong></td></tr>
+            <tr><td>1.0s 单进程</td><td class="num">14–23</td><td class="num">152–261</td><td class="num"><strong>~11×</strong></td></tr>
+            <tr><td>0.5s 4 进程</td><td class="num">13–26</td><td class="num">123–226</td><td class="num"><strong>~9×</strong></td></tr>
+            <tr><td>1.0s 4 进程</td><td class="num">32–50</td><td class="num">265–478</td><td class="num"><strong>~9×</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- SECTION 6 -->
+  <h2 id="endgame">6. C++17 残局精确算死（Exact Alpha-Beta Solver）</h2>
+  <p>
+    到了残局阶段（总余牌 <code>≤ 22</code>，或有人只剩 <code>≤ 5</code> 张且总余牌 <code>≤ 28</code>），斗地主从“概率博弈”变成了<strong>精确的战术算杀</strong>——差一手先后手就是全赢变全输。神经网络再强也有估算误差，所以这里直接交给手写的 <strong>C++17 无锁线程安全 Alpha-Beta 求解器</strong>（<code>cpp/endgame.cpp</code>）：
+  </p>
+
+  <div class="figure">
+    <svg viewBox="0 0 840 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="C++17 多线程残局求解器结构">
+      <defs>
+        <marker id="e-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--purple)"/>
+        </marker>
+      </defs>
+
+      <!-- Python side -->
+      <rect x="16" y="34" width="194" height="152" rx="10" fill="var(--card)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="113" y="60" text-anchor="middle" fill="var(--accent)" font-size="12.5" font-weight="700">Python 调度层</text>
+      <text x="113" y="84" text-anchor="middle" fill="var(--fg)" font-size="11.5">1. 猜牌采样 N 个世界</text>
+      <text x="113" y="106" text-anchor="middle" fill="var(--fg)" font-size="11.5">2. ThreadPool 并发</text>
+      <text x="113" y="128" text-anchor="middle" fill="var(--muted)" font-size="11">ctypes 自动释放 GIL</text>
+      <text x="113" y="150" text-anchor="middle" fill="var(--fg)" font-size="11.5">3. 汇总加倍上限与得分</text>
+      <text x="113" y="170" text-anchor="middle" fill="var(--muted)" font-size="10.5">（超时多则自动回退 PIMC）</text>
+
+      <!-- Arrow -->
+      <path d="M 210 110 L 258 110" fill="none" stroke="var(--purple)" stroke-width="2" marker-end="url(#e-arr)"/>
+      <text x="234" y="98" text-anchor="middle" fill="var(--purple)" font-size="10.5">无 GIL</text>
+
+      <!-- C++ Solver Core -->
+      <rect x="264" y="20" width="560" height="180" rx="12" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="1.6"/>
+      <text x="544" y="45" text-anchor="middle" fill="var(--purple)" font-size="13" font-weight="700">C++17 libendgame（零全局可变状态 · 每线程独立求解一个平行世界）</text>
+
+      <rect x="282" y="60" width="166" height="122" rx="8" fill="var(--card)" stroke="var(--border)"/>
+      <text x="365" y="83" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="700">压缩位板状态</text>
+      <text x="365" y="105" text-anchor="middle" fill="var(--muted)" font-size="11">15 档牌数压进 64 位整数</text>
+      <text x="365" y="123" text-anchor="middle" fill="var(--muted)" font-size="11">支持全部 15 种合法牌型</text>
+      <text x="365" y="141" text-anchor="middle" fill="var(--muted)" font-size="11">与 cards.py 持续 Fuzz 对齐</text>
+      <text x="365" y="164" text-anchor="middle" fill="var(--purple)" font-size="10.5">精确算炸弹 + 春天/反春天</text>
+
+      <rect x="462" y="60" width="166" height="122" rx="8" fill="var(--card)" stroke="var(--border)"/>
+      <text x="545" y="83" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="700">Alpha-Beta + 置换表</text>
+      <text x="545" y="105" text-anchor="middle" fill="var(--muted)" font-size="11">2-way Zobrist Hash TT</text>
+      <text x="545" y="123" text-anchor="middle" fill="var(--muted)" font-size="11">记录 EXACT / LOWER / UPPER</text>
+      <text x="545" y="141" text-anchor="middle" fill="var(--muted)" font-size="11">相同残局局面直接复用结论</text>
+      <text x="545" y="164" text-anchor="middle" fill="var(--purple)" font-size="10.5">农民双方协同抗地主零和博弈</text>
+
+      <rect x="642" y="60" width="166" height="122" rx="8" fill="var(--card)" stroke="var(--border)"/>
+      <text x="725" y="83" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="700">启发式走法排序</text>
+      <text x="725" y="105" text-anchor="middle" fill="var(--muted)" font-size="11">优先尝试“一手走完”</text>
+      <text x="725" y="123" text-anchor="middle" fill="var(--muted)" font-size="11">优先置换表最佳着法</text>
+      <text x="725" y="141" text-anchor="middle" fill="var(--muted)" font-size="11">顺子/三带/大牌先试</text>
+      <text x="725" y="164" text-anchor="middle" fill="var(--purple)" font-size="10.5">尽早触发 β 剪枝</text>
+    </svg>
+    <div class="figcaption">图 5：残局求解器在每个平行世界内部假设三家都走最优解，再跨多个平行世界取期望得分最高的走法（并保留安全回退机制）。</div>
+  </div>
+
+  <ul>
+    <li><strong>线程并行无 GIL 瓶颈</strong>：<code>ctypes</code> 调用 C++ 函数自动释放 Python GIL，且 <code>endgame.cpp</code> 零全局可变状态，4 个线程同时算 4 个平行世界几乎线性加速，省去了多进程序列化开销。</li>
+    <li><strong>计分精确一致</strong>：C++ 求解器返回地主视角单位农民分（已含炸弹翻倍与春天/反春天），Python 层的 <code>_endgame_landlord_score_to_player_score</code> 再叠加上下家各自加倍（1x/2x/4x）以及封顶倍数 <code>max_multiplier</code>。</li>
+    <li><strong>防幸存者偏差</strong>：如果某残局分支太宽导致大量平行世界超时，引擎不会拿少数恰好算完的简单世界硬做决定，而是直接回退到 PIMC 推演通道。</li>
+  </ul>
+
+  <!-- SECTION 7 -->
+  <h2 id="system">7. 叫地主、加倍与「Agent + 人类」双窗口工程架构</h2>
+
+  <div class="grid-2">
+    <div class="card">
+      <h3>叫地主（<code>search_bid</code>）与加倍（<code>search_double</code>）</h3>
+      <ul>
+        <li><strong>两种叫牌规则</strong>：同时支持经典模式（<code>call / rob / pass</code>）和叫分制（<code>0 / 1 / 2 / 3</code>）。</li>
+        <li><strong>蒙特卡洛模拟叫牌</strong>：结合历史叫牌倾向采样其余 37 张牌（两家 17 张 + 3 张底牌），用 <code>SLModel</code> 模拟对手是否抢地主，再跑批处理打牌推演估出每种叫牌动作的真实期望得分。</li>
+        <li><strong>风控加倍</strong>：在 <code>1x / 2x / 4x</code> 之间评估加倍收益，引入风险调整后的下置信界（LCB）门槛，避免在胜率摇摆的边缘牌局里盲目超级加倍。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>有状态交互引擎（<code>session.py</code>）</h3>
+      <ul>
+        <li><strong>防错记牌</strong>：把所有确定性状态（手牌、出牌历史、余牌张数、炸弹、底牌、撤销栈）收拢在 Python 进程内，视觉 Agent 每回合只需输入另外两家的两个动作。</li>
+        <li><strong>原子校验</strong>：漏记一次“不要”、牌数超副、打不出合法压牌都会被原子拦截并报错，绝不默默污染整局状态。</li>
+        <li><strong>纠错命令</strong>：支持 <code>undo</code>、<code>me</code> 手动覆盖、<code>rethink 5.0</code> 临时加预算深算、<code>sync</code> 强同步手牌。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="figure">
+    <svg viewBox="0 0 840 212" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Agent 极简终端与人类 Rich HUD 双窗口解耦架构">
+      <defs>
+        <marker id="s-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--accent)"/>
+        </marker>
+      </defs>
+
+      <!-- Left: Agent Terminal -->
+      <rect x="16" y="20" width="276" height="172" rx="11" fill="var(--card)" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="154" y="45" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">窗口 1：给 Agent / Skydive 看</text>
+      <text x="154" y="65" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="monospace">interactive --plain --budget 1.0</text>
+      <rect x="32" y="78" width="244" height="72" rx="7" fill="var(--code-bg)"/>
+      <text x="44" y="99" fill="var(--muted)" font-size="11.5" font-family="monospace">&gt; pass 55</text>
+      <text x="44" y="119" fill="var(--good)" font-size="11.5" font-family="monospace" font-weight="700">PLAY 66</text>
+      <text x="44" y="139" fill="var(--muted)" font-size="11.5" font-family="monospace">&gt; 88 pass</text>
+      <text x="154" y="174" text-anchor="middle" fill="var(--muted)" font-size="11">每轮仅 1 行极简文本，不消耗视觉上下文</text>
+
+      <!-- Middle: live.json -->
+      <path d="M 292 106 L 342 106" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#s-arr)"/>
+      <rect x="348" y="64" width="144" height="84" rx="10" fill="var(--subtle)" stroke="var(--border)" stroke-width="1.5"/>
+      <text x="420" y="91" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="700">原子快照解耦</text>
+      <text x="420" y="111" text-anchor="middle" fill="var(--accent)" font-size="11" font-family="monospace">~/.doudizhu_ai/</text>
+      <text x="420" y="128" text-anchor="middle" fill="var(--accent)" font-size="11" font-family="monospace">live.json</text>
+      <path d="M 492 106 L 542 106" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#s-arr)"/>
+
+      <!-- Right: Human Watch HUD -->
+      <rect x="548" y="20" width="276" height="172" rx="11" fill="var(--card)" stroke="var(--good)" stroke-width="1.6"/>
+      <text x="686" y="45" text-anchor="middle" fill="var(--good)" font-size="13" font-weight="700">窗口 2：给人类观战看（watch）</text>
+      <text x="686" y="65" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="monospace">./bin/doudizhu-ai watch</text>
+      <rect x="564" y="78" width="244" height="72" rx="7" fill="var(--subtle)" stroke="var(--border)"/>
+      <text x="576" y="99" fill="var(--fg)" font-size="11.5">• 48 阶等宽胜率面积曲线（自动适配字体）</text>
+      <text x="576" y="119" fill="var(--fg)" font-size="11.5">• Top-4 候选走法（搜索分 / 先验 / 胜率）</text>
+      <text x="576" y="139" fill="var(--fg)" font-size="11.5">• 分色手牌 + 15 档记牌器（4 张红字标炸）</text>
+      <text x="686" y="174" text-anchor="middle" fill="var(--muted)" font-size="11">固定面板实时无闪烁刷新，零干扰 Agent</text>
+    </svg>
+    <div class="figcaption">图 6：通过临时文件 + <code>os.replace</code> 原子写入 <code>live.json</code>，把“机器接口”与“人类可视化”彻底解耦。</div>
+  </div>
+
+  <h3>全模块代码地图</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>文件</th><th>核心职责</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>doudizhu_ai/cards.py</code> &amp; <code>state.py</code></td><td>15 种合法牌型分类/生成、牌面记号转换、经典模式计分（炸弹 + 春天 + 加倍上限）</td></tr>
+        <tr><td><code>doudizhu_ai/models.py</code></td><td>加载 <code>DouZero_ResNet</code> / <code>DouZero-ADP</code> / <code>SLModel</code>、GEMM 加速与线程数固定</td></tr>
+        <tr><td><code>doudizhu_ai/belief.py</code></td><td>硬约束底牌锁定 + 软约束不要/叫牌打分 + SIR 平行世界重采样</td></tr>
+        <tr><td><code>doudizhu_ai/rollout.py</code></td><td>锁步批处理推演引擎（支持 Hybrid ResNet+ADP 与纯 ADP）</td></tr>
+        <tr><td><code>cpp/endgame.cpp</code> &amp; <code>endgame.py</code></td><td>C++17 精确 Alpha-Beta 残局求解器 + 批量合法走法生成器（<code>ctypes</code> 无 GIL）</td></tr>
+        <tr><td><code>doudizhu_ai/search.py</code></td><td><code>search_play</code> / <code>search_bid</code> / <code>search_double</code> 总调度与 4 道 CRN 防退化门禁</td></tr>
+        <tr><td><code>doudizhu_ai/session.py</code> &amp; <code>ui.py</code></td><td>有状态交互 REPL、原子快照导出、Rich 观战面板与 48 阶胜率曲线</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- SECTION 8 -->
+  <h2 id="training">8. 哪些神经网络还可以继续训练？（含 Belief Network 路线图）</h2>
+  <p>
+    当前版本的棋力完全建立在现成开源权重 + 测试时搜索之上。如果想进一步拔高上限，引擎里有 <strong>4 块神经网络可以继续训练或替换</strong>，且<strong>全部不需要外部人类牌谱</strong>——直接用当前引擎（配合 PR #2 的锁步批处理）自博弈即可产出训练数据。按<strong>性价比（投入产出比）</strong>从高到低排列：
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>优先级</th>
+          <th>可训练模块</th>
+          <th>训练方式</th>
+          <th>外部数据</th>
+          <th>难度与算力</th>
+          <th>核心收益</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="pill good">1 · 最推荐</span></td>
+          <td><strong>Belief Network</strong><br>神经网络猜牌</td>
+          <td>纯监督学习<br>（Cross-Entropy）</td>
+          <td>不需要<br>（自博弈上帝视角自带真值）</td>
+          <td><strong>低～中</strong><br>CPU 造数据一夜 + 单卡 2–6h</td>
+          <td>把 <code>belief.py</code> 手工规则升级为学会读牌型的概率模型，同时增强中盘 PIMC 与残局算死</td>
+        </tr>
+        <tr>
+          <td><span class="pill accent">2 · 高性价比</span></td>
+          <td><strong>新版叫/加倍网络</strong><br>替代旧 <code>SLModel</code></td>
+          <td>监督回归<br>（真实经典计分 ADP + 胜率）</td>
+          <td>不需要<br>（几十万局自博弈终局分）</td>
+          <td><strong>低</strong><br>单卡 GPU 1–2h</td>
+          <td>补齐旧 <code>SLModel</code> 不懂经典模式「连抢 + 春天 + 2x/4x 加倍」的短板</td>
+        </tr>
+        <tr>
+          <td><span class="pill accent">3 · 很实用</span></td>
+          <td><strong>Rollout 学生网络</strong><br>替代旧 <code>DouZero-ADP</code></td>
+          <td>知识蒸馏<br>（以 <code>ResNet</code> 打分为老师）</td>
+          <td>不需要<br>（自博弈采样状态）</td>
+          <td><strong>低～中</strong><br>单卡 GPU 半天内</td>
+          <td>维持 &lt;1 ms 批处理速度的同时，把中盘推演后半段棋力拉近 <code>ResNet</code></td>
+        </tr>
+        <tr>
+          <td><span class="pill warn">4 · 最难</span></td>
+          <td><strong>主网络 <code>DouZero_ResNet</code></strong><br>微调或从零重训</td>
+          <td>A. 搜索蒸馏微调（SFT）<br>B. 从零 RL（DMC/PPO）</td>
+          <td>不需要<br>（纯自博弈）</td>
+          <td>A: <strong>中</strong>（单卡 1–2 天）<br>B: <strong>极高</strong>（多卡多核数天～数周）</td>
+          <td>突破原版 ResNet 天花板，对齐经典模式炸弹/加倍策略</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="figure">
+    <svg viewBox="0 0 840 198" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="自博弈监督训练 Belief Network 闭环">
+      <defs>
+        <marker id="t-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L8,5 L0,9 z" fill="var(--good)"/>
+        </marker>
+      </defs>
+
+      <rect x="16" y="24" width="236" height="148" rx="10" fill="var(--card)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="134" y="50" text-anchor="middle" fill="var(--accent)" font-size="12.5" font-weight="700">① 混池自博弈造数据</text>
+      <text x="134" y="75" text-anchor="middle" fill="var(--fg)" font-size="11.5">10 万～30 万局批处理对局</text>
+      <text x="134" y="96" text-anchor="middle" fill="var(--muted)" font-size="11">50% ResNet + 25% ADP</text>
+      <text x="134" y="114" text-anchor="middle" fill="var(--muted)" font-size="11">+ 25% 温度采样（防过拟合 AI 习惯）</text>
+      <text x="134" y="142" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="600">→ 300 万～1000 万步监督样本</text>
+
+      <path d="M 252 98 L 296 98" fill="none" stroke="var(--good)" stroke-width="2" marker-end="url(#t-arr)"/>
+
+      <rect x="302" y="24" width="242" height="148" rx="10" fill="var(--card)" stroke="var(--good)" stroke-width="1.6"/>
+      <text x="423" y="50" text-anchor="middle" fill="var(--good)" font-size="12.5" font-weight="700">② 纯监督训练 Belief Net</text>
+      <text x="423" y="75" text-anchor="middle" fill="var(--fg)" font-size="11.5">输入：己手牌 + 出牌/不要序列 + 叫牌</text>
+      <text x="423" y="96" text-anchor="middle" fill="var(--fg)" font-size="11.5">真值：上帝视角下另外两家真实残牌</text>
+      <text x="423" y="118" text-anchor="middle" fill="var(--muted)" font-size="11">轻量 GRU / 小 Transformer / 1D ResNet</text>
+      <text x="423" y="142" text-anchor="middle" fill="var(--good)" font-size="11" font-weight="600">标准 Cross-Entropy，无 RL 震荡风险</text>
+
+      <path d="M 544 98 L 588 98" fill="none" stroke="var(--good)" stroke-width="2" marker-end="url(#t-arr)"/>
+
+      <rect x="594" y="24" width="230" height="148" rx="10" fill="var(--good-soft)" stroke="var(--good)" stroke-width="1.6"/>
+      <text x="709" y="50" text-anchor="middle" fill="var(--good)" font-size="12.5" font-weight="700">③ 接入现有硬约束 + SIR</text>
+      <text x="709" y="75" text-anchor="middle" fill="var(--fg)" font-size="11.5">神经网络输出每点数归属概率</text>
+      <text x="709" y="96" text-anchor="middle" fill="var(--fg)" font-size="11.5">叠加硬约束（底牌锁定 + 张数守恒）</text>
+      <text x="709" y="118" text-anchor="middle" fill="var(--muted)" font-size="11">进阶可改为按点数自回归采样</text>
+      <text x="709" y="142" text-anchor="middle" fill="var(--good)" font-size="11" font-weight="600">与 PIMC / C++ 残局正交叠加增益</text>
+    </svg>
+    <div class="figcaption">图 7：Belief Network 训练闭环。因为只需要监督学习而非强化学习，且自博弈天然提供上帝视角真值，是单卡即可落地、收益最高的一步升级。</div>
+  </div>
+
+  <footer>
+    <span>doudizhu-ai 技术报告 · 基于主分支 commit <code>63b12a6</code></span>
+    <span><a href="https://github.com/xingjian-zhang/doudizhu-ai-cli" target="_blank" rel="noopener">GitHub: xingjian-zhang/doudizhu-ai-cli</a></span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  // Theme toggle
+  var btn = document.getElementById("themeBtn");
+  function currentTheme() {
+    var attr = document.documentElement.getAttribute("data-theme");
+    if (attr === "dark" || attr === "light") return attr;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  function updateBtn() {
+    var t = currentTheme();
+    btn.textContent = t === "dark" ? "切到浅色" : "切到深色";
+  }
+  btn.addEventListener("click", function () {
+    var next = currentTheme() === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("ddz_report_theme", next); } catch (e) {}
+    updateBtn();
+  });
+  updateBtn();
+
+  // Interactive decision router simulator
+  var slTotal = document.getElementById("slTotal");
+  var slBudget = document.getElementById("slBudget");
+  var slGap = document.getElementById("slGap");
+  var valTotal = document.getElementById("valTotal");
+  var valBudget = document.getElementById("valBudget");
+  var valGap = document.getElementById("valGap");
+  var simTag = document.getElementById("simTag");
+  var simPath = document.getElementById("simPath");
+  var simExplain = document.getElementById("simExplain");
+
+  function refreshSim() {
+    var total = parseInt(slTotal.value, 10);
+    var budget = parseFloat(slBudget.value);
+    var gap = parseFloat(slGap.value);
+
+    valTotal.textContent = total + " 张";
+    valBudget.textContent = budget.toFixed(1) + " s";
+    valGap.textContent = gap.toFixed(3);
+
+    simTag.className = "pill";
+    if (budget <= 0.05) {
+      simTag.classList.add("warn");
+      simTag.textContent = "base_resnet";
+      simPath.textContent = "通道 2：直觉秒出（base_resnet）";
+      simExplain.textContent = "预算 ≤ 0.05s，直接用 DouZero_ResNet ~5 ms 的直觉排名第 1 名，零额外搜索耗时。";
+    } else if (total <= 22) {
+      simTag.classList.add("purple");
+      simTag.textContent = "endgame_exact";
+      simPath.textContent = "通道 3：C++17 残局精确算死（endgame_exact）";
+      simExplain.textContent = "三家总余牌 " + total + " ≤ 22，触发多线程 C++ Alpha-Beta 求解器，在猜牌平行世界里精确算杀（若超时世界过多则安全回退 PIMC）。";
+    } else if (gap > 0.075) {
+      simTag.classList.add("accent");
+      simTag.textContent = "base_resnet (confident)";
+      simPath.textContent = "通道 2：直觉遥遥领先，跳过中盘推演";
+      simExplain.textContent = "ResNet 第 1 名领先第 2 名 " + gap.toFixed(3) + "（> 0.075 阈值），没有竞争对手，省下预算直接秒出。";
+    } else {
+      simTag.classList.add("good");
+      simTag.textContent = "pimc_rollout";
+      simPath.textContent = "通道 4：中盘锁步批处理 PIMC 推演（pimc_rollout）";
+      simExplain.textContent = "总余牌 " + total + " 张且前几名分差仅 " + gap.toFixed(3) + "，花 " + budget.toFixed(1) + "s 猜牌 + 锁步批处理推演，最后过 4 道 CRN 门禁（M ≥ 24 且 LCB > 0）才推翻直觉。";
+    }
+  }
+
+  slTotal.addEventListener("input", refreshSim);
+  slBudget.addEventListener("input", refreshSim);
+  slGap.addEventListener("input", refreshSim);
+  refreshSim();
+})();
+</script>
+</body>
+</html>
