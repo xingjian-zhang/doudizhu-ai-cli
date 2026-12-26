@@ -265,6 +265,90 @@ class BidSLNet2(nn.Module):
 
 
 # ---------------------------------------------------------------------------
+# Fast CPU inference: same weights and results as the modules above
+# ---------------------------------------------------------------------------
+
+def _fuse(conv: nn.Conv1d, bn: nn.BatchNorm1d) -> tuple[torch.Tensor, torch.Tensor, int]:
+    """Fold eval-mode batch norm into the conv; returns (matmul weight, bias, stride)."""
+    scale = bn.weight / torch.sqrt(bn.running_var + bn.eps)
+    weight = conv.weight * scale[:, None, None]
+    bias = bn.bias - bn.running_mean * scale
+    return (
+        weight.reshape(weight.shape[0], -1).T.contiguous().detach(), bias.detach(), conv.stride[0]
+    )
+
+
+def _conv(h: torch.Tensor, params: tuple[torch.Tensor, torch.Tensor, int]) -> torch.Tensor:
+    """Conv1d on (N, L, C) as one matmul: kernel 3 with padding 1, or kernel 1."""
+    weight, bias, stride = params
+    n, length, channels = h.shape
+    if weight.shape[0] == channels:
+        patches = h[:, ::stride]
+    else:
+        padded = F.pad(h, (0, 0, 1, 1))
+        # Rows are [channel 0 at t-1, t, t+1, channel 1 ...], matching the flattened kernel.
+        patches = torch.stack(
+            [padded[:, k:length + k:stride] for k in range(3)], dim=3
+        )
+    steps = patches.shape[1]
+    return torch.addmm(bias, patches.reshape(n * steps, -1), weight).view(n, steps, -1)
+
+
+class FastResnet:
+    """`ResnetModel` forward pass with each Conv1d + BatchNorm1d done as one matmul.
+
+    PyTorch's CPU Conv1d is several times slower than BLAS here, notably on Apple Silicon.
+    """
+
+    def __init__(self, model: ResnetModel) -> None:
+        self._stem = _fuse(model.conv1, model.bn1)
+        self._blocks = [
+            (
+                _fuse(b.conv1, b.bn1),
+                _fuse(b.conv2, b.bn2),
+                _fuse(b.shortcut[0], b.shortcut[1]) if len(b.shortcut) else None,
+            )
+            for layer in (model.layer1, model.layer2, model.layer3)
+            for b in layer
+        ]
+        self._linears = (model.linear1, model.linear2, model.linear3, model.linear4)
+
+    def __call__(self, z: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        h = F.relu(_conv(z.transpose(1, 2), self._stem))
+        for conv1, conv2, shortcut in self._blocks:
+            out = _conv(F.relu(_conv(h, conv1)), conv2)
+            h = F.relu(out + (h if shortcut is None else _conv(h, shortcut)))
+        out = torch.cat([x, x, x, x, h.transpose(1, 2).flatten(1)], dim=-1)
+        for linear in self._linears:
+            out = F.leaky_relu(linear(out))
+        return out
+
+
+class FastAdp:
+    """DouZero-ADP forward pass that does the per-state work once, not once per action."""
+
+    def __init__(self, model: nn.Module) -> None:
+        self._lstm = model.lstm
+        weight = model.dense1.weight.detach()
+        self._state_weight = weight[:, :-54].contiguous()
+        self._action_weight = weight[:, -54:].T.contiguous()
+        self._bias = model.dense1.bias.detach()
+        self._dense = (model.dense2, model.dense3, model.dense4, model.dense5)
+        self._out = model.dense6
+
+    def __call__(
+        self, z: torch.Tensor, x_state: torch.Tensor, actions: torch.Tensor, owner: torch.Tensor
+    ) -> torch.Tensor:
+        """`z` and `x_state` have one row per state; `owner[i]` is the state of `actions[i]`."""
+        state = torch.cat([self._lstm(z)[0][:, -1, :], x_state], dim=-1)
+        state = F.linear(state, self._state_weight, self._bias)
+        h = torch.relu(state.index_select(0, owner) + actions @ self._action_weight)
+        for dense in self._dense:
+            h = torch.relu(dense(h))
+        return self._out(h)
+
+
+# ---------------------------------------------------------------------------
 # Bit-Exact Observation Encoders
 # ---------------------------------------------------------------------------
 
@@ -431,6 +515,8 @@ class ModelRegistry:
         self._resnet: dict[str, ResnetModel] | None = None
         self._adp: dict[str, nn.Module] | None = None
         self._bid_sl: BidSLNet2 | None = None
+        self._fast_resnet: dict[str, FastResnet] = {}
+        self._fast_adp: dict[str, FastAdp] = {}
 
     def load_resnet(self) -> dict[str, ResnetModel]:
         if self._resnet is not None:
@@ -476,6 +562,16 @@ class ModelRegistry:
         self._adp = models
         return self._adp
 
+    def fast_resnet(self, position: str) -> FastResnet:
+        if position not in self._fast_resnet:
+            self._fast_resnet[position] = FastResnet(self.load_resnet()[position])
+        return self._fast_resnet[position]
+
+    def fast_adp(self, position: str) -> FastAdp:
+        if position not in self._fast_adp:
+            self._fast_adp[position] = FastAdp(self.load_adp()[position])
+        return self._fast_adp[position]
+
     def load_bid_sl(self) -> BidSLNet2:
         if self._bid_sl is not None:
             return self._bid_sl
@@ -497,11 +593,11 @@ class ModelRegistry:
         )
         if not cand_actions:
             return []
-        models = self.load_resnet()
+        model = self.fast_resnet(state.position)
         z_batch, x_batch = encode_obs_resnet(state, cand_actions)
         with torch.no_grad():
             vals = (
-                models[state.position](
+                model(
                     torch.from_numpy(z_batch), torch.from_numpy(x_batch)
                 )
                 .squeeze(-1)

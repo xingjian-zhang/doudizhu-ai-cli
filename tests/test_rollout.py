@@ -1,0 +1,226 @@
+"""The batched rollout path must reproduce the one-game reference implementation."""
+
+from __future__ import annotations
+
+import random
+
+import numpy as np
+import pytest
+import torch
+
+from doudizhu_ai import endgame as endgame_mod
+from doudizhu_ai import rollout
+from doudizhu_ai import search as search_mod
+from doudizhu_ai.belief import sample_determinizations
+from doudizhu_ai.cards import FULL_DECK, legal_actions
+from doudizhu_ai.models import ModelRegistry, encode_obs_adp, encode_obs_resnet
+from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState
+
+
+@pytest.fixture(scope="module")
+def registry() -> ModelRegistry:
+    return ModelRegistry()
+
+
+def _play_random(seed: int, plies: int) -> tuple[GameState, dict[str, list[int]]]:
+    """A state after exactly `plies` random moves, with a real choice to make, and all hands."""
+    while True:
+        rng = random.Random(seed)
+        deck = list(FULL_DECK)
+        rng.shuffle(deck)
+        hands = {
+            "landlord": sorted(deck[:20]),
+            "landlord_down": sorted(deck[20:37]),
+            "landlord_up": sorted(deck[37:]),
+        }
+        seq: list[list] = []
+        pos = "landlord"
+        while True:
+            state = GameState.from_dict({
+                "position": pos, "hand": hands[pos], "action_seq": seq,
+                "three_landlord_cards": sorted(deck[17:20]),
+            })
+            actions = legal_actions(state.hand, state.last_move)
+            if len(seq) == plies:
+                if len(actions) > 2:
+                    return state, hands
+                break
+            move = rng.choice(actions)
+            for c in move:
+                hands[pos].remove(c)
+            seq.append([pos, move])
+            if not hands[pos]:
+                break
+            pos = NEXT_POS[pos]
+        seed += 10_000
+
+
+# Plies chosen so that every seat acts, with short and long (over 15 and 32 moves) histories.
+STATES = [(seed, plies) for seed, plies in enumerate((0, 1, 2, 5, 9, 10, 16, 20, 25, 33, 34, 35))]
+
+
+def _games(state: GameState, hands: dict[str, list[int]]) -> rollout._Games:
+    return rollout._Games(
+        [hands], [state.three_landlord_cards], state.played_cards, state.action_seq,
+        state.last_move, state.last_move_pos, state.bomb_count,
+        state.landlord_moves_count, state.peasant_moves_count, max_plies=4,
+    )
+
+
+def _as_set(rows: np.ndarray) -> set[tuple[int, ...]]:
+    return {tuple(int(v) for v in row) for row in rows}
+
+
+def test_states_cover_all_seats() -> None:
+    assert {_play_random(*s)[0].position for s in STATES} == set(POSITIONS)
+
+
+@pytest.mark.parametrize("seed,plies", STATES)
+def test_encoders_are_bit_exact(seed: int, plies: int) -> None:
+    state, hands = _play_random(seed, plies)
+    g = _games(state, hands)
+    seat, q = rollout.SEATS.index(state.position), np.array([0])
+    actions = legal_actions(state.hand, state.last_move)
+
+    z_ref, x_ref = encode_obs_resnet(state, actions)
+    z, x = rollout._encode_resnet(g, seat, q)
+    np.testing.assert_array_equal(z[0], z_ref[0, 1:])
+    np.testing.assert_array_equal(x, x_ref[0])
+    moves = np.stack([rollout.to_counts(a) for a in actions])
+    np.testing.assert_array_equal(rollout._encode_cards(moves), z_ref[:, 0])
+
+    z_ref, x_ref = encode_obs_adp(state, actions)
+    z, x = rollout._encode_adp(g, seat, q)
+    np.testing.assert_array_equal(z[0], z_ref[0])
+    np.testing.assert_array_equal(x[0], x_ref[0, :-54])
+
+
+@pytest.mark.parametrize("position", POSITIONS)
+def test_fast_models_match_modules(registry: ModelRegistry, position: str) -> None:
+    states = [s for s, _ in (_play_random(*a) for a in STATES) if s.position == position]
+    zs, xs, state_zs, owner = [], [], [], []
+    with torch.no_grad():
+        for i, state in enumerate(states):
+            actions = legal_actions(state.hand, state.last_move)
+            z, x = map(torch.from_numpy, encode_obs_resnet(state, actions))
+            expected = registry.load_resnet()[position](z, x)
+            torch.testing.assert_close(
+                registry.fast_resnet(position)(z, x), expected, rtol=0, atol=1e-5
+            )
+            z, x = map(torch.from_numpy, encode_obs_adp(state, actions))
+            zs.append(z)
+            xs.append(x)
+            state_zs.append(z[:1])
+            owner += [i] * len(actions)
+        # Several states in one batch, as in rollouts.
+        firsts = torch.stack([x[0, :-54] for x in xs])
+        expected = registry.load_adp()[position](torch.cat(zs), torch.cat(xs))
+        got = registry.fast_adp(position)(
+            torch.cat(state_zs), firsts, torch.cat(xs)[:, -54:], torch.tensor(owner)
+        )
+        torch.testing.assert_close(got, expected, rtol=0, atol=1e-4)
+
+
+def test_batch_moves_match_python_generator() -> None:
+    rng = random.Random(0)
+    hands, lasts, expected = [], [], []
+    for _ in range(300):
+        deck = list(FULL_DECK)
+        rng.shuffle(deck)
+        hand, other = deck[: rng.randint(1, 20)], deck[20:40]
+        last = rng.choice([[], rng.choice(legal_actions(other, []))])
+        hands.append(rollout.to_counts(hand))
+        lasts.append(rollout.to_counts(last))
+        expected.append(_as_set(np.stack([rollout.to_counts(a) for a in legal_actions(hand, last)])))
+    batch = endgame_mod.generate_legal_moves_batch(np.stack(hands), np.stack(lasts))
+    assert batch is not None
+    moves, offsets = batch
+    for i, want in enumerate(expected):
+        rows = moves[offsets[i]:offsets[i + 1]]
+        assert _as_set(rows) == want
+        assert len(rows) == len(want)
+
+
+def test_batch_moves_reject_invalid_input() -> None:
+    hand = np.zeros((1, 15), dtype=np.int16)
+    hand[0, 0] = 5
+    with pytest.raises(ValueError):
+        endgame_mod.generate_legal_moves_batch(hand, np.zeros((1, 15), dtype=np.int16))
+
+
+def _assert_same_outcomes(state: GameState, registry: ModelRegistry, policy: str, n: int = 4) -> None:
+    worlds, _ = sample_determinizations(state, n, random.Random(1))
+    actions = legal_actions(state.hand, state.last_move)
+    candidates = random.Random(2).sample(actions, min(3, len(actions)))
+    shared = dict(
+        start_pos=state.position, played_cards=state.played_cards, action_seq=state.action_seq,
+        last_move=state.last_move, last_move_pos=state.last_move_pos, bomb_count=state.bomb_count,
+        landlord_moves_count=state.landlord_moves_count,
+        peasant_moves_count=state.peasant_moves_count, registry=registry, rollout_policy=policy,
+    )
+    games = [(w, a) for w in worlds for a in candidates]
+    for firsts in ([a for _, a in games], None):
+        got = rollout.simulate_batch(
+            worlds=[w for w, _ in games],
+            three_landlord_cards=[state.three_landlord_cards] * len(games),
+            first_actions=firsts, **shared,
+        )
+        want = [
+            search_mod._simulate_rollout_outcome(
+                world=w, three_landlord_cards=state.three_landlord_cards,
+                first_action=a if firsts else None, **shared,
+            )
+            for w, a in games
+        ]
+        assert got == want
+
+
+@pytest.mark.parametrize("policy", ["hybrid", "adp", "resnet"])
+@pytest.mark.parametrize("seed,plies", STATES[::2])
+def test_batch_matches_reference(
+    registry: ModelRegistry, seed: int, plies: int, policy: str
+) -> None:
+    _assert_same_outcomes(_play_random(seed, plies)[0], registry, policy)
+
+
+def test_batch_matches_reference_without_history(registry: ModelRegistry) -> None:
+    """`last_move` given directly, with no action_seq."""
+    state, _ = _play_random(1, 1)
+    assert state.last_move
+    bare = GameState.from_dict({
+        "position": state.position, "hand": state.hand, "played_cards": state.played_cards,
+        "three_landlord_cards": state.three_landlord_cards,
+        "last_move": state.last_move, "last_move_pos": state.last_move_pos,
+    })
+    assert not bare.action_seq
+    _assert_same_outcomes(bare, registry, "adp")
+
+
+def test_python_move_fallback_matches(
+    registry: ModelRegistry, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(endgame_mod, "_LIB", None)
+    monkeypatch.setattr(endgame_mod, "_candidate_lib_paths", lambda: [])
+    monkeypatch.setattr(endgame_mod, "_BATCH_WARNED", False)
+    _assert_same_outcomes(_play_random(4, 9)[0], registry, "adp")
+    assert sum("batch move generator unavailable" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_bid_worlds_match_reference(registry: ModelRegistry) -> None:
+    """Bidding batches games with different landlords and bottom cards."""
+    worlds = []
+    for seed in range(6):
+        deck = list(FULL_DECK)
+        random.Random(seed).shuffle(deck)
+        worlds.append({
+            "hands17": {i: sorted(deck[i * 17:(i + 1) * 17]) for i in range(3)},
+            "bottom": sorted(deck[51:]),
+        })
+    args = (0, 0.5, [], "score", [0, 1, 2, 3], worlds)
+    got = search_mod._eval_bid_world_batch(*args, registry=registry)
+
+    class ReferenceRegistry(ModelRegistry):
+        """Not exactly ModelRegistry, so the one-game path is used."""
+
+    assert got == search_mod._eval_bid_world_batch(*args, registry=ReferenceRegistry())
+    assert got[1] > len(worlds)
