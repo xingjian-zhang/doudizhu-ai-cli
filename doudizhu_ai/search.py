@@ -958,8 +958,8 @@ def search_play(
         eg_num_cands = len(eg_cand_actions)
 
         # Sample stratified endgame world batch (zero-bias 2-level RJ/BJ stratification
-        # on the single endgame batch, up to 48 worlds at 1.0s with 24-world consensus early-stop).
-        max_endgame_worlds = 64 if budget_sec >= 2.0 else 48
+        # on the single endgame batch: 24w consensus early-stop, 48w normal cap, up to 96w on razor-close splits).
+        max_endgame_worlds = 96 if budget_sec >= 0.8 else 48
         prev_strat = os.environ.get("DOUDIZHU_BELIEF_STRATIFIED")
         os.environ["DOUDIZHU_BELIEF_STRATIFIED"] = "1"
         try:
@@ -1042,9 +1042,16 @@ def search_play(
                 if world_cursor <= wave_size and mode != "endgame":
                     if wave_solved < max(1, int(math.ceil(0.75 * len(wave)))):
                         break
-                # Consensus early-stop after 24 solved worlds if #0 has no competitive challenger.
+                # Consensus early-stop at 24w (no challenger) or 48w (unless razor-close uncertain override).
                 if eg_solved_worlds >= 24 and mode != "endgame":
                     any_close = False
+                    any_razor = False
+                    eg_p_tmp = (
+                        (0.125 * eg_solved_worlds)
+                        if state.position != "landlord"
+                        else (0.0625 * eg_solved_worlds)
+                    )
+                    eg_pr_tmp = [s * resnet_to_adp for s in eg_cand_base]
                     for ci in range(1, eg_num_cands):
                         ds_c = [r[ci] - r[0] for r in eg_world_scores]
                         md_c = sum(ds_c) / eg_solved_worlds
@@ -1052,8 +1059,16 @@ def search_play(
                         sd_c = math.sqrt(vd_c / eg_solved_worlds)
                         if md_c + 1.5 * sd_c > 0.0:
                             any_close = True
-                            break
+                        pr_d = eg_pr_tmp[ci] - eg_pr_tmp[0]
+                        pm_d = (eg_solved_worlds * md_c + eg_p_tmp * pr_d) / (
+                            eg_solved_worlds + eg_p_tmp
+                        )
+                        ps_d = sd_c * (eg_solved_worlds / (eg_solved_worlds + eg_p_tmp))
+                        if pm_d > -0.25 * ps_d and pm_d < 2.2 * ps_d:
+                            any_razor = True
                     if not any_close:
+                        break
+                    if eg_solved_worlds >= 48 and (not any_razor or rem_ms < 220.0):
                         break
 
         min_required = 1 if mode == "endgame" else min(6, max(4, eg_attempted_worlds // 2))
@@ -1224,22 +1239,41 @@ def search_play(
     active: list[int] = list(range(num_cands))
 
     def _maybe_prune_hopeless() -> None:
-        """Ultra-safe CRN elimination: drop clearly dominated challengers (n >= 24, 2.5 sigma below #0)."""
+        """3-stage progressive CRN elimination focusing remaining worlds on Top-2 finalists."""
         nonlocal active
-        if len(active) <= 2 or worlds_evaluated < 24:
+        if len(active) <= 2 or worlds_evaluated < 16:
             return
+        # Stage 1 (n>=16): drop moves >3.0 sigma below #0 whose ResNet prior is also clearly worse.
+        # Stage 2 (n>=24): standard 2.5 sigma below #0.
+        # Stage 3 (n>=48): drop moves >1.8 sigma below best active challenger (focus on Top-2).
+        best_mean = 0.0
+        if worlds_evaluated >= 48:
+            for ci in active[1:]:
+                ds_c = diffs_vs_0[ci]
+                if len(ds_c) >= 48:
+                    mc = sum(ds_c) / len(ds_c)
+                    if mc > best_mean:
+                        best_mean = mc
         new_active = [0]
         for ci in active[1:]:
             ds = diffs_vs_0[ci]
             n_d = len(ds)
-            if n_d < 24:
+            if n_d < 16:
                 new_active.append(ci)
                 continue
             m = sum(ds) / n_d
-            v = sum((x - m) ** 2 for x in ds) / (n_d - 1)
+            v = sum((x - m) ** 2 for x in ds) / max(1, n_d - 1)
             se = math.sqrt(v / n_d)
-            if m + 2.5 * se >= 0.0:
-                new_active.append(ci)
+            prior_d = (cand_base_scores[ci] - cand_base_scores[0]) * resnet_to_adp
+            if n_d < 24:
+                if not (m + 3.0 * se < 0.0 and prior_d < -0.15):
+                    new_active.append(ci)
+            elif n_d < 48:
+                if m + 2.5 * se >= 0.0:
+                    new_active.append(ci)
+            else:
+                if m + 2.5 * se >= 0.0 and (m + 1.8 * se >= best_mean):
+                    new_active.append(ci)
         if len(new_active) == 1:
             best_ci = max(active[1:], key=lambda ci: sum(diffs_vs_0[ci]) / max(1, len(diffs_vs_0[ci])))
             new_active.append(best_ci)
@@ -1409,7 +1443,10 @@ def search_play(
                 rank_key = -1.0 + (prior_adps[i] - prior_adps[0])
             else:
                 var_d = sum((d - mean_d) ** 2 for d in ds) / max(1, n_d - 1)
-                se_d = math.sqrt(var_d / n_d)
+                # Epistemic rollout-bias floor: prevents high-throughput rollouts (120+ w/s)
+                # from collapsing SE -> 0 and amplifying small student policy drift.
+                epistemic_se = 0.045 * float(state.base_score) * pos_unit
+                se_d = math.sqrt(var_d / n_d + epistemic_se * epistemic_se)
 
                 prior_d = prior_adps[i] - prior_adps[0]
                 post_mean_d = (n_d * mean_d + prior_n * prior_d) / (n_d + prior_n)

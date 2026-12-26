@@ -102,6 +102,17 @@ def encode_student_state_counts(
       rank_nlc: (B, 15, 66 or 70) float32
       global_feat: (B, 90 or 91) float32
     """
+    try:
+        from doudizhu_ai.endgame import encode_student_state_cpp
+
+        cpp_res = encode_student_state_cpp(
+            hand, played, last, last_by, seq15, cards_left, bombs, bottom=bottom
+        )
+        if cpp_res is not None:
+            return cpp_res
+    except Exception:
+        pass
+
     b = hand.shape[0]
     other = np.clip(_DECK_COUNTS - hand - played.sum(axis=1), 0, 4)
 
@@ -173,6 +184,23 @@ def encode_student_actions_counts(
     out[:, 115] = (after == 4).sum(axis=1).astype(np.float32) / 4.0
     out[:, 116] = ((after[:, _SMALL_JOKER] > 0) & (after[:, _BIG_JOKER] > 0)).astype(np.float32)
     return out
+
+
+def encode_student_actions_indexed(
+    hands_q: np.ndarray,
+    moves: np.ndarray,
+    owner: np.ndarray,
+) -> np.ndarray:
+    """Encode `(M, 15)` moves against `hands_q[owner]` using C++ zero-copy path when available."""
+    try:
+        from doudizhu_ai.endgame import encode_student_actions_cpp
+
+        cpp_res = encode_student_actions_cpp(hands_q, moves, owner)
+        if cpp_res is not None:
+            return cpp_res
+    except Exception:
+        pass
+    return encode_student_actions_counts(hands_q[owner], moves)
 
 
 def encode_obs_student(
@@ -317,7 +345,14 @@ class FastRolloutStudent:
             (_fuse(b.conv1, b.bn1), _fuse(b.conv2, b.bn2)) for b in model.blocks
         ]
         self._cout = _fuse(model.cout_conv, model.cout_bn)
-        self._st1 = _fuse_linear_bn(model.st_fc1, model.st_bn1)
+        st1_w, st1_b = _fuse_linear_bn(model.st_fc1, model.st_bn1)
+        c_out = self._cout[2]
+        h_dim = c_out * 15
+        # Pre-permute the rank-tower slice of st1 from (c_out, 15) -> (15, c_out) and split g
+        # to eliminate transpose(1,2) copy and torch.cat([h, g]) allocation on every rollout step.
+        self._st1_wh = st1_w[:h_dim, :].view(c_out, 15, -1).permute(1, 0, 2).reshape(h_dim, -1).contiguous()
+        self._st1_wg = st1_w[h_dim:, :].contiguous()
+        self._st1_b = st1_b.contiguous()
         self._st2 = _fuse_linear_bn(model.st_fc2, model.st_bn2)
         self._st_proj_w = model.st_proj.weight.T.contiguous().detach()
         self._st_proj_b = model.st_proj.bias.detach()
@@ -336,19 +371,19 @@ class FastRolloutStudent:
         a: torch.Tensor,
         owner: torch.Tensor,
     ) -> torch.Tensor:
-        h = F.relu(_conv(r_nlc, self._stem))
+        h = F.relu_(_conv(r_nlc, self._stem))
         for c1, c2 in self._blocks:
-            h = F.relu(h + _conv(F.relu(_conv(h, c1)), c2))
-        h = F.relu(_conv(h, self._cout)).transpose(1, 2).reshape(r_nlc.shape[0], -1)
+            h = F.relu_(h.add_(_conv(F.relu_(_conv(h, c1)), c2)))
+        h = F.relu_(_conv(h, self._cout)).reshape(r_nlc.shape[0], -1)
 
-        s = torch.cat([h, g], dim=-1)
-        s = F.relu(torch.addmm(self._st1[1], s, self._st1[0]))
-        s = F.relu(s + torch.addmm(self._st2[1], s, self._st2[0]))
+        s = F.relu_(torch.addmm(self._st1_b, h, self._st1_wh).addmm_(g, self._st1_wg))
+        s = F.relu_(s.add_(torch.addmm(self._st2[1], s, self._st2[0])))
         sg = torch.addmm(self._st_proj_b, s, self._st_proj_w)
-        s_add, s_gate = sg.chunk(2, dim=-1)
-        s_gate = torch.sigmoid(s_gate)
+        half = sg.shape[1] // 2
+        s_add = sg[:, :half]
+        s_gate = torch.sigmoid_(sg[:, half:])
 
-        x = F.relu(s_add.index_select(0, owner) + a @ self._act_w) * s_gate.index_select(0, owner)
-        x = x + F.relu(torch.addmm(self._h1_b, x, self._h1_w))
-        x = F.relu(torch.addmm(self._h2_b, x, self._h2_w))
+        x = F.relu_(s_add.index_select(0, owner).addmm_(a, self._act_w)).mul_(s_gate.index_select(0, owner))
+        x.add_(F.relu_(torch.addmm(self._h1_b, x, self._h1_w)))
+        x = F.relu_(torch.addmm(self._h2_b, x, self._h2_w))
         return torch.addmm(self._out_b, x, self._out_w)

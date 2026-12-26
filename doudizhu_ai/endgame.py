@@ -132,6 +132,21 @@ def _load_library() -> ctypes.CDLL:
             ]
             lib.solve_endgame_value_batch_c.restype = ctypes.c_int32
 
+        if hasattr(lib, "encode_student_state_c"):
+            lib.encode_student_state_c.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            lib.encode_student_state_c.restype = None
+
+        if hasattr(lib, "encode_student_actions_c"):
+            lib.encode_student_actions_c.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_int32, ctypes.c_void_p,
+            ]
+            lib.encode_student_actions_c.restype = None
+
         lib.solve_endgame.argtypes = [
             c_i32_p, ctypes.c_int32,  # hand0, len0
             c_i32_p, ctypes.c_int32,  # hand1, len1
@@ -317,6 +332,63 @@ def solve_endgame_value_batch(
     if rc < 0:
         return None
     return out_scores, out_solved.astype(bool)
+
+
+def encode_student_state_cpp(
+    hand: np.ndarray,
+    played: np.ndarray,
+    last: np.ndarray,
+    last_by: np.ndarray,
+    seq15: np.ndarray,
+    cards_left: np.ndarray,
+    bombs: np.ndarray,
+    bottom: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Zero-copy C++ student state encoder; returns None if symbol unavailable."""
+    try:
+        fn = _load_library().encode_student_state_c
+    except (OSError, AttributeError):
+        return None
+    b = int(hand.shape[0])
+    use_bot = bottom is not None
+    c_tot = 70 if use_bot else 66
+    g_tot = 91 if use_bot else 90
+    h_c = np.ascontiguousarray(hand, dtype=np.int16)
+    p_c = np.ascontiguousarray(played, dtype=np.int16)
+    l_c = np.ascontiguousarray(last, dtype=np.int16)
+    lb_c = np.ascontiguousarray(last_by, dtype=np.int16)
+    sq_c = np.ascontiguousarray(seq15, dtype=np.int16)
+    cl_c = np.ascontiguousarray(cards_left, dtype=np.int16)
+    bm_c = np.ascontiguousarray(bombs, dtype=np.int16)
+    bot_c = np.ascontiguousarray(bottom, dtype=np.int16) if use_bot else None
+    out_r = np.empty((b, 15, c_tot), dtype=np.float32)
+    out_g = np.empty((b, g_tot), dtype=np.float32)
+    fn(
+        h_c.ctypes.data, p_c.ctypes.data, l_c.ctypes.data, lb_c.ctypes.data,
+        sq_c.ctypes.data, cl_c.ctypes.data, bm_c.ctypes.data,
+        bot_c.ctypes.data if bot_c is not None else 0,
+        b, out_r.ctypes.data, out_g.ctypes.data,
+    )
+    return out_r, out_g
+
+
+def encode_student_actions_cpp(
+    hands_q: np.ndarray,
+    moves: np.ndarray,
+    owner: np.ndarray,
+) -> np.ndarray | None:
+    """Zero-copy C++ student action encoder indexing `hands_q[owner]`; returns None if unavailable."""
+    try:
+        fn = _load_library().encode_student_actions_c
+    except (OSError, AttributeError):
+        return None
+    m = int(moves.shape[0])
+    hq_c = np.ascontiguousarray(hands_q, dtype=np.int16)
+    mv_c = np.ascontiguousarray(moves, dtype=np.int16)
+    ow_c = np.ascontiguousarray(owner, dtype=np.int64)
+    out_a = np.empty((m, 117), dtype=np.float32)
+    fn(hq_c.ctypes.data, mv_c.ctypes.data, ow_c.ctypes.data, m, out_a.ctypes.data)
+    return out_a
 
 
 def solve_perfect_endgame(

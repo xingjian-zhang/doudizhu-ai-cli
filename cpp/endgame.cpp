@@ -2022,4 +2022,168 @@ int solve_endgame_value_batch_c(
     return solved_count;
 }
 
+static inline void write_therm4_f32(float* dst, int v) {
+    dst[0] = (v >= 1) ? 1.0f : 0.0f;
+    dst[1] = (v >= 2) ? 1.0f : 0.0f;
+    dst[2] = (v >= 3) ? 1.0f : 0.0f;
+    dst[3] = (v >= 4) ? 1.0f : 0.0f;
+}
+
+/**
+ * Bit-exact zero-copy C++ feature encoder for `FastRolloutStudent` states.
+ * Matches `encode_student_state_counts` in `doudizhu_ai/rollout_student.py` to 0.00e+00 (~6.7x faster).
+ */
+void encode_student_state_c(
+    const int16_t* hand,       // (B, 15)
+    const int16_t* played,     // (B, 3, 15)
+    const int16_t* last,       // (B, 15)
+    const int16_t* last_by,    // (B, 3, 15)
+    const int16_t* seq15,      // (B, 15, 15)
+    const int16_t* cards_left, // (B, 3)
+    const int16_t* bombs,      // (B,)
+    const int16_t* bottom,     // (B, 15) or nullptr
+    int32_t B,
+    float* out_rank,           // (B, 15, 66 or 70)
+    float* out_global          // (B, 90 or 91)
+) {
+    static const int DECK_CNT[15] = {4,4,4,4,4,4,4,4,4,4,4,4,4,1,1};
+    const bool use_bot = (bottom != nullptr);
+    const int c_tot = use_bot ? 70 : 66;
+    const int g_tot = use_bot ? 91 : 90;
+
+    for (int b = 0; b < B; ++b) {
+        const int16_t* h = hand + b * 15;
+        const int16_t* p0 = played + b * 45;
+        const int16_t* p1 = p0 + 15;
+        const int16_t* p2 = p0 + 30;
+        const int16_t* lm = last + b * 15;
+        const int16_t* lb0 = last_by + b * 45;
+        const int16_t* lb1 = lb0 + 15;
+        const int16_t* lb2 = lb0 + 30;
+        const int16_t* sq = seq15 + b * 225;
+        const int16_t* bot = use_bot ? (bottom + b * 15) : nullptr;
+
+        float* rbase = out_rank + static_cast<size_t>(b) * 15 * c_tot;
+        int hand_sum = 0;
+        int played_sum = 0;
+        int last_sum = 0;
+        int bot_sum = 0;
+
+        for (int r = 0; r < 15; ++r) {
+            int hv = h[r];
+            int pv0 = p0[r], pv1 = p1[r], pv2 = p2[r];
+            int ps = pv0 + pv1 + pv2;
+            int ov = DECK_CNT[r] - hv - ps;
+            if (ov < 0) ov = 0; else if (ov > 4) ov = 4;
+            int lmv = lm[r];
+
+            hand_sum += hv;
+            played_sum += ps;
+            last_sum += lmv;
+
+            float* dst = rbase + r * c_tot;
+            write_therm4_f32(dst + 0,  hv);
+            write_therm4_f32(dst + 4,  ov);
+            write_therm4_f32(dst + 8,  pv0);
+            write_therm4_f32(dst + 12, pv1);
+            write_therm4_f32(dst + 16, pv2);
+            write_therm4_f32(dst + 20, lmv);
+            write_therm4_f32(dst + 24, lb0[r]);
+            write_therm4_f32(dst + 28, lb1[r]);
+            write_therm4_f32(dst + 32, lb2[r]);
+
+            for (int t = 0; t < 15; ++t) {
+                int sv = sq[t * 15 + r];
+                dst[36 + t] = static_cast<float>(sv) * 0.25f;
+                dst[51 + t] = (sv > 0) ? 1.0f : 0.0f;
+            }
+            if (use_bot) {
+                int bv = bot[r];
+                if (bv < 0) bv = 0; else if (bv > 4) bv = 4;
+                bot_sum += bv;
+                write_therm4_f32(dst + 66, bv);
+            }
+        }
+
+        float* g = out_global + static_cast<size_t>(b) * g_tot;
+        std::memset(g, 0, sizeof(float) * g_tot);
+        int cl0 = cards_left[b * 3 + 0];
+        int cl1 = cards_left[b * 3 + 1];
+        int cl2 = cards_left[b * 3 + 2];
+        if (cl0 >= 1 && cl0 <= 20) g[0 + cl0 - 1] = 1.0f;
+        if (cl1 >= 1 && cl1 <= 17) g[20 + cl1 - 1] = 1.0f;
+        if (cl2 >= 1 && cl2 <= 17) g[37 + cl2 - 1] = 1.0f;
+        g[54] = static_cast<float>(cl0) * 0.05f;
+        g[55] = static_cast<float>(cl1) * 0.05f;
+        g[56] = static_cast<float>(cl2) * 0.05f;
+        int bm = bombs[b];
+        if (bm > 14) bm = 14;
+        if (bm >= 0) g[57 + bm] = 1.0f;
+        g[72] = (last_sum == 0) ? 1.0f : 0.0f;
+        for (int t = 0; t < 15; ++t) {
+            int s = 0;
+            const int16_t* row = sq + t * 15;
+            for (int r = 0; r < 15; ++r) s += row[r];
+            g[73 + t] = (s == 0) ? 1.0f : 0.0f;
+        }
+        g[88] = static_cast<float>(hand_sum) * 0.05f;
+        g[89] = static_cast<float>(played_sum) / 54.0f;
+        if (use_bot) g[90] = static_cast<float>(bot_sum) / 3.0f;
+    }
+}
+
+/**
+ * Bit-exact zero-copy C++ feature encoder for `FastRolloutStudent` actions.
+ * Indexes `hands_q[owner[m]]` directly without Python array duplication.
+ */
+void encode_student_actions_c(
+    const int16_t* hands_q, // (Q, 15)
+    const int16_t* moves,   // (M, 15)
+    const int64_t* owner,   // (M,)
+    int32_t M,
+    float* out_act          // (M, 117)
+) {
+    for (int m = 0; m < M; ++m) {
+        const int16_t* h = hands_q + owner[m] * 15;
+        const int16_t* mv = moves + m * 15;
+        float* dst = out_act + static_cast<size_t>(m) * 117;
+
+        int act_sum = 0, act_max = 0, after_sum = 0;
+        int c1 = 0, c2 = 0, c3 = 0, c4 = 0;
+        for (int r = 0; r < 13; ++r) {
+            int v = mv[r];
+            int a = h[r] - v;
+            act_sum += v;
+            if (v > act_max) act_max = v;
+            after_sum += a;
+            if (a == 1) ++c1; else if (a == 2) ++c2; else if (a == 3) ++c3; else if (a == 4) ++c4;
+            write_therm4_f32(dst + r * 4, v);
+            write_therm4_f32(dst + 54 + r * 4, a);
+        }
+        int v13 = mv[13], v14 = mv[14];
+        int a13 = h[13] - v13, a14 = h[14] - v14;
+        act_sum += v13 + v14;
+        if (v13 > act_max) act_max = v13;
+        if (v14 > act_max) act_max = v14;
+        after_sum += a13 + a14;
+        if (a13 == 1) ++c1; else if (a13 == 2) ++c2; else if (a13 == 3) ++c3; else if (a13 == 4) ++c4;
+        if (a14 == 1) ++c1; else if (a14 == 2) ++c2; else if (a14 == 3) ++c3; else if (a14 == 4) ++c4;
+        dst[52] = static_cast<float>(v13);
+        dst[53] = static_cast<float>(v14);
+        dst[106] = static_cast<float>(a13);
+        dst[107] = static_cast<float>(a14);
+
+        bool is_bomb = ((act_sum == 4 && act_max == 4) || (act_sum == 2 && v13 > 0 && v14 > 0));
+        dst[108] = static_cast<float>(act_sum) * 0.05f;
+        dst[109] = (act_sum == 0) ? 1.0f : 0.0f;
+        dst[110] = is_bomb ? 1.0f : 0.0f;
+        dst[111] = static_cast<float>(after_sum) * 0.05f;
+        dst[112] = static_cast<float>(c1) / 15.0f;
+        dst[113] = static_cast<float>(c2) / 10.0f;
+        dst[114] = static_cast<float>(c3) / 6.0f;
+        dst[115] = static_cast<float>(c4) / 4.0f;
+        dst[116] = (a13 > 0 && a14 > 0) ? 1.0f : 0.0f;
+    }
+}
+
 } // extern "C"

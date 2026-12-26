@@ -18,7 +18,7 @@ import torch
 from doudizhu_ai.cards import FULL_DECK, VALID_CARD_CODES, legal_actions
 from doudizhu_ai.models import _RESNET_FARMER_X, _RESNET_LANDLORD_X, ModelRegistry
 from doudizhu_ai.rollout_student import (
-    encode_student_actions_counts,
+    encode_student_actions_indexed,
     encode_student_state_counts,
 )
 
@@ -252,7 +252,7 @@ def _score(
         use_bot = bool(getattr(fast_m, "use_bottom", False))
         r_nlc, g_feat = _encode_student(g, seat, q, use_bottom=use_bot)
         hands_q = g.hands[q, seat]
-        a_feat = encode_student_actions_counts(hands_q[owner], moves)
+        a_feat = encode_student_actions_indexed(hands_q, moves, owner)
         out = fast_m(
             torch.from_numpy(r_nlc),
             torch.from_numpy(g_feat),

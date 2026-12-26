@@ -397,3 +397,47 @@ def test_simulate_batch_executes_endgame_leaf_batch(registry: ModelRegistry, mon
     assert calls["n"] > 0 and calls["solved"] > 0
 
 
+def test_cpp_student_encoders_bit_exact() -> None:
+    """Zero-copy C++ student state & action encoders must match pure NumPy bit-for-bit."""
+    from doudizhu_ai.rollout_student import (
+        encode_student_actions_counts,
+        encode_student_actions_indexed,
+        encode_student_state_counts,
+    )
+
+    rng = np.random.default_rng(123)
+    b = 12
+    hand = rng.integers(0, 4, size=(b, 15), dtype=np.int16)
+    hand[:, 13:] = rng.integers(0, 2, size=(b, 2))
+    played = rng.integers(0, 2, size=(b, 3, 15), dtype=np.int16)
+    played[:, :, 13:] = 0
+    last = rng.integers(0, 3, size=(b, 15), dtype=np.int16)
+    last[:, 13:] = 0
+    last_by = rng.integers(0, 2, size=(b, 3, 15), dtype=np.int16)
+    last_by[:, :, 13:] = 0
+    seq15 = rng.integers(0, 2, size=(b, 15, 15), dtype=np.int16)
+    cl = rng.integers(1, 18, size=(b, 3), dtype=np.int16)
+    bombs = rng.integers(0, 6, size=(b,), dtype=np.int16)
+    bot = rng.integers(0, 2, size=(b, 15), dtype=np.int16)
+
+    for use_bot in (False, True):
+        b_arg = bot if use_bot else None
+        r_cpp, g_cpp = endgame_mod.encode_student_state_cpp(hand, played, last, last_by, seq15, cl, bombs, bottom=b_arg)
+        # Compare against NumPy fallback directly by temporarily shadowing C++ hook:
+        orig_fn = endgame_mod.encode_student_state_cpp
+        endgame_mod.encode_student_state_cpp = lambda *a, **kw: None  # type: ignore[assignment]
+        try:
+            r_np, g_np = encode_student_state_counts(hand, played, last, last_by, seq15, cl, bombs, bottom=b_arg)
+        finally:
+            endgame_mod.encode_student_state_cpp = orig_fn  # type: ignore[assignment]
+        np.testing.assert_array_equal(r_cpp, r_np)
+        np.testing.assert_array_equal(g_cpp, g_np)
+
+    owner = np.repeat(np.arange(b, dtype=np.int64), 8)
+    moves = np.minimum(hand[owner], rng.integers(0, 2, size=(len(owner), 15), dtype=np.int16))
+    a_cpp = encode_student_actions_indexed(hand, moves, owner)
+    a_np = encode_student_actions_counts(hand[owner], moves)
+    np.testing.assert_array_equal(a_cpp, a_np)
+
+
+
