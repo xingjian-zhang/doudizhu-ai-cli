@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-26 10:25 EST",
+  "updated_at": "2026-12-26 11:03 EST",
   "experiments": [
     {
       "version": "v0.0",
@@ -2806,6 +2806,247 @@
           "mean_pimc_ms": 1007.4,
           "avg_endgame_worlds": 29.1,
           "mean_endgame_ms": 89.7
+        }
+      }
+    },
+    {
+      "version": "v2.9",
+      "git_tag": "v2.9-search-v5",
+      "status": "accepted",
+      "title_zh": "Search v5（v2.9）：残局双重验证——农民“透视”否决 + 地主精确/PIMC 双确认",
+      "title_en": "Search v5 (v2.9): Endgame Double-Check — Farmer Telepathy Veto + Landlord Exact/PIMC Confirmation",
+      "summary_zh": "在约 4% 精确残局与 ResNet 首选走法分歧的回合，利用预算中闲置的约 200 ms 做不完全信息 PIMC 复核：农民方若精确求解（双明牌透视）想改走法，但 PIMC 显示该改动明显更差（超过 1σ），则否决；地主方若精确求解与 PIMC 一致看好某走法，则采纳。仅改动 1 个文件、+73 行，平均残局耗时仅增加约 6 ms。对 v2.8 的 3,000 局直面对战 5 次全胜（83W/38L，平均 +0.044）。",
+      "summary_en": "On the ~4% of exact-endgame turns where the solver disagrees with the ResNet top move, spend ~200 ms of the idle budget on an imperfect-information PIMC check: a Farmer override that PIMC shows is clearly worse (>1σ) is vetoed (double-dummy telepathy), and a Landlord override is adopted only when exact search and PIMC agree. One file, +73 lines, ~6 ms extra endgame latency. Wins 5 of 5 direct H2H sets vs v2.8 across 3,000 games (83W/38L, mean +0.044).",
+      "dev100_vs_resnet": {
+        "label": "v2.9_dev100_vs_resnet",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 71.06,
+        "overall_wp": 0.535,
+        "overall_wins": 107,
+        "overall_losses": 93,
+        "overall_unit_adp": 0.285,
+        "paired_se": 0.0726,
+        "paired_t": 3.928,
+        "ci95": [
+          0.1428,
+          0.4272
+        ],
+        "as_landlord_wp": 0.35,
+        "as_landlord_unit_adp": -0.5,
+        "as_farmers_wp": 0.72,
+        "as_farmers_unit_adp": 1.07,
+        "deal_pairs": "7W / 93D / 0L",
+        "sweeps_2_0": 7,
+        "splits_1_1": 93,
+        "losses_0_2": 0,
+        "telemetry": {
+          "total_turns": 3128,
+          "non_forced_turns": 2248,
+          "base_resnet_turns": 149,
+          "pimc_turns": 1673,
+          "endgame_exact_turns": 426,
+          "override_rate": 0.0605,
+          "avg_pimc_worlds": 111.2,
+          "mean_pimc_ms": 1006.4,
+          "avg_endgame_worlds": 29.4,
+          "mean_endgame_ms": 116.9
+        }
+      },
+      "dev100_vs_v0": {
+        "label": "v2.9_dev100_vs_v0",
+        "meta": {
+          "suite": "research/deals_dev100.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "v0",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 137.93,
+        "overall_wp": 0.525,
+        "overall_wins": 105,
+        "overall_losses": 95,
+        "overall_unit_adp": 0.17,
+        "paired_se": 0.0624,
+        "paired_t": 2.722,
+        "ci95": [
+          0.0476,
+          0.2924
+        ],
+        "as_landlord_wp": 0.34,
+        "as_landlord_unit_adp": -0.6,
+        "as_farmers_wp": 0.71,
+        "as_farmers_unit_adp": 0.94,
+        "deal_pairs": "6W / 93D / 1L",
+        "sweeps_2_0": 6,
+        "splits_1_1": 93,
+        "losses_0_2": 1,
+        "telemetry": {
+          "total_turns": 3179,
+          "non_forced_turns": 2283,
+          "base_resnet_turns": 146,
+          "pimc_turns": 1667,
+          "endgame_exact_turns": 470,
+          "override_rate": 0.0626,
+          "avg_pimc_worlds": 108.0,
+          "mean_pimc_ms": 1005.7,
+          "avg_endgame_worlds": 29.5,
+          "mean_endgame_ms": 111.6
+        }
+      },
+      "endgame100_vs_resnet": {
+        "label": "v2.9_eg100_vs_resnet",
+        "meta": {
+          "suite": "research/endgame_dev100.json",
+          "mode": "endgame",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 0.5,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 100,
+        "games": 200,
+        "elapsed_sec": 4.93,
+        "overall_wp": 0.51,
+        "overall_wins": 102,
+        "overall_losses": 98,
+        "overall_unit_adp": 0.075,
+        "paired_se": 0.0668,
+        "paired_t": 1.123,
+        "ci95": [
+          -0.0559,
+          0.2059
+        ],
+        "as_landlord_wp": 0.31,
+        "as_landlord_unit_adp": -0.54,
+        "as_farmers_wp": 0.71,
+        "as_farmers_unit_adp": 0.69,
+        "deal_pairs": "2W / 98D / 0L",
+        "sweeps_2_0": 2,
+        "splits_1_1": 98,
+        "losses_0_2": 0,
+        "telemetry": {
+          "total_turns": 1021,
+          "non_forced_turns": 569,
+          "base_resnet_turns": 0,
+          "pimc_turns": 1,
+          "endgame_exact_turns": 568,
+          "override_rate": 0.0334,
+          "avg_pimc_worlds": 10.0,
+          "mean_pimc_ms": 505.5,
+          "avg_endgame_worlds": 26.8,
+          "mean_endgame_ms": 47.2
+        }
+      },
+      "test200_vs_resnet": {
+        "label": "v2.9_test200_vs_resnet",
+        "meta": {
+          "suite": "research/deals_test200.json",
+          "mode": "full",
+          "cand": "current",
+          "opp": "resnet",
+          "budget_sec": 1.0,
+          "top_k": 6,
+          "procs": 36,
+          "seed": 42
+        },
+        "deals": 200,
+        "games": 400,
+        "elapsed_sec": 112.04,
+        "overall_wp": 0.555,
+        "overall_wins": 222,
+        "overall_losses": 178,
+        "overall_unit_adp": 0.1975,
+        "paired_se": 0.0365,
+        "paired_t": 5.415,
+        "ci95": [
+          0.126,
+          0.269
+        ],
+        "as_landlord_wp": 0.5,
+        "as_landlord_unit_adp": -0.045,
+        "as_farmers_wp": 0.61,
+        "as_farmers_unit_adp": 0.44,
+        "deal_pairs": "24W / 174D / 2L",
+        "sweeps_2_0": 24,
+        "splits_1_1": 174,
+        "losses_0_2": 2,
+        "telemetry": {
+          "total_turns": 6286,
+          "non_forced_turns": 4453,
+          "base_resnet_turns": 242,
+          "pimc_turns": 3345,
+          "endgame_exact_turns": 866,
+          "override_rate": 0.0566,
+          "avg_pimc_worlds": 115.2,
+          "mean_pimc_ms": 1007.3,
+          "avg_endgame_worlds": 29.1,
+          "mean_endgame_ms": 103.7
+        }
+      },
+      "h2h600_vs_prev": {
+        "label": "w38_p4b_veto10_plus_p3_h2h",
+        "meta": {
+          "arm": "p4b_veto10_plus_p3",
+          "mode": "h2h",
+          "suites": [
+            "/scratch/qmei_root/qmei0/jimmyzxj/doudizhu_research/wt-search/research/deals_dev100.json",
+            "/scratch/qmei_root/qmei0/jimmyzxj/doudizhu_research/wt-search/research/deals_test200.json"
+          ],
+          "budget": 1.0,
+          "seed": 42,
+          "procs": 36,
+          "out": "/scratch/qmei_root/qmei0/jimmyzxj/doudizhu_research/exp/results/wave38_p4_ver/w38v_p4b_h600_vs_v28.json"
+        },
+        "deals": 300,
+        "games": 600,
+        "elapsed_sec": 323.12,
+        "overall_wp": 0.51,
+        "overall_wins": 306,
+        "overall_losses": 294,
+        "overall_unit_adp": 0.0467,
+        "paired_se": 0.0435,
+        "paired_t": 1.074,
+        "ci95": [
+          -0.0385,
+          0.1318
+        ],
+        "as_landlord_wp": 0.4167,
+        "as_landlord_unit_adp": -0.3267,
+        "as_farmers_wp": 0.6033,
+        "as_farmers_unit_adp": 0.42,
+        "deal_pairs": "16W / 274D / 10L",
+        "sweeps_2_0": 16,
+        "splits_1_1": 274,
+        "losses_0_2": 10,
+        "telemetry": {
+          "total_turns": 9504,
+          "non_forced_turns": 6736,
+          "base_resnet_turns": 398,
+          "pimc_turns": 5034,
+          "endgame_exact_turns": 1304,
+          "override_rate": 0.0601,
+          "avg_pimc_worlds": 107.1,
+          "mean_pimc_ms": 1006.8,
+          "avg_endgame_worlds": 29.4,
+          "mean_endgame_ms": 119.0
         }
       }
     }
