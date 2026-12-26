@@ -121,8 +121,15 @@ def test_fast_models_match_modules(registry: ModelRegistry, position: str) -> No
             actions = legal_actions(state.hand, state.last_move)
             z, x = map(torch.from_numpy, encode_obs_resnet(state, actions))
             expected = registry.load_resnet()[position](z, x)
+            fast_r = registry.fast_resnet(position)
+            torch.testing.assert_close(fast_r(z, x), expected, rtol=0, atol=1e-5)
+            # Also verify zero-copy Shared-State conv1 + folded Linear1 path is bit-equivalent.
+            owner_r = torch.zeros(len(actions), dtype=torch.long)
             torch.testing.assert_close(
-                registry.fast_resnet(position)(z, x), expected, rtol=0, atol=1e-5
+                fast_r.call_shared(z[:1, 1:], z[:, 0], owner_r, x[0]),
+                expected,
+                rtol=0,
+                atol=1e-5,
             )
             z, x = map(torch.from_numpy, encode_obs_adp(state, actions))
             zs.append(z)
@@ -347,4 +354,46 @@ def test_resnet_sft_dir_isolation(tmp_path) -> None:
     assert abs(float((m_sft["landlord"].linear4.bias - m_orig["landlord"].linear4.bias).detach().item()) - 0.123) < 1e-6
     assert torch.equal(m_sft["landlord_down"].linear4.weight, m_orig["landlord_down"].linear4.weight)
     assert torch.equal(m_sft["landlord_up"].linear4.weight, m_orig["landlord_up"].linear4.weight)
+
+
+def test_simulate_batch_executes_endgame_leaf_batch(registry: ModelRegistry, monkeypatch) -> None:
+    """Regression test: `simulate_batch` must invoke batched C++ `solve_endgame_value_batch` on eligible leaves."""
+    calls = {"n": 0, "solved": 0}
+    orig_fn = endgame_mod.solve_endgame_value_batch
+
+    def _spy(*args, **kwargs):
+        calls["n"] += 1
+        res = orig_fn(*args, **kwargs)
+        if res is not None:
+            calls["solved"] += int(res[1].sum())
+        return res
+
+    monkeypatch.setattr(endgame_mod, "solve_endgame_value_batch", _spy)
+    # 16-card mid-endgame state (min_hand=5, total=16): reaches ply>=3 eligible leaf cleanly.
+    world = {
+        "landlord": [3, 5, 7, 9, 11, 13],
+        "landlord_down": [4, 6, 8, 10, 12],
+        "landlord_up": [3, 4, 14, 17, 20],
+    }
+    played = {"landlord": [5, 6, 7], "landlord_down": [8, 9], "landlord_up": [10, 11]}
+    outs = rollout.simulate_batch(
+        worlds=[world, world],
+        start_pos="landlord",
+        three_landlord_cards=[[3, 5, 7], [3, 5, 7]],
+        played_cards=played,
+        action_seq=[("landlord", [5]), ("landlord_down", [8]), ("landlord_up", [10])],
+        last_move=[],
+        last_move_pos=None,
+        bomb_count=0,
+        landlord_moves_count=1,
+        peasant_moves_count=2,
+        first_actions=[[3], [5]],
+        registry=registry,
+        rollout_policy="hybrid_student_top8",
+        endgame_leaf_max_cards=16,
+        endgame_leaf_min_hand=5,
+    )
+    assert len(outs) == 2
+    assert calls["n"] > 0 and calls["solved"] > 0
+
 

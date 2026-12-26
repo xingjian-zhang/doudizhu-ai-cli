@@ -682,6 +682,38 @@ def test_airplane_len4_with_triple_kicker_batch_gen():
         assert int(moves[-1].sum()) == 0  # Pass is always legal
 
 
+def test_solve_endgame_value_batch_matches_single():
+    """Zero-copy C++ solve_endgame_value_batch matches solve_perfect_endgame bit-for-bit."""
+    import numpy as np
+    from doudizhu_ai.endgame import POS_TO_INT, solve_endgame_value_batch
+    from doudizhu_ai.rollout import SEATS, to_counts
+
+    cases = [
+        ({"landlord": [3, 17, 30], "landlord_down": [14, 20], "landlord_up": [13]}, [], None, 0, 1, 1),
+        ({"landlord": [4, 4, 4, 4, 3, 3], "landlord_down": [7, 8], "landlord_up": [9, 10]}, [], None, 0, 1, 1),
+        ({"landlord": [5, 6, 7], "landlord_down": [17, 20], "landlord_up": [14, 30]}, [12], "landlord_up", 1, 2, 2),
+    ]
+    hands_arr = np.stack([[to_counts(c[0][p]) for p in SEATS] for c in cases])
+    lasts_arr = np.stack([to_counts(c[1]) for c in cases])
+    lseats = np.array([POS_TO_INT[c[2]] if c[2] else -1 for c in cases], dtype=np.int32)
+    bombs = np.array([c[3] for c in cases], dtype=np.int32)
+    lmoves = np.array([c[4] for c in cases], dtype=np.int32)
+    pmoves = np.array([c[5] for c in cases], dtype=np.int32)
+
+    out = solve_endgame_value_batch(
+        hands_arr, lasts_arr, lseats, bombs, lmoves, pmoves,
+        current_pos=0, max_multiplier=0, max_nodes=200_000, time_limit_ms=100,
+    )
+    assert out is not None
+    scores, solved = out
+    assert solved.all()
+    for i, (h, lm, lmp, bc, lmv, pmv) in enumerate(cases):
+        ref = solve_perfect_endgame(h, "landlord", lm, lmp, bc, lmv, pmv, base_score=1, max_multiplier=0)
+        assert ref.solved
+        assert int(scores[i]) == int(round(ref.landlord_score))
+
+
+
 
 def test_is_endgame_eligible():
     assert is_endgame_eligible({"landlord": 8, "landlord_down": 7, "landlord_up": 7}) is True  # sum 22

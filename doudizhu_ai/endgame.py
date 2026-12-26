@@ -122,6 +122,16 @@ def _load_library() -> ctypes.CDLL:
             ]
             lib.generate_legal_moves_batch_c.restype = ctypes.c_int32
 
+        if hasattr(lib, "solve_endgame_value_batch_c"):
+            lib.solve_endgame_value_batch_c.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,  # hands, lasts, last_seats
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,  # bombs, lmoves, pmoves
+                ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,     # current_pos, n_games, max_mult
+                ctypes.c_int64, ctypes.c_int32,                     # max_nodes, time_limit_ms
+                ctypes.c_void_p, ctypes.c_void_p,                   # out_scores, out_solved
+            ]
+            lib.solve_endgame_value_batch_c.restype = ctypes.c_int32
+
         lib.solve_endgame.argtypes = [
             c_i32_p, ctypes.c_int32,  # hand0, len0
             c_i32_p, ctypes.c_int32,  # hand1, len1
@@ -255,6 +265,58 @@ def generate_legal_moves_batch(
         if n < 0:
             raise ValueError(f"Invalid input to generate_legal_moves_batch_c (rc={n})")
         return out[:n].astype(np.int16), offsets
+
+
+def solve_endgame_value_batch(
+    hands: np.ndarray,
+    lasts: np.ndarray,
+    last_seats: np.ndarray,
+    bombs: np.ndarray,
+    landlord_moves: np.ndarray,
+    peasant_moves: np.ndarray,
+    current_pos: int,
+    max_multiplier: int = 0,
+    max_nodes: int = 30_000,
+    time_limit_ms: int = 5,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Zero-copy batched exact endgame minimax values for rollout leaf termination.
+
+    Accepts `(G, 3, 15)` hand counts and `(G, 15)` last-move counts directly from `_Games`.
+    Returns `(scores_i64, solved_bool)` or None if the compiled C++ library lacks the symbol.
+    """
+    try:
+        fn = _load_library().solve_endgame_value_batch_c
+    except (OSError, AttributeError):
+        return None
+    n = len(hands)
+    if n == 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=bool)
+    hands_u8 = np.ascontiguousarray(hands, dtype=np.uint8)
+    lasts_u8 = np.ascontiguousarray(lasts, dtype=np.uint8)
+    lseats_i32 = np.ascontiguousarray(last_seats, dtype=np.int32)
+    bombs_i32 = np.ascontiguousarray(bombs, dtype=np.int32)
+    lmoves_i32 = np.ascontiguousarray(landlord_moves, dtype=np.int32)
+    pmoves_i32 = np.ascontiguousarray(peasant_moves, dtype=np.int32)
+    out_scores = np.empty(n, dtype=np.int64)
+    out_solved = np.empty(n, dtype=np.int8)
+    rc = fn(
+        hands_u8.ctypes.data,
+        lasts_u8.ctypes.data,
+        lseats_i32.ctypes.data,
+        bombs_i32.ctypes.data,
+        lmoves_i32.ctypes.data,
+        pmoves_i32.ctypes.data,
+        int(current_pos),
+        int(n),
+        int(max_multiplier),
+        int(max_nodes),
+        int(time_limit_ms),
+        out_scores.ctypes.data,
+        out_solved.ctypes.data,
+    )
+    if rc < 0:
+        return None
+    return out_scores, out_solved.astype(bool)
 
 
 def solve_perfect_endgame(

@@ -264,11 +264,20 @@ def _score(
     actions = _encode_cards(moves)
     if mode == "resnet":
         state_z, x = _encode_resnet(g, seat, q)
-        z = np.empty((len(moves), 40, 54), dtype=np.float32)
-        z[:, 0] = actions
-        z[:, 1:] = state_z[owner]
-        x_batch = np.repeat(x[np.newaxis], len(moves), axis=0)
-        out = registry.fast_resnet(SEATS[seat])(torch.from_numpy(z), torch.from_numpy(x_batch))
+        fast_r = registry.fast_resnet(SEATS[seat])
+        if hasattr(fast_r, "call_shared"):
+            out = fast_r.call_shared(
+                torch.from_numpy(state_z),
+                torch.from_numpy(actions),
+                torch.from_numpy(owner),
+                torch.from_numpy(x),
+            )
+        else:
+            z = np.empty((len(moves), 40, 54), dtype=np.float32)
+            z[:, 0] = actions
+            z[:, 1:] = state_z[owner]
+            x_batch = np.repeat(x[np.newaxis], len(moves), axis=0)
+            out = fast_r(torch.from_numpy(z), torch.from_numpy(x_batch))
     else:
         z, x = _encode_adp(g, seat, q)
         out = registry.fast_adp(SEATS[seat])(
@@ -320,6 +329,60 @@ def _choose_student_top4_resnet(
     return chosen_q
 
 
+def _choose_resnet_sgt8_topk(
+    g: _Games,
+    seat: int,
+    q: np.ndarray,
+    cand: np.ndarray,
+    sizes: np.ndarray,
+    registry: ModelRegistry,
+    top_k: int = 8,
+) -> np.ndarray:
+    """Exact FastResnet when size <= top_k; Student Top-K -> Exact FastResnet when size > top_k."""
+    chosen_q = np.zeros((len(q), 15), dtype=np.int16)
+    if registry.has_student() and (sizes > top_k).any():
+        big_mask = sizes > top_k
+        big_idx = np.nonzero(big_mask)[0]
+        q_big = q[big_idx]
+        big_sizes = sizes[big_idx]
+        q_starts = np.zeros(len(q) + 1, dtype=np.int64)
+        np.cumsum(sizes, out=q_starts[1:])
+        big_moves = np.concatenate(
+            [cand[q_starts[i] : q_starts[i + 1]] for i in big_idx], axis=0
+        )
+        s_vals = _score(
+            g, seat, q_big, big_moves, np.repeat(np.arange(len(q_big)), big_sizes), registry, "student"
+        )
+        filt_moves_list: list[np.ndarray] = []
+        filt_sizes = np.empty(len(q), dtype=np.int64)
+        b_cursor = 0
+        for i in range(len(q)):
+            sz = int(sizes[i])
+            if big_mask[i]:
+                order = np.argsort(-s_vals[b_cursor : b_cursor + sz], kind="stable")[:top_k]
+                filt_moves_list.append(cand[q_starts[i] + order])
+                filt_sizes[i] = top_k
+                b_cursor += sz
+            else:
+                filt_moves_list.append(cand[q_starts[i] : q_starts[i + 1]])
+                filt_sizes[i] = sz
+        r_moves = np.concatenate(filt_moves_list, axis=0)
+        r_sizes = filt_sizes
+    else:
+        r_moves = cand
+        r_sizes = sizes
+
+    r_vals = _score(
+        g, seat, q, r_moves, np.repeat(np.arange(len(q)), r_sizes), registry, "resnet"
+    )
+    st = 0
+    for idx_in_q, sz in enumerate(r_sizes):
+        sz_i = int(sz)
+        chosen_q[idx_in_q] = r_moves[st + int(r_vals[st : st + sz_i].argmax())]
+        st += sz_i
+    return chosen_q
+
+
 def _choose(
     g: _Games, seat: int, registry: ModelRegistry, policy: str | bool
 ) -> np.ndarray:
@@ -351,6 +414,8 @@ def _choose(
             chosen[q] = _choose_student_top4_resnet(g, seat, q, cand, sizes, registry, margin_8x=0.30, top_k=4)
         elif policy == "student_top3_resnet":
             chosen[q] = _choose_student_top4_resnet(g, seat, q, cand, sizes, registry, margin_8x=0.18, top_k=3)
+        elif policy == "resnet_sgt8_top8":
+            chosen[q] = _choose_resnet_sgt8_topk(g, seat, q, cand, sizes, registry, top_k=8)
         else:
             values = _score(g, seat, q, cand, np.repeat(np.arange(len(q)), sizes), registry, policy)
             start = 0
@@ -377,6 +442,8 @@ def _resolve_step_policy(rollout_policy: str, ply: int) -> str:
         return "student_top3_resnet" if ply <= 6 else "student"
     if rollout_policy == "student_top3_all":
         return "student_top3_resnet"
+    if rollout_policy == "hybrid_student_top8":
+        return "resnet_sgt8_top8" if ply <= 2 else "student"
     if rollout_policy == "hybrid_student":
         return "resnet" if ply <= 2 else "student"
     if rollout_policy == "hybrid_student_1":
@@ -422,14 +489,21 @@ def simulate_batch(
     results: list[tuple[str, int, int, int] | None] = [None] * len(worlds)
     seat = SEATS.index(start_pos)
     solve_leaf = None
+    solve_leaf_batch = None
     if endgame_leaf_max_cards > 0:
         try:
-            from doudizhu_ai.endgame import is_endgame_solver_available, solve_perfect_endgame
+            from doudizhu_ai.endgame import (
+                _load_library,
+                solve_endgame_value_batch,
+                solve_perfect_endgame,
+            )
 
-            if is_endgame_solver_available():
-                solve_leaf = solve_perfect_endgame
+            _load_library()
+            solve_leaf = solve_perfect_endgame
+            solve_leaf_batch = solve_endgame_value_batch
         except Exception:
             solve_leaf = None
+            solve_leaf_batch = None
 
     for ply in range(max_plies):
         if solve_leaf is not None and ply >= 3:
@@ -438,29 +512,56 @@ def simulate_batch(
             elig = np.nonzero((tot <= endgame_leaf_max_cards) & (mn <= endgame_leaf_min_hand))[0]
             if len(elig):
                 done_mask = np.zeros(len(g.ids), dtype=bool)
-                for idx in elig:
-                    hdict = {SEATS[p]: np.repeat(_CODES, g.hands[idx, p]).tolist() for p in range(3)}
-                    lm = np.repeat(_CODES, g.last[idx]).tolist()
-                    lmp = SEATS[g.last_seat[idx]] if g.last_seat[idx] >= 0 else None
-                    r = solve_leaf(
-                        hands=hdict,
-                        current_pos=SEATS[seat],
-                        last_move=lm,
-                        last_move_pos=lmp,
-                        bomb_count=int(g.bombs[idx]),
-                        landlord_moves=int(g.landlord_moves[idx]),
-                        peasant_moves=int(g.peasant_moves[idx]),
-                        base_score=1,
+                batch_res = (
+                    solve_leaf_batch(
+                        g.hands[elig],
+                        g.last[elig],
+                        g.last_seat[elig],
+                        g.bombs[elig],
+                        g.landlord_moves[elig],
+                        g.peasant_moves[elig],
+                        current_pos=seat,
                         max_multiplier=max_multiplier,
                         max_nodes=30_000,
                         time_limit_ms=5,
                     )
-                    if r.solved:
-                        winner = "landlord" if r.landlord_score > 0 else "peasants"
-                        mult = max(1, int(round(abs(r.landlord_score))))
-                        eff_bombs = mult.bit_length() - 1
-                        results[g.ids[idx]] = (winner, eff_bombs, 2, 2)
-                        done_mask[idx] = True
+                    if solve_leaf_batch is not None
+                    else None
+                )
+                if batch_res is not None:
+                    scores_b, solved_b = batch_res
+                    for k_i, idx in enumerate(elig):
+                        if solved_b[k_i]:
+                            sc_v = int(scores_b[k_i])
+                            winner = "landlord" if sc_v > 0 else "peasants"
+                            mult = max(1, abs(sc_v))
+                            eff_bombs = mult.bit_length() - 1
+                            results[g.ids[idx]] = (winner, eff_bombs, 2, 2)
+                            done_mask[idx] = True
+                else:
+                    for idx in elig:
+                        hdict = {SEATS[p]: np.repeat(_CODES, g.hands[idx, p]).tolist() for p in range(3)}
+                        lm = np.repeat(_CODES, g.last[idx]).tolist()
+                        lmp = SEATS[g.last_seat[idx]] if g.last_seat[idx] >= 0 else None
+                        r = solve_leaf(
+                            hands=hdict,
+                            current_pos=SEATS[seat],
+                            last_move=lm,
+                            last_move_pos=lmp,
+                            bomb_count=int(g.bombs[idx]),
+                            landlord_moves=int(g.landlord_moves[idx]),
+                            peasant_moves=int(g.peasant_moves[idx]),
+                            base_score=1,
+                            max_multiplier=max_multiplier,
+                            max_nodes=30_000,
+                            time_limit_ms=5,
+                        )
+                        if r.solved:
+                            winner = "landlord" if r.landlord_score > 0 else "peasants"
+                            mult = max(1, int(round(abs(r.landlord_score))))
+                            eff_bombs = mult.bit_length() - 1
+                            results[g.ids[idx]] = (winner, eff_bombs, 2, 2)
+                            done_mask[idx] = True
                 if done_mask.any():
                     g.keep(~done_mask)
                     if not len(g.ids):

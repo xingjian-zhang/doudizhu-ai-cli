@@ -575,7 +575,7 @@ def _eval_play_world_batch(
     elif rollout_policy == "adp_fast":
         eff_policy = "adp"
     elif rollout_policy in (
-        "student", "hybrid_student", "hybrid_student_1",
+        "student", "hybrid_student", "hybrid_student_top8", "hybrid_student_1",
         "student_top4_hybrid", "student_top4_all",
         "student_top3_hybrid", "student_top3_ply4", "student_top3_ply6", "student_top3_all",
     ):
@@ -583,9 +583,11 @@ def _eval_play_world_batch(
             "adp" if rollout_policy == "student" else "hybrid"
         )
     else:
-        # Default "adp" rollout: FastResnet (plies 0..2) + Dual-Teacher Classic-ADP Student (plies 3+)
+        # Default "adp" rollout:
+        #   - Plies 0..2: exact Shared-State FastResnet (Student Top-8 pre-filter ONLY on >8-move leads)
+        #   - Plies 3+: Dual-Teacher Classic-ADP Student (+ batched C++ endgame leaf <=16 on Landlord).
         if reg.has_student():
-            eff_policy = os.environ.get("DOUDIZHU_ROLLOUT_MODE", "hybrid_student")
+            eff_policy = os.environ.get("DOUDIZHU_ROLLOUT_MODE", "hybrid_student_top8")
         else:
             eff_policy = "hybrid"
 
@@ -955,9 +957,18 @@ def search_play(
         eg_key_to_idx = {tuple(a): i for i, a in enumerate(eg_cand_actions)}
         eg_num_cands = len(eg_cand_actions)
 
-        # Sample initial pool of endgame worlds.
-        max_endgame_worlds = 64 if budget_sec >= 2.0 else 24
-        eg_worlds, belief_info = sample_determinizations(state, max_endgame_worlds, rng=rng)
+        # Sample stratified endgame world batch (zero-bias 2-level RJ/BJ stratification
+        # on the single endgame batch, up to 48 worlds at 1.0s with 24-world consensus early-stop).
+        max_endgame_worlds = 64 if budget_sec >= 2.0 else 48
+        prev_strat = os.environ.get("DOUDIZHU_BELIEF_STRATIFIED")
+        os.environ["DOUDIZHU_BELIEF_STRATIFIED"] = "1"
+        try:
+            eg_worlds, belief_info = sample_determinizations(state, max_endgame_worlds, rng=rng)
+        finally:
+            if prev_strat is None:
+                os.environ.pop("DOUDIZHU_BELIEF_STRATIFIED", None)
+            else:
+                os.environ["DOUDIZHU_BELIEF_STRATIFIED"] = prev_strat
 
         eg_sum_score = [0.0] * eg_num_cands
         eg_sum_win = [0.0] * eg_num_cands
@@ -1031,6 +1042,19 @@ def search_play(
                 if world_cursor <= wave_size and mode != "endgame":
                     if wave_solved < max(1, int(math.ceil(0.75 * len(wave)))):
                         break
+                # Consensus early-stop after 24 solved worlds if #0 has no competitive challenger.
+                if eg_solved_worlds >= 24 and mode != "endgame":
+                    any_close = False
+                    for ci in range(1, eg_num_cands):
+                        ds_c = [r[ci] - r[0] for r in eg_world_scores]
+                        md_c = sum(ds_c) / eg_solved_worlds
+                        vd_c = sum((x - md_c) ** 2 for x in ds_c) / max(1, eg_solved_worlds - 1)
+                        sd_c = math.sqrt(vd_c / eg_solved_worlds)
+                        if md_c + 1.5 * sd_c > 0.0:
+                            any_close = True
+                            break
+                    if not any_close:
+                        break
 
         min_required = 1 if mode == "endgame" else min(6, max(4, eg_attempted_worlds // 2))
         min_solve_rate = 0.25 if mode == "endgame" else 0.80
@@ -1041,7 +1065,7 @@ def search_play(
             # bomb swings) with light Bayesian shrinkage toward calibrated ResNet prior.
             eg_prior_adps = [s * resnet_to_adp for s in eg_cand_base]
             eg_w = len(eg_world_scores)
-            eg_prior_n = 3.0 if state.position != "landlord" else 1.5
+            eg_prior_n = (0.125 * eg_w) if state.position != "landlord" else (0.0625 * eg_w)
             eg_z = 0.75 if state.position != "landlord" else 0.35
 
             ranked_items = []
@@ -1200,9 +1224,9 @@ def search_play(
     active: list[int] = list(range(num_cands))
 
     def _maybe_prune_hopeless() -> None:
-        """Ultra-safe CRN elimination on Landlord: drop clearly dominated challengers (n >= 24, 2.5 sigma below #0)."""
+        """Ultra-safe CRN elimination: drop clearly dominated challengers (n >= 24, 2.5 sigma below #0)."""
         nonlocal active
-        if is_farmer or len(active) <= 2 or worlds_evaluated < 24:
+        if len(active) <= 2 or worlds_evaluated < 24:
             return
         new_active = [0]
         for ci in active[1:]:
@@ -1355,14 +1379,14 @@ def search_play(
         }
 
     # Seat-Calibrated Paired-CRN Statistical Override Guard:
-    # Landlord (1v2, exact C++ endgame leaf + top-4 focus -> ~90w/s) scales prior_n=22, z=1.95
-    # to maintain optimal override discipline at higher world count;
-    # Farmers (2v1) preserve v2.2's proven z=1.85 / prior_n=18 guard.
+    # Both seats scale prior_n & z proportionally for higher CRN world throughput (~98 w/s):
+    # Landlord (1v2, batched C++ eg_leaf16 + top-4 focus): prior_n=22, z=1.95;
+    # Farmers (2v1, SharedFastResnet + high-branching Top-8 + CRN elim): prior_n=20, z=1.95.
     raw_adps = [sum_score[i] / max(1, rollout_counts[i]) for i in range(num_cands)]
     raw_wps = [sum_win[i] / max(1, rollout_counts[i]) for i in range(num_cands)]
     prior_adps = [cand_base_scores[i] * resnet_to_adp for i in range(num_cands)]
-    prior_n = 18.0 if is_farmer else 22.0
-    z_base = 1.85 if is_farmer else 1.95
+    prior_n = 20.0 if is_farmer else 22.0
+    z_base = 1.95
     cand0_is_bomb = is_bomb_or_rocket(cand_actions[0])
 
     ranked_items = []

@@ -1907,4 +1907,119 @@ int solve_endgame(
     return fully_solved;
 }
 
+int solve_endgame_value_batch_c(
+    const uint8_t* hands,       // (n_games, 3, 15)
+    const uint8_t* lasts,       // (n_games, 15)
+    const int32_t* last_seats,  // (n_games,), -1 for none
+    const int32_t* bombs,       // (n_games,)
+    const int32_t* lmoves,      // (n_games,)
+    const int32_t* pmoves,      // (n_games,)
+    int32_t current_pos,
+    int32_t n_games,
+    int32_t max_multiplier,
+    int64_t max_nodes,
+    int32_t time_limit_ms,
+    int64_t* out_scores,        // (n_games,)
+    int8_t* out_solved          // (n_games,)
+) {
+    using namespace ddz;
+    if (!hands || !lasts || !last_seats || !bombs || !lmoves || !pmoves || !out_scores || !out_solved) {
+        return -1;
+    }
+    if (current_pos < 0 || current_pos > 2 || n_games < 0) return -1;
+
+    int32_t solved_count = 0;
+    for (int32_t g = 0; g < n_games; ++g) {
+        out_scores[g] = 0;
+        out_solved[g] = 0;
+
+        uint8_t init_hand[3][NUM_RANKS];
+        uint8_t init_cnt[3] = {0, 0, 0};
+        bool ok = true;
+        const uint8_t* gh = hands + static_cast<size_t>(g) * 3 * NUM_RANKS;
+        for (int p = 0; p < 3; ++p) {
+            int s = 0;
+            for (int r = 0; r < NUM_RANKS; ++r) {
+                uint8_t c = gh[p * NUM_RANKS + r];
+                int lim = r >= RANK_BJ ? 1 : 4;
+                if (c > lim) { ok = false; break; }
+                init_hand[p][r] = c;
+                s += c;
+            }
+            if (!ok || s == 0) { ok = false; break; }
+            init_cnt[p] = static_cast<uint8_t>(s);
+        }
+        if (!ok) continue;
+
+        const uint8_t* gl = lasts + static_cast<size_t>(g) * NUM_RANKS;
+        int last_len = 0;
+        for (int r = 0; r < NUM_RANKS; ++r) {
+            int lim = r >= RANK_BJ ? 1 : 4;
+            if (gl[r] > lim) { ok = false; break; }
+            last_len += gl[r];
+        }
+        if (!ok) continue;
+
+        uint8_t last_type = MT_PASS, last_rank = 0, l_len = 0;
+        int8_t last_pos = POS_NONE;
+        if (last_len > 0) {
+            DetectedMove dm = detect_move_type(gl, last_len);
+            if (dm.type == MT_WRONG) continue;
+            last_type = dm.type;
+            last_rank = dm.rank;
+            l_len = dm.len;
+            int32_t ls = last_seats[g];
+            if (ls >= 0 && ls <= 2) last_pos = static_cast<int8_t>(ls);
+        }
+        if (last_pos == current_pos) {
+            last_type = MT_PASS;
+            last_rank = 0;
+            l_len = 0;
+            last_pos = POS_NONE;
+        }
+
+        const int bc = bombs[g] >= 0 ? bombs[g] : 0;
+        const int lm = lmoves[g] >= 0 ? lmoves[g] : 0;
+        const int pm = pmoves[g] >= 0 ? pmoves[g] : 0;
+
+        Solver solver(init_hand, init_cnt, 1, max_multiplier, /*score_mode=*/1, max_nodes, time_limit_ms);
+        const int b_ll = static_cast<int>(solver.bombs_in_hand[0]);
+        const int b_fm = static_cast<int>(solver.bombs_in_hand[1]) + static_cast<int>(solver.bombs_in_hand[2]);
+        const int64_t min_pos = solver.terminal_score(0, bc, lm + 1, pm > 0 ? pm : 1);
+        const int64_t max_pos = solver.terminal_score(0, bc + b_ll, lm + 1, pm);
+        const int64_t max_neg = solver.terminal_score(1, bc, lm >= 2 ? lm : 2, pm + 1);
+        const int64_t min_neg = solver.terminal_score(1, bc + b_fm, lm, pm + 1);
+
+        int64_t v = solver.alphabeta(current_pos, last_type, last_rank, l_len, last_pos, bc, lm, pm, 0, 1);
+        if (solver.aborted) continue;
+
+        int64_t exact_v;
+        if (v >= 1) {
+            int64_t cur = v > min_pos ? v : min_pos;
+            while (cur < max_pos) {
+                int64_t v2 = solver.alphabeta(current_pos, last_type, last_rank, l_len, last_pos, bc, lm, pm, cur, cur + 1);
+                if (solver.aborted) break;
+                if (v2 <= cur) break;
+                cur = v2;
+            }
+            exact_v = cur;
+        } else {
+            int64_t cur = v < max_neg ? v : max_neg;
+            while (cur > min_neg) {
+                int64_t v2 = solver.alphabeta(current_pos, last_type, last_rank, l_len, last_pos, bc, lm, pm, cur - 1, cur);
+                if (solver.aborted) break;
+                if (v2 >= cur) break;
+                cur = v2;
+            }
+            exact_v = cur;
+        }
+        if (!solver.aborted) {
+            out_scores[g] = exact_v;
+            out_solved[g] = 1;
+            ++solved_count;
+        }
+    }
+    return solved_count;
+}
+
 } // extern "C"
