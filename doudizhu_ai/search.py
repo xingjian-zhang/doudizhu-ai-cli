@@ -442,6 +442,9 @@ def _simulate_games(
     three_landlord_cards: list[list[int]],
     first_actions: list[list[int]] | None,
     registry: ModelRegistry,
+    endgame_leaf_max_cards: int = 0,
+    endgame_leaf_min_hand: int = 0,
+    max_multiplier: int = 0,
     **shared: Any,
 ) -> list[tuple[str, int, int, int]]:
     """Roll out one game per entry of `worlds`; batched unless `registry` is a test double."""
@@ -451,6 +454,9 @@ def _simulate_games(
             three_landlord_cards=three_landlord_cards,
             first_actions=first_actions,
             registry=registry,
+            endgame_leaf_max_cards=endgame_leaf_max_cards,
+            endgame_leaf_min_hand=endgame_leaf_min_hand,
+            max_multiplier=max_multiplier,
             **shared,
         )
     return [
@@ -583,6 +589,9 @@ def _eval_play_world_batch(
         else:
             eff_policy = "hybrid"
 
+    eg_leaf_max = int(state_payload.get("endgame_leaf_max_cards", 0))
+    eg_leaf_min = int(state_payload.get("endgame_leaf_min_hand", 0))
+
     outcomes = _simulate_games(
         worlds=[world for world in worlds for _ in candidate_actions],
         three_landlord_cards=[three_l] * (len(worlds) * len(candidate_actions)),
@@ -597,6 +606,9 @@ def _eval_play_world_batch(
         landlord_moves_count=l_moves,
         peasant_moves_count=p_moves,
         rollout_policy=eff_policy,
+        endgame_leaf_max_cards=eg_leaf_max,
+        endgame_leaf_min_hand=eg_leaf_min,
+        max_multiplier=max_mult or 0,
     )
     evals: list[tuple[float, float]] = []
     for outcome in outcomes:
@@ -1085,12 +1097,18 @@ def search_play(
                 },
             }
 
-    # Step 3: Midgame Belief-Sampled PIMC Rollouts with Common Random Numbers (CRN).
+    # Step 3: Seat-Asymmetric Belief-Sampled PIMC Rollouts with Common Random Numbers (CRN).
+    # Landlord (1v2, zero teammate telepathy) focuses CRN budget on top-4 moves and resolves
+    # late rollout tails (<=16 cards, min_hand <=5) via the exact C++ endgame solver.
+    # Farmers (2v1) keep pure neural rollouts (no double-dummy leaf telepathy) with a tighter guard.
+    is_farmer = state.position != "landlord"
+    pimc_top_k = max(1, int(top_k)) if is_farmer else min(max(1, int(top_k)), 4)
+    pimc_gap_cutoff = 0.075 if is_farmer else 0.055
     selected = _select_top_k_candidates(
         scored,
         len(state.hand),
-        max(1, int(top_k)),
-        gap_cutoff=0.075,
+        pimc_top_k,
+        gap_cutoff=pimc_gap_cutoff,
         special_margin=0.035,
         min_keep=1 if mode != "search" else 2,
     )
@@ -1098,7 +1116,7 @@ def search_play(
     cand_base_scores = [s for _, s in selected]
     num_cands = len(cand_actions)
 
-    # Confident-prior fast path: when DouZero_ResNet has a clear gap (> 0.075) over every
+    # Confident-prior fast path: when DouZero_ResNet has a clear gap over every
     # alternative and we are not in endgame, skip noisy midgame rollouts and return immediately.
     if num_cands == 1:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -1148,12 +1166,16 @@ def search_play(
         "multipliers": dict(state.multipliers),
         "max_multiplier": state.max_multiplier,
         "resnet_to_adp": resnet_to_adp,
+        "endgame_leaf_max_cards": 0 if is_farmer else 16,
+        "endgame_leaf_min_hand": 0 if is_farmer else 5,
     }
 
     sum_score = [0.0] * num_cands
     sum_win = [0.0] * num_cands
     rollout_counts = [0] * num_cands
-    world_scores_matrix: list[list[float]] = []
+    diffs_vs_0: list[list[float]] = [[] for _ in range(num_cands)]
+    wp_diffs_vs_0: list[list[float]] = [[] for _ in range(num_cands)]
+    wp0_history: list[float] = []
     worlds_evaluated = 0
     simulations_run = 0
 
@@ -1175,25 +1197,124 @@ def search_play(
         world_idx += k
         return chunk
 
-    for batch_evals in _run_until_deadline(
-        fn=_eval_play_world_batch,
-        make_args=lambda chunk: (state_payload, chunk, cand_actions, rollout_policy),
-        next_worlds=_next_worlds,
-        pool=pool,
-        workers=workers,
-        deadline=deadline,
-        registry=registry,
-    ):
+    active: list[int] = list(range(num_cands))
+
+    def _maybe_prune_hopeless() -> None:
+        """Ultra-safe CRN elimination on Landlord: drop clearly dominated challengers (n >= 24, 2.5 sigma below #0)."""
+        nonlocal active
+        if is_farmer or len(active) <= 2 or worlds_evaluated < 24:
+            return
+        new_active = [0]
+        for ci in active[1:]:
+            ds = diffs_vs_0[ci]
+            n_d = len(ds)
+            if n_d < 24:
+                new_active.append(ci)
+                continue
+            m = sum(ds) / n_d
+            v = sum((x - m) ** 2 for x in ds) / (n_d - 1)
+            se = math.sqrt(v / n_d)
+            if m + 2.5 * se >= 0.0:
+                new_active.append(ci)
+        if len(new_active) == 1:
+            best_ci = max(active[1:], key=lambda ci: sum(diffs_vs_0[ci]) / max(1, len(diffs_vs_0[ci])))
+            new_active.append(best_ci)
+        active = new_active
+
+    def _record_pimc_batch(
+        batch_evals: list[list[tuple[float, float]]], cur_active: list[int]
+    ) -> None:
+        nonlocal worlds_evaluated, simulations_run
+        k_act = len(cur_active)
         for w_evals in batch_evals:
             worlds_evaluated += 1
-            simulations_run += num_cands
-            w_sc_row: list[float] = []
-            for i, (sc, wp) in enumerate(w_evals):
-                sum_score[i] += sc
-                sum_win[i] += wp
-                rollout_counts[i] += 1
-                w_sc_row.append(sc)
-            world_scores_matrix.append(w_sc_row)
+            simulations_run += k_act
+            sc0, wp0 = w_evals[0]
+            sum_score[0] += sc0
+            sum_win[0] += wp0
+            rollout_counts[0] += 1
+            wp0_history.append(wp0)
+            for j in range(1, k_act):
+                ci = cur_active[j]
+                sc_j, wp_j = w_evals[j]
+                sum_score[ci] += sc_j
+                sum_win[ci] += wp_j
+                rollout_counts[ci] += 1
+                diffs_vs_0[ci].append(sc_j - sc0)
+                wp_diffs_vs_0[ci].append(wp_j - wp0)
+
+    if pool is None:
+        if _is_real_registry(registry):
+            registry.load_adp()
+            registry.load_resnet()
+            if registry.has_student():
+                registry.load_student()
+        sim_rate: float | None = None
+        while True:
+            rem = deadline - time.perf_counter()
+            if rem <= 0.0:
+                break
+            cur_active = list(active)
+            if sim_rate is None:
+                size = (
+                    max(1, min(6, 24 // max(1, len(cur_active))))
+                    if (_is_real_registry(registry) and not is_farmer)
+                    else 1
+                )
+            else:
+                w_rate = sim_rate / max(1, len(cur_active))
+                size = int(w_rate * min(_TARGET_TASK_SEC, 0.90 * rem))
+                if size < 1:
+                    if rem > 0.12:
+                        size = 1
+                    else:
+                        break
+                size = min(size, _MAX_WORLDS_PER_TASK)
+            act_moves = [cand_actions[i] for i in cur_active]
+            chunk = _next_worlds(size)
+            started = time.perf_counter()
+            batch_evals = _eval_play_world_batch(
+                state_payload, chunk, act_moves, rollout_policy, registry=registry
+            )
+            dt = max(time.perf_counter() - started, 1e-6)
+            sim_rate = (size * len(cur_active)) / dt
+            _record_pimc_batch(batch_evals, cur_active)
+            _maybe_prune_hopeless()
+    else:
+        pool_deadline = deadline - _POOL_DEADLINE_MARGIN_SEC
+        sim_rate_p: float | None = None
+        in_flight: dict[Any, tuple[int, float, list[int]]] = {}
+
+        def _submit_pool() -> None:
+            rem = pool_deadline - time.perf_counter()
+            if rem <= 0.0:
+                return
+            cur_active = list(active)
+            if sim_rate_p is None:
+                size = 2
+            else:
+                w_rate = sim_rate_p / max(1, len(cur_active))
+                size = int(w_rate * min(_TARGET_TASK_SEC, 0.90 * rem))
+                if size < 1 and rem > 0.12:
+                    size = 1
+                size = min(size, _MAX_WORLDS_PER_TASK)
+            if size <= 0:
+                return
+            act_moves = [cand_actions[i] for i in cur_active]
+            chunk = _next_worlds(size)
+            fut = pool.submit(_eval_play_world_batch, state_payload, chunk, act_moves, rollout_policy)
+            in_flight[fut] = (size * len(cur_active), time.perf_counter(), cur_active)
+
+        for _ in range(workers):
+            _submit_pool()
+        while in_flight:
+            fut = next(as_completed(list(in_flight)))
+            n_sims, started, cur_active = in_flight.pop(fut)
+            batch_evals = fut.result()
+            sim_rate_p = n_sims / max(time.perf_counter() - started, 1e-6)
+            _record_pimc_batch(batch_evals, cur_active)
+            _maybe_prune_hopeless()
+            _submit_pool()
 
     if worlds_evaluated == 0:
         cands_out = []
@@ -1233,18 +1354,15 @@ def search_play(
             },
         }
 
-    # Paired-CRN Statistical Override Guard (zero-regression guarantee):
-    # Candidate 0 is DouZero_ResNet's #1 prior choice. Override candidate 0 with an
-    # alternative i ONLY when:
-    #   (1) M >= 20 CRN worlds evaluated,
-    #   (2) raw CRN ADP strictly beats candidate 0,
-    #   (3) win-probability delta is non-negative (wp_i >= wp_0), and
-    #   (4) paired CRN Lower Confidence Bound shrunk toward calibrated ResNet prior > 0!
+    # Seat-Calibrated Paired-CRN Statistical Override Guard:
+    # Landlord (1v2, exact C++ endgame leaf + top-4 focus -> ~90w/s) scales prior_n=22, z=1.95
+    # to maintain optimal override discipline at higher world count;
+    # Farmers (2v1) preserve v2.2's proven z=1.85 / prior_n=18 guard.
     raw_adps = [sum_score[i] / max(1, rollout_counts[i]) for i in range(num_cands)]
     raw_wps = [sum_win[i] / max(1, rollout_counts[i]) for i in range(num_cands)]
     prior_adps = [cand_base_scores[i] * resnet_to_adp for i in range(num_cands)]
-    w_count = len(world_scores_matrix)
-    prior_n = 18.0
+    prior_n = 18.0 if is_farmer else 22.0
+    z_base = 1.85 if is_farmer else 1.95
     cand0_is_bomb = is_bomb_or_rocket(cand_actions[0])
 
     ranked_items = []
@@ -1255,22 +1373,31 @@ def search_play(
 
         if i == 0:
             rank_key = 0.0
-        elif w_count < 24 or adp_i <= raw_adps[0] or wp_i < raw_wps[0]:
-            # Insufficient CRN sample size or fails strict ADP/WP dominance guard.
-            rank_key = -1.0 + (prior_adps[i] - prior_adps[0])
         else:
-            diffs = [row[i] - row[0] for row in world_scores_matrix]
-            mean_d = sum(diffs) / w_count
-            var_d = sum((d - mean_d) ** 2 for d in diffs) / (w_count - 1)
-            se_d = math.sqrt(var_d / w_count)
+            ds = diffs_vs_0[i]
+            wds = wp_diffs_vs_0[i]
+            n_d = len(ds)
+            mean_d = sum(ds) / max(1, n_d)
+            wp0_paired = sum(wp0_history[:n_d]) / max(1, n_d)
+            wpi_paired = wp0_paired + sum(wds) / max(1, n_d)
+            if n_d < 24 or mean_d <= 0.0 or wpi_paired < wp0_paired - 1e-9:
+                # Insufficient CRN sample size or fails strict paired ADP/WP dominance guard.
+                rank_key = -1.0 + (prior_adps[i] - prior_adps[0])
+            else:
+                var_d = sum((d - mean_d) ** 2 for d in ds) / max(1, n_d - 1)
+                se_d = math.sqrt(var_d / n_d)
 
-            prior_d = prior_adps[i] - prior_adps[0]
-            post_mean_d = (w_count * mean_d + prior_n * prior_d) / (w_count + prior_n)
-            post_se_d = se_d * (w_count / (w_count + prior_n))
-            # Require stronger confidence to override a non-bomb with a high-variance bomb.
-            z_lcb = 2.2 if (is_bomb_or_rocket(cand_actions[i]) and not cand0_is_bomb) else 1.85
-            lcb = post_mean_d - z_lcb * post_se_d
-            rank_key = lcb if lcb > 0.0 else (-1e-3 + lcb)
+                prior_d = prior_adps[i] - prior_adps[0]
+                post_mean_d = (n_d * mean_d + prior_n * prior_d) / (n_d + prior_n)
+                post_se_d = se_d * (n_d / (n_d + prior_n))
+                # Require stronger confidence to override a non-bomb with a high-variance bomb.
+                z_lcb = (
+                    max(z_base + 0.35, 2.20)
+                    if (is_bomb_or_rocket(cand_actions[i]) and not cand0_is_bomb)
+                    else z_base
+                )
+                lcb = post_mean_d - z_lcb * post_se_d
+                rank_key = lcb if lcb > 0.0 else (-1e-3 + lcb)
 
         ao = _format_action_obj(cand_actions[i])
         ranked_items.append(

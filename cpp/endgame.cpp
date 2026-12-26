@@ -222,10 +222,22 @@ static DetectedMove detect_move_type(const uint8_t cnt[NUM_RANKS], int ncards) {
                 return {MT_AIRPLANE_2, r3[0], static_cast<uint8_t>(n3), true};
             }
         }
-        if (n3 == 4 && n1 == 0 && n2 == 0) {
-            // 3 consecutive triples + 1 separate triple used as 3 single kickers
-            if (is_continuous_ranks(r3 + 1, 3) || is_continuous_ranks(r3, 3)) {
-                return {MT_AIRPLANE_1, r3[3], 3, true};
+    }
+    // General Airplane + L singles where kickers themselves form a triple or quad
+    // (e.g., 333 444 555 + JJJ, or 333 444 555 666 + 9 + JJJ, or 333 444 555 666 + JJJJ).
+    if (n3 >= 2 && ncards >= 8 && (ncards % 4 == 0)) {
+        int L = ncards / 4;
+        if (n3 >= L) {
+            int run = 0, best_run = 0;
+            for (int r = 0; r <= MAX_SEQ_RANK; ++r) {
+                if (cnt[r] == 3) {
+                    if (++run > best_run) best_run = run;
+                } else {
+                    run = 0;
+                }
+            }
+            if (best_run >= L) {
+                return {MT_AIRPLANE_1, r3[n3 - 1], static_cast<uint8_t>(L), true};
             }
         }
     }
@@ -768,9 +780,34 @@ struct TTEntry {
     uint64_t key;
     uint64_t best_move_bits;
     int64_t value;
+    uint32_t gen;
     uint8_t flag;
-    uint8_t _pad[7];
+    uint8_t _pad[3];
 };
+
+struct ThreadLocalTT {
+    std::vector<TTEntry> entries;
+    uint32_t gen = 0;
+
+    size_t prepare(size_t num_entries) {
+        if (entries.size() < num_entries) {
+            entries.assign(num_entries, TTEntry{0, 0, 0, 0, TT_EMPTY, {}});
+            gen = 1;
+        } else {
+            ++gen;
+            if (gen == 0) {
+                std::memset(entries.data(), 0, entries.size() * sizeof(TTEntry));
+                gen = 1;
+            }
+        }
+        return (num_entries / 2) - 1;
+    }
+};
+
+static inline ThreadLocalTT& thread_tt() {
+    thread_local ThreadLocalTT t;
+    return t;
+}
 
 static inline size_t next_pow2(size_t v) {
     if (v <= 1) return 1;
@@ -785,6 +822,7 @@ static inline size_t next_pow2(size_t v) {
 struct Solver {
     uint8_t hand[3][NUM_RANKS];
     uint8_t card_cnt[3];
+    uint8_t bombs_in_hand[3];
     uint64_t hand_bits[3];
     uint64_t hash;
 
@@ -799,8 +837,13 @@ struct Solver {
     std::chrono::steady_clock::time_point deadline;
     bool aborted;
 
-    std::vector<TTEntry> tt;
+    TTEntry* tt;
     size_t tt_mask; // number of buckets (each bucket has 2 slots) - 1
+    uint32_t tt_gen;
+
+    static constexpr int MAX_KILLER_DEPTH = 64;
+    uint64_t killers[MAX_KILLER_DEPTH][2];
+    int32_t history[3][16][16];
 
     std::vector<Move> move_buf;
     std::vector<int32_t> score_buf;
@@ -836,18 +879,27 @@ struct Solver {
                 hand_bits[p] += bit_pack(r, hand[p][r]);
                 hash ^= Z.hand[p][r][hand[p][r]];
             }
+            bombs_in_hand[p] = static_cast<uint8_t>(count_bombs(p));
         }
 
-        // Size TT proportionally to problem size & budget to minimize allocation overhead
+        // Reuse thread-local TT with generation counter (avoids 8 MB zero-init per world)
         size_t target_entries = 1ULL << 18; // 262,144 entries (8 MB)
-        if (total_cards <= 12) target_entries = 1ULL << 14;       // 16K entries (512 KB)
-        else if (total_cards <= 18) target_entries = 1ULL << 16;  // 64K entries (2 MB)
+        if (total_cards <= 12) target_entries = 1ULL << 14;
+        else if (total_cards <= 18) target_entries = 1ULL << 16;
         size_t budget_cap = next_pow2(static_cast<size_t>(std::min<uint64_t>(max_nodes, 1ULL << 18)));
         if (budget_cap < (1ULL << 12)) budget_cap = 1ULL << 12;
         size_t num_entries = std::min(target_entries, budget_cap);
         if (num_entries < 4) num_entries = 4;
-        tt.assign(num_entries, TTEntry{0, 0, 0, TT_EMPTY, {}});
-        tt_mask = (num_entries / 2) - 1;
+        auto& tlt = thread_tt();
+        tt_mask = tlt.prepare(num_entries);
+        tt = tlt.entries.data();
+        tt_gen = tlt.gen;
+
+        for (int d = 0; d < MAX_KILLER_DEPTH; ++d) {
+            killers[d][0] = UINT64_MAX;
+            killers[d][1] = UINT64_MAX;
+        }
+        std::memset(history, 0, sizeof(history));
 
         move_buf.reserve(4096);
         score_buf.reserve(4096);
@@ -909,6 +961,7 @@ struct Solver {
 
     inline void apply_move_hand(int p, uint64_t bits, uint8_t ncards) {
         const auto& Z = zobrist();
+        const bool had_rocket = (hand[p][RANK_BJ] >= 1 && hand[p][RANK_RJ] >= 1);
         uint64_t rem = bits;
         int r = 0;
         while (rem) {
@@ -916,11 +969,15 @@ struct Solver {
             if (c) {
                 uint8_t old_c = hand[p][r];
                 uint8_t new_c = static_cast<uint8_t>(old_c - c);
+                if (old_c == 4 && r <= RANK_TWO) --bombs_in_hand[p];
                 hand[p][r] = new_c;
                 hash ^= Z.hand[p][r][old_c] ^ Z.hand[p][r][new_c];
             }
             rem >>= 3;
             ++r;
+        }
+        if (had_rocket && !(hand[p][RANK_BJ] >= 1 && hand[p][RANK_RJ] >= 1)) {
+            --bombs_in_hand[p];
         }
         hand_bits[p] -= bits;
         card_cnt[p] = static_cast<uint8_t>(card_cnt[p] - ncards);
@@ -928,6 +985,7 @@ struct Solver {
 
     inline void unapply_move_hand(int p, uint64_t bits, uint8_t ncards) {
         const auto& Z = zobrist();
+        const bool had_rocket = (hand[p][RANK_BJ] >= 1 && hand[p][RANK_RJ] >= 1);
         uint64_t rem = bits;
         int r = 0;
         while (rem) {
@@ -935,11 +993,15 @@ struct Solver {
             if (c) {
                 uint8_t old_c = hand[p][r];
                 uint8_t new_c = static_cast<uint8_t>(old_c + c);
+                if (new_c == 4 && r <= RANK_TWO) ++bombs_in_hand[p];
                 hand[p][r] = new_c;
                 hash ^= Z.hand[p][r][old_c] ^ Z.hand[p][r][new_c];
             }
             rem >>= 3;
             ++r;
+        }
+        if (!had_rocket && (hand[p][RANK_BJ] >= 1 && hand[p][RANK_RJ] >= 1)) {
+            ++bombs_in_hand[p];
         }
         hand_bits[p] += bits;
         card_cnt[p] = static_cast<uint8_t>(card_cnt[p] + ncards);
@@ -976,7 +1038,8 @@ struct Solver {
         int pos,
         uint8_t last_type,
         int8_t last_pos,
-        uint64_t tt_best_bits
+        uint64_t tt_best_bits,
+        int depth = -1
     ) const {
         if (tt_best_bits != UINT64_MAX && m.bits == tt_best_bits) {
             return 10000000;
@@ -985,36 +1048,67 @@ struct Solver {
             int bonus = (m.type == MT_BOMB || m.type == MT_ROCKET) ? 20000 : 0;
             return 5000000 + bonus;
         }
+        if (depth >= 0 && depth < MAX_KILLER_DEPTH) {
+            if (m.bits == killers[depth][0]) return 1500000;
+            if (m.bits == killers[depth][1]) return 1400000;
+        }
+        int32_t hist_bonus = history[pos][m.type & 15][m.rank & 15];
+        if (hist_bonus > 200000) hist_bonus = 200000;
+        const uint8_t* h = hand[pos];
         if (last_type == MT_PASS) {
             // Leading: shed most cards first, keep bombs/rockets for later unless nearly empty
             if (m.type == MT_BOMB || m.type == MT_ROCKET) {
-                // If only 1 combo remains after bombing, try it early!
                 if (card_cnt[pos] - m.ncards <= 2) return 400000;
-                return -50000 - m.rank;
+                return -50000 - m.rank + (hist_bonus >> 2);
             }
-            int32_t s = static_cast<int32_t>(m.ncards) * 1000;
-            // Prefer combos over bare singles, lower rank first to keep high cards
+            int32_t s = static_cast<int32_t>(m.ncards) * 1000 + (hist_bonus >> 1);
             if (m.type != MT_SINGLE) s += 500;
             s -= static_cast<int32_t>(m.rank) * 20;
+            // Preserve intact pairs/triples/bombs & prefer lowest isolated kickers!
+            if (m.type == MT_SINGLE) {
+                if (h[m.rank] > 1) s -= 600 * static_cast<int32_t>(h[m.rank] - 1);
+                if (m.rank >= RANK_BJ && h[RANK_BJ] && h[RANK_RJ]) s -= 2000;
+            } else if (m.type == MT_PAIR) {
+                if (h[m.rank] > 2) s -= 600 * static_cast<int32_t>(h[m.rank] - 2);
+            } else if (m.type == MT_TRIPLE) {
+                if (h[m.rank] == 4) s -= 1200;
+            } else if (m.type == MT_3_1 || m.type == MT_3_2) {
+                if (h[m.rank] == 4) s -= 1200;
+                // Extract kicker rank from bits without triple
+                uint64_t kbits = m.bits - bit_pack(m.rank, 3);
+                int kr = (__builtin_ctzll(kbits)) / 3;
+                int kc = (m.type == MT_3_1) ? 1 : 2;
+                s -= kr * 25;
+                if (h[kr] > kc) s -= 500 * static_cast<int32_t>(h[kr] - kc);
+            }
             // If rival has 1 card left and we lead single, prefer higher single!
             bool rival_one = false;
             if (pos == 0) rival_one = (card_cnt[1] == 1 || card_cnt[2] == 1);
             else rival_one = (card_cnt[0] == 1);
             if (rival_one && m.type == MT_SINGLE) {
-                s += static_cast<int32_t>(m.rank) * 40;
+                s += static_cast<int32_t>(m.rank) * 50;
             }
             return s;
         } else {
             // Following
             bool following_partner = (pos != 0 && last_pos != 0 && last_pos != POS_NONE);
             if (m.type == MT_PASS) {
-                return following_partner ? 200000 : -100000;
+                return (following_partner ? 200000 : -100000) + (hist_bonus >> 1);
             }
             if (m.type == MT_BOMB || m.type == MT_ROCKET) {
-                return -50000 - static_cast<int32_t>(m.rank) * 10;
+                return -50000 - static_cast<int32_t>(m.rank) * 10 + (hist_bonus >> 2);
             }
-            // Smallest non-bomb beating move first
-            return 50000 + static_cast<int32_t>(m.ncards) * 200 - static_cast<int32_t>(m.rank) * 50;
+            int32_t s = 50000 + static_cast<int32_t>(m.ncards) * 200 - static_cast<int32_t>(m.rank) * 50 + (hist_bonus >> 1);
+            if (m.type == MT_SINGLE && h[m.rank] > 1) s -= 600 * static_cast<int32_t>(h[m.rank] - 1);
+            else if (m.type == MT_PAIR && h[m.rank] > 2) s -= 600 * static_cast<int32_t>(h[m.rank] - 2);
+            else if (m.type == MT_3_1 || m.type == MT_3_2) {
+                uint64_t kbits = m.bits - bit_pack(m.rank, 3);
+                int kr = (__builtin_ctzll(kbits)) / 3;
+                int kc = (m.type == MT_3_1) ? 1 : 2;
+                s -= kr * 25;
+                if (h[kr] > kc) s -= 500 * static_cast<int32_t>(h[kr] - kc);
+            }
+            return s;
         }
     }
 
@@ -1028,7 +1122,8 @@ struct Solver {
         int landlord_moves,
         int peasant_moves,
         int64_t alpha,
-        int64_t beta
+        int64_t beta,
+        int depth = 0
     ) {
         if (check_budget()) return 0;
 
@@ -1041,6 +1136,25 @@ struct Solver {
         }
 
         const bool is_max = (pos == 0);
+
+        // 0. Exact Per-Team Bomb-Owner Bound Clamping (O(1)):
+        // Under optimal minimax play, a losing side is never forced to play a bomb
+        // (PASS is always legal when following; single-card lead is always legal unless
+        // the bomb/rocket empties the hand for an immediate win).
+        // Therefore a Landlord win can use at most bombs_in_hand[0] more bombs, and
+        // a Peasant win can use at most bombs_in_hand[1] + bombs_in_hand[2] more bombs!
+        const int64_t orig_alpha = alpha;
+        const int64_t orig_beta = beta;
+        if (score_mode != 0) {
+            const int b_ll = static_cast<int>(bombs_in_hand[0]);
+            const int b_fm = static_cast<int>(bombs_in_hand[1]) + static_cast<int>(bombs_in_hand[2]);
+            int64_t max_ll = terminal_score(0, bomb_count + b_ll, landlord_moves + 1, peasant_moves);
+            int64_t min_ll = terminal_score(1, bomb_count + b_fm, landlord_moves, peasant_moves + 1);
+            if (min_ll >= beta) return min_ll;
+            if (max_ll <= alpha) return max_ll;
+            if (min_ll > alpha) alpha = min_ll;
+            if (max_ll < beta) beta = max_ll;
+        }
 
         // 1. O(15) One-Shot Win Check BEFORE TT & Move Generation
         {
@@ -1056,7 +1170,9 @@ struct Solver {
                 }
                 // Provably optimal check in ADP mode:
                 // Can winning team score strictly higher by playing additional bombs?
-                int team_bombs = is_max ? count_bombs(0) : (count_bombs(1) + count_bombs(2));
+                int team_bombs = is_max
+                    ? static_cast<int>(bombs_in_hand[0])
+                    : (static_cast<int>(bombs_in_hand[1]) + static_cast<int>(bombs_in_hand[2]));
                 bool capped = false;
                 if (max_multiplier > 0) {
                     int64_t sp = (is_max ? (n_pm == 0 ? 2 : 1) : (n_lm <= 1 ? 2 : 1));
@@ -1081,7 +1197,7 @@ struct Solver {
         if (last_type == MT_ROCKET) {
             return alphabeta(
                 NEXT_POS[pos], last_type, last_rank, last_len, last_pos,
-                bomb_count, landlord_moves, peasant_moves, alpha, beta
+                bomb_count, landlord_moves, peasant_moves, alpha, beta, depth + 1
             );
         }
 
@@ -1092,12 +1208,10 @@ struct Solver {
         );
         const size_t bucket = (static_cast<size_t>(state_key) & tt_mask) << 1;
         uint64_t tt_best_bits = UINT64_MAX;
-        int64_t orig_alpha = alpha;
-        int64_t orig_beta = beta;
 
         for (size_t s = 0; s < 2; ++s) {
             const TTEntry& e = tt[bucket + s];
-            if (e.flag != TT_EMPTY && e.key == state_key) {
+            if (e.gen == tt_gen && e.flag != TT_EMPTY && e.key == state_key) {
                 tt_best_bits = e.best_move_bits;
                 if (e.flag == TT_EXACT) return e.value;
                 if (e.flag == TT_LOWER) {
@@ -1118,10 +1232,36 @@ struct Solver {
         const size_t m_end = move_buf.size();
         const size_t m_count = m_end - m_start;
 
+        // Forced single legal move fast path (typically forced Pass): skip scoring & TT pollution!
+        if (m_count == 1) {
+            const Move m = move_buf[m_start];
+            move_buf.resize(m_start);
+            if (m.type == MT_PASS) {
+                return alphabeta(
+                    NEXT_POS[pos], last_type, last_rank, last_len, last_pos,
+                    bomb_count, landlord_moves, peasant_moves, alpha, beta, depth + 1
+                );
+            }
+            const int b_add = (m.type == MT_BOMB || m.type == MT_ROCKET) ? 1 : 0;
+            const int n_bombs = bomb_count + b_add;
+            const int n_lm = landlord_moves + (is_max ? 1 : 0);
+            const int n_pm = peasant_moves + (is_max ? 0 : 1);
+            if (m.ncards == card_cnt[pos]) {
+                return terminal_score(pos, n_bombs, n_lm, n_pm);
+            }
+            apply_move_hand(pos, m.bits, m.ncards);
+            int64_t val = alphabeta(
+                NEXT_POS[pos], m.type, m.rank, m.len, static_cast<int8_t>(pos),
+                n_bombs, n_lm, n_pm, alpha, beta, depth + 1
+            );
+            unapply_move_hand(pos, m.bits, m.ncards);
+            return val;
+        }
+
         // Score moves for lazy selection ordering
         if (score_buf.size() < m_end) score_buf.resize(m_end);
         for (size_t i = m_start; i < m_end; ++i) {
-            score_buf[i] = score_move_order(move_buf[i], pos, last_type, last_pos, tt_best_bits);
+            score_buf[i] = score_move_order(move_buf[i], pos, last_type, last_pos, tt_best_bits, depth);
         }
 
         int64_t best_val = is_max ? -INF_SCORE : INF_SCORE;
@@ -1148,7 +1288,7 @@ struct Solver {
             if (m.type == MT_PASS) {
                 val = alphabeta(
                     NEXT_POS[pos], last_type, last_rank, last_len, last_pos,
-                    bomb_count, landlord_moves, peasant_moves, alpha, beta
+                    bomb_count, landlord_moves, peasant_moves, alpha, beta, depth + 1
                 );
             } else {
                 const int b_add = (m.type == MT_BOMB || m.type == MT_ROCKET) ? 1 : 0;
@@ -1172,7 +1312,7 @@ struct Solver {
                     }
                     val = alphabeta(
                         NEXT_POS[pos], nt, nr, nl, static_cast<int8_t>(pos),
-                        n_bombs, n_lm, n_pm, alpha, beta
+                        n_bombs, n_lm, n_pm, alpha, beta, depth + 1
                     );
                     unapply_move_hand(pos, m.bits, m.ncards);
                 }
@@ -1189,14 +1329,32 @@ struct Solver {
                     best_bits = m.bits;
                 }
                 if (val > alpha) alpha = val;
-                if (alpha >= beta) break;
+                if (alpha >= beta) {
+                    if (depth < MAX_KILLER_DEPTH && killers[depth][0] != m.bits) {
+                        killers[depth][1] = killers[depth][0];
+                        killers[depth][0] = m.bits;
+                    }
+                    int32_t& h = history[pos][m.type & 15][m.rank & 15];
+                    h += 64;
+                    if (h > 400000) h = 400000;
+                    break;
+                }
             } else {
                 if (val < best_val) {
                     best_val = val;
                     best_bits = m.bits;
                 }
                 if (val < beta) beta = val;
-                if (alpha >= beta) break;
+                if (alpha >= beta) {
+                    if (depth < MAX_KILLER_DEPTH && killers[depth][0] != m.bits) {
+                        killers[depth][1] = killers[depth][0];
+                        killers[depth][0] = m.bits;
+                    }
+                    int32_t& h = history[pos][m.type & 15][m.rank & 15];
+                    h += 64;
+                    if (h > 400000) h = 400000;
+                    break;
+                }
             }
         }
 
@@ -1207,15 +1365,15 @@ struct Solver {
         if (best_val <= orig_alpha) flag = TT_UPPER;
         else if (best_val >= orig_beta) flag = TT_LOWER;
 
-        // Replace matching key, else empty slot, else non-exact slot, else slot 0
+        // Replace matching key, else stale/empty slot, else non-exact slot, else slot 1
         size_t slot = bucket;
-        if (tt[bucket].key == state_key) {
+        if (tt[bucket].gen == tt_gen && tt[bucket].key == state_key) {
             slot = bucket;
-        } else if (tt[bucket + 1].key == state_key) {
+        } else if (tt[bucket + 1].gen == tt_gen && tt[bucket + 1].key == state_key) {
             slot = bucket + 1;
-        } else if (tt[bucket].flag == TT_EMPTY) {
+        } else if (tt[bucket].gen != tt_gen || tt[bucket].flag == TT_EMPTY) {
             slot = bucket;
-        } else if (tt[bucket + 1].flag == TT_EMPTY) {
+        } else if (tt[bucket + 1].gen != tt_gen || tt[bucket + 1].flag == TT_EMPTY) {
             slot = bucket + 1;
         } else if (tt[bucket].flag != TT_EXACT) {
             slot = bucket;
@@ -1225,6 +1383,7 @@ struct Solver {
         tt[slot].key = state_key;
         tt[slot].best_move_bits = best_bits;
         tt[slot].value = best_val;
+        tt[slot].gen = tt_gen;
         tt[slot].flag = flag;
 
         return best_val;
@@ -1281,21 +1440,57 @@ struct Solver {
             return run_window(-1, 1);
         }
 
-        // Aspiration window around baseline payoff (+/- base_score * 2^bombs)
+        // Discrete Null-Window MTD Ladder over exact Classic Dou Dizhu payoffs:
+        // No terminal score is 0 (every payoff is <= -base*2^b or >= +base*2^b).
+        // Step 1: Null-window probe (0, 1) solves win/loss at pure WP-mode speed!
+        // Step 2: Only if additional bombs or spring can scale the winning side's payoff,
+        //         step upward (or downward) with null windows (cur, cur+1) using warm TT!
         int b_add = (m.type == MT_BOMB || m.type == MT_ROCKET) ? 1 : 0;
-        int bc = std::min(bomb_count + b_add, 30);
-        int64_t mult = (1LL << bc);
-        if (max_multiplier > 0 && mult > max_multiplier) mult = max_multiplier;
-        int64_t w = static_cast<int64_t>(base_score) * mult + 1;
+        int n_bombs = bomb_count + b_add;
+        int n_lm = landlord_moves + (is_max && m.type != MT_PASS ? 1 : 0);
+        int n_pm = peasant_moves + (!is_max && m.type != MT_PASS ? 1 : 0);
 
-        int64_t v = run_window(-w, w);
-        if (aborted) return 0;
-        if (v <= -w) {
-            v = run_window(-INF_SCORE, -w + 1);
-        } else if (v >= w) {
-            v = run_window(w - 1, INF_SCORE);
+        // Compute per-team remaining bombs AFTER applying root move m
+        int b_ll_after, b_fm_after;
+        if (m.type == MT_PASS) {
+            b_ll_after = static_cast<int>(bombs_in_hand[0]);
+            b_fm_after = static_cast<int>(bombs_in_hand[1]) + static_cast<int>(bombs_in_hand[2]);
+        } else {
+            apply_move_hand(pos, m.bits, m.ncards);
+            b_ll_after = static_cast<int>(bombs_in_hand[0]);
+            b_fm_after = static_cast<int>(bombs_in_hand[1]) + static_cast<int>(bombs_in_hand[2]);
+            unapply_move_hand(pos, m.bits, m.ncards);
         }
-        return v;
+
+        int64_t min_pos = terminal_score(0, n_bombs, n_lm + 1, n_pm > 0 ? n_pm : 1);
+        int64_t max_pos = terminal_score(0, n_bombs + b_ll_after, n_lm + 1, n_pm);
+        int64_t max_neg = terminal_score(1, n_bombs, n_lm >= 2 ? n_lm : 2, n_pm + 1);
+        int64_t min_neg = terminal_score(1, n_bombs + b_fm_after, n_lm, n_pm + 1);
+
+        int64_t v = run_window(0, 1);
+        if (aborted) return 0;
+
+        if (v >= 1) {
+            // Landlord wins! True value is in [max(v, min_pos), max_pos].
+            int64_t cur = v > min_pos ? v : min_pos;
+            while (cur < max_pos) {
+                int64_t v2 = run_window(cur, cur + 1);
+                if (aborted) return 0;
+                if (v2 <= cur) return cur;
+                cur = v2;
+            }
+            return cur;
+        } else {
+            // Peasants win! True value is in [min_neg, min(v, max_neg)].
+            int64_t cur = v < max_neg ? v : max_neg;
+            while (cur > min_neg) {
+                int64_t v2 = run_window(cur - 1, cur);
+                if (aborted) return 0;
+                if (v2 >= cur) return cur;
+                cur = v2;
+            }
+            return cur;
+        }
     }
 };
 

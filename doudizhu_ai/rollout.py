@@ -402,11 +402,16 @@ def simulate_batch(
     registry: ModelRegistry,
     rollout_policy: str = "adp",
     max_plies: int = 200,
+    endgame_leaf_max_cards: int = 0,
+    endgame_leaf_min_hand: int = 0,
+    max_multiplier: int = 0,
 ) -> list[tuple[str, int, int, int]]:
     """Play every game to the end; returns `(winner, bombs, landlord_moves, peasant_moves)` each.
 
     `worlds`, `three_landlord_cards` and `first_actions` have one entry per game; the public
     history is shared. `rollout_policy` is "adp", "resnet", or "hybrid" (ResNet for plies 0-2).
+    When `endgame_leaf_max_cards > 0`, games reaching `total_cards <= endgame_leaf_max_cards`
+    and `min_hand <= endgame_leaf_min_hand` on `ply >= 3` are finished exactly by the C++ solver.
     """
     if not worlds:
         return []
@@ -416,7 +421,51 @@ def simulate_batch(
     )
     results: list[tuple[str, int, int, int] | None] = [None] * len(worlds)
     seat = SEATS.index(start_pos)
+    solve_leaf = None
+    if endgame_leaf_max_cards > 0:
+        try:
+            from doudizhu_ai.endgame import is_endgame_solver_available, solve_perfect_endgame
+
+            if is_endgame_solver_available():
+                solve_leaf = solve_perfect_endgame
+        except Exception:
+            solve_leaf = None
+
     for ply in range(max_plies):
+        if solve_leaf is not None and ply >= 3:
+            tot = g.hands.sum(axis=(1, 2))
+            mn = g.hands.sum(axis=2).min(axis=1)
+            elig = np.nonzero((tot <= endgame_leaf_max_cards) & (mn <= endgame_leaf_min_hand))[0]
+            if len(elig):
+                done_mask = np.zeros(len(g.ids), dtype=bool)
+                for idx in elig:
+                    hdict = {SEATS[p]: np.repeat(_CODES, g.hands[idx, p]).tolist() for p in range(3)}
+                    lm = np.repeat(_CODES, g.last[idx]).tolist()
+                    lmp = SEATS[g.last_seat[idx]] if g.last_seat[idx] >= 0 else None
+                    r = solve_leaf(
+                        hands=hdict,
+                        current_pos=SEATS[seat],
+                        last_move=lm,
+                        last_move_pos=lmp,
+                        bomb_count=int(g.bombs[idx]),
+                        landlord_moves=int(g.landlord_moves[idx]),
+                        peasant_moves=int(g.peasant_moves[idx]),
+                        base_score=1,
+                        max_multiplier=max_multiplier,
+                        max_nodes=30_000,
+                        time_limit_ms=5,
+                    )
+                    if r.solved:
+                        winner = "landlord" if r.landlord_score > 0 else "peasants"
+                        mult = max(1, int(round(abs(r.landlord_score))))
+                        eff_bombs = mult.bit_length() - 1
+                        results[g.ids[idx]] = (winner, eff_bombs, 2, 2)
+                        done_mask[idx] = True
+                if done_mask.any():
+                    g.keep(~done_mask)
+                    if not len(g.ids):
+                        break
+
         if ply == 0 and first_actions is not None:
             moves = np.stack([to_counts(a) for a in first_actions])
         else:

@@ -566,18 +566,24 @@ def test_budget_limits_clean_abort():
     assert res_nodes.solved is False
     assert res_nodes.nodes_searched <= 4096
 
+    # Full 54-card balanced opening position (no long straights) so 20ms always aborts cleanly.
+    deep_hands = {
+        "landlord": [3, 3, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 17, 17, 20],
+        "landlord_down": [3, 4, 4, 6, 6, 7, 8, 8, 10, 10, 11, 12, 12, 13, 14, 14, 17],
+        "landlord_up": [3, 4, 4, 5, 5, 6, 7, 8, 9, 9, 10, 11, 12, 13, 14, 17, 30],
+    }
     t0 = time.perf_counter()
     res_time = solve_perfect_endgame(
-        hands=hands,
+        hands=deep_hands,
         current_pos="landlord",
         last_move=[],
         last_move_pos=None,
         max_nodes=500_000_000,
-        time_limit_ms=30,
+        time_limit_ms=20,
     )
     wall_ms = (time.perf_counter() - t0) * 1000.0
     assert res_time.solved is False
-    assert wall_ms < 250.0, f"Time limit 30ms took {wall_ms:.1f}ms"
+    assert wall_ms < 250.0, f"Time limit 20ms took {wall_ms:.1f}ms"
 
 
 def test_thread_safety_concurrent_solving():
@@ -657,6 +663,24 @@ def test_endgame_speed_15_to_20_cards():
     assert solved_cnt >= 18, f"Only {solved_cnt}/20 15-20 card endgames solved within 500ms"
     median_ms = sorted(times_ms)[len(times_ms) // 2]
     assert median_ms < 50.0, f"Median 15-20 card endgame solve time {median_ms:.2f}ms >= 50ms"
+
+
+def test_airplane_len4_with_triple_kicker_batch_gen():
+    """Regression: Airplane(L>=4) with triple/quad single-kickers (e.g. 333444555666+9+JJJ) must not fail rc=-1."""
+    import numpy as np
+    from doudizhu_ai.endgame import generate_legal_moves_batch
+
+    hand = np.array([[0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 3, 0, 1, 0]], dtype=np.int16)
+    last_triple_kicker = np.array([[3, 3, 3, 3, 0, 0, 1, 0, 3, 0, 0, 0, 0, 0, 0]], dtype=np.int16)
+    last_quad_kicker = np.array([[3, 3, 3, 3, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0]], dtype=np.int16)
+
+    for last in (last_triple_kicker, last_quad_kicker):
+        res = generate_legal_moves_batch(hand, last)
+        assert res is not None
+        moves, offsets = res
+        assert int(offsets[1]) >= 1
+        assert int(moves[-1].sum()) == 0  # Pass is always legal
+
 
 
 def test_is_endgame_eligible():
