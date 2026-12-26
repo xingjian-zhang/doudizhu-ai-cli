@@ -131,6 +131,9 @@ def _extract_registry_kwargs(registry: ModelRegistry) -> dict[str, Any]:
     if hasattr(registry, "bid_double_dir"):
         bd = getattr(registry, "bid_double_dir")
         kwargs["bid_double_dir"] = "off" if bd is None else str(bd)
+    if hasattr(registry, "resnet_sft_dir"):
+        sft = getattr(registry, "resnet_sft_dir")
+        kwargs["resnet_sft_dir"] = "off" if sft is None else str(sft)
     return kwargs
 
 
@@ -574,9 +577,9 @@ def _eval_play_world_batch(
             "adp" if rollout_policy == "student" else "hybrid"
         )
     else:
-        # Default "adp" rollout: use confidence-gated Student-Top4->ResNet (plies 0..2) + Student (3+)
+        # Default "adp" rollout: FastResnet (plies 0..2) + Dual-Teacher Classic-ADP Student (plies 3+)
         if reg.has_student():
-            eff_policy = os.environ.get("DOUDIZHU_ROLLOUT_MODE", "student_top4_hybrid")
+            eff_policy = os.environ.get("DOUDIZHU_ROLLOUT_MODE", "hybrid_student")
         else:
             eff_policy = "hybrid"
 
@@ -1241,9 +1244,7 @@ def search_play(
     raw_wps = [sum_win[i] / max(1, rollout_counts[i]) for i in range(num_cands)]
     prior_adps = [cand_base_scores[i] * resnet_to_adp for i in range(num_cands)]
     w_count = len(world_scores_matrix)
-    prior_alpha = float(os.environ.get("DOUDIZHU_PIMC_PRIOR_ALPHA", "0.0"))
-    prior_n = max(18.0, prior_alpha * float(w_count))
-    z_base = float(os.environ.get("DOUDIZHU_PIMC_Z_LCB", "1.85"))
+    prior_n = 18.0
     cand0_is_bomb = is_bomb_or_rocket(cand_actions[0])
 
     ranked_items = []
@@ -1267,7 +1268,7 @@ def search_play(
             post_mean_d = (w_count * mean_d + prior_n * prior_d) / (w_count + prior_n)
             post_se_d = se_d * (w_count / (w_count + prior_n))
             # Require stronger confidence to override a non-bomb with a high-variance bomb.
-            z_lcb = max(2.2, z_base + 0.35) if (is_bomb_or_rocket(cand_actions[i]) and not cand0_is_bomb) else z_base
+            z_lcb = 2.2 if (is_bomb_or_rocket(cand_actions[i]) and not cand0_is_bomb) else 1.85
             lcb = post_mean_d - z_lcb * post_se_d
             rank_key = lcb if lcb > 0.0 else (-1e-3 + lcb)
 

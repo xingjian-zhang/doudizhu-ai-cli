@@ -314,3 +314,37 @@ def test_replayed_state_matches_encoders(seed: int, plies: int) -> None:
             np.repeat(g.hands[0, seat][np.newaxis], len(actions), axis=0), moves_s
         )
         np.testing.assert_array_equal(a_bat, a_ref)
+
+
+@pytest.mark.parametrize("policy", ["student", "hybrid_student"])
+def test_student_batch_matches_reference(registry: ModelRegistry, policy: str) -> None:
+    """Distilled Dual-Teacher Rollout Student matches reference single-game rollout bit-for-bit."""
+    assert registry.has_student()
+    _assert_same_outcomes(_play_random(2, 6)[0], registry, policy, n=3)
+
+
+def test_resnet_sft_dir_isolation(tmp_path) -> None:
+    """`resnet_sft_dir` overrides only present seat checkpoints while keeping `weights/resnet/` immutable."""
+    orig = ModelRegistry(resnet_sft_dir="off", student_dir="off")
+    m_orig = orig.load_resnet()
+
+    # Real shipped weights/resnet_sft/landlord.ckpt differs from orig landlord while keeping farmers identical.
+    cur = ModelRegistry(student_dir="off")
+    m_cur = cur.load_resnet()
+    assert not torch.equal(m_cur["landlord"].linear4.weight, m_orig["landlord"].linear4.weight)
+    assert torch.equal(m_cur["landlord_down"].linear4.weight, m_orig["landlord_down"].linear4.weight)
+    assert torch.equal(m_cur["landlord_up"].linear4.weight, m_orig["landlord_up"].linear4.weight)
+
+    # Custom tmp_path override also isolates per seat
+    sft_dir = tmp_path / "resnet_sft"
+    sft_dir.mkdir()
+    sd = {k: v.clone() for k, v in m_orig["landlord"].state_dict().items()}
+    sd["linear4.bias"] = sd["linear4.bias"] + 0.123
+    torch.save(sd, str(sft_dir / "landlord.ckpt"))
+
+    reg_sft = ModelRegistry(resnet_sft_dir=sft_dir, student_dir="off")
+    m_sft = reg_sft.load_resnet()
+    assert abs(float((m_sft["landlord"].linear4.bias - m_orig["landlord"].linear4.bias).detach().item()) - 0.123) < 1e-6
+    assert torch.equal(m_sft["landlord_down"].linear4.weight, m_orig["landlord_down"].linear4.weight)
+    assert torch.equal(m_sft["landlord_up"].linear4.weight, m_orig["landlord_up"].linear4.weight)
+

@@ -186,6 +186,7 @@ def choose_resnet_action(state: GameState, registry: ModelRegistry) -> list[int]
 # ---------------------------------------------------------------------------
 
 _CUR_REG: ModelRegistry | None = None
+_ORIG_REG: ModelRegistry | None = None
 _V0_REG: V0ModelRegistry | None = None
 
 
@@ -193,10 +194,12 @@ def _init_worker(need_v0: bool) -> None:
     os.environ["OMP_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
-    global _CUR_REG, _V0_REG
+    global _CUR_REG, _ORIG_REG, _V0_REG
     _CUR_REG = ModelRegistry()
     _CUR_REG.load_resnet()
     _CUR_REG.load_adp()
+    _ORIG_REG = ModelRegistry(resnet_sft_dir="off", student_dir="off")
+    _ORIG_REG.load_resnet()
     if need_v0:
         _V0_REG = V0ModelRegistry()
         _V0_REG.load_resnet()
@@ -212,7 +215,8 @@ def _run_agent_move(
 ) -> tuple[list[int], dict[str, Any] | None]:
     assert _CUR_REG is not None
     if agent == "resnet":
-        return choose_resnet_action(state, _CUR_REG), None
+        assert _ORIG_REG is not None
+        return choose_resnet_action(state, _ORIG_REG), None
     if agent == "v0":
         assert _V0_REG is not None
         res = v0_search_play(

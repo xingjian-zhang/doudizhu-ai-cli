@@ -491,6 +491,7 @@ class ModelRegistry:
     def __init__(
         self,
         resnet_dir: str | Path | None = None,
+        resnet_sft_dir: str | Path | None = None,
         adp_dir: str | Path | None = None,
         bid_sl_path: str | Path | None = None,
         bid_double_dir: str | Path | None = None,
@@ -503,6 +504,16 @@ class ModelRegistry:
                 "DOUDIZHU_RESNET_DIR", _LOCAL_WEIGHTS_DIR / "resnet", _FALLBACK_RESNET_DIR
             )
         )
+        if resnet_sft_dir is not None:
+            sft_raw = str(resnet_sft_dir)
+        else:
+            sft_raw = os.environ.get("DOUDIZHU_RESNET_SFT_DIR", "").strip()
+        if sft_raw.lower() in ("off", "none", "disabled"):
+            self.resnet_sft_dir: Path | None = None
+        elif sft_raw:
+            self.resnet_sft_dir = Path(sft_raw)
+        else:
+            self.resnet_sft_dir = _LOCAL_WEIGHTS_DIR / "resnet_sft"
         self.adp_dir = (
             Path(adp_dir)
             if adp_dir is not None
@@ -555,7 +566,13 @@ class ModelRegistry:
         models: dict[str, ResnetModel] = {}
         for pos in POSITIONS:
             model = ResnetModel()
-            ckpt = _load_checkpoint(self.resnet_dir / f"{pos}.ckpt")
+            sft_path = (
+                self.resnet_sft_dir / f"{pos}.ckpt"
+                if self.resnet_sft_dir is not None
+                else None
+            )
+            ckpt_path = sft_path if (sft_path is not None and sft_path.is_file()) else (self.resnet_dir / f"{pos}.ckpt")
+            ckpt = _load_checkpoint(ckpt_path)
             state_dict = model.state_dict()
             matched = {k: v for k, v in ckpt.items() if k in state_dict}
             if len(matched) != len(state_dict):
