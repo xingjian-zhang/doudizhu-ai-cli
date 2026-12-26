@@ -1147,7 +1147,8 @@ class InteractiveSession:
         rest = tokens[1:]
 
         try:
-            if cmd in ("quit", "exit", "q"):
+            # During a game "Q" is a Queen, so the "q" shortcut only quits when none is active.
+            if cmd in ("quit", "exit") or (cmd == "q" and not self.active):
                 return ["BYE"], True
             if cmd in ("help", "?"):
                 return self._cmd_help(), False

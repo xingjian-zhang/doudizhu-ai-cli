@@ -7,6 +7,8 @@ import random
 
 import pytest
 
+from doudizhu_ai import endgame as endgame_mod
+from doudizhu_ai import search as search_mod
 from doudizhu_ai.belief import sample_determinizations
 from doudizhu_ai.cards import FULL_DECK, legal_actions, parse_cards
 from doudizhu_ai.models import ModelRegistry
@@ -16,7 +18,7 @@ from doudizhu_ai.search import (
     search_play,
     shutdown_worker_pool,
 )
-from doudizhu_ai.state import GameState
+from doudizhu_ai.state import GameState, classic_terminal_score
 
 
 @pytest.fixture(scope="module")
@@ -198,12 +200,8 @@ def test_search_play_midgame_pimc_1_5s(registry: ModelRegistry) -> None:
         assert 0.0 <= c["search_wp"] <= 1.0
 
 
-def test_search_play_endgame_triggers_cpp_exact_solver(registry: ModelRegistry) -> None:
-    """An eligible endgame state must invoke the C++ exact solver and return endgame_exact."""
-    endgame_mod = pytest.importorskip("doudizhu_ai.endgame")
-    assert endgame_mod.is_endgame_eligible({"landlord": 4, "landlord_down": 4, "landlord_up": 4})
-
-    # Clean 12-card endgame (4 cards each, 42 played).
+def _make_endgame_state() -> GameState:
+    """Clean 12-card endgame (4 cards each, 42 played), landlord to lead."""
     my_hand = parse_cards("3 A 2 RJ")  # 4 cards for landlord!
     # Put 42 cards in played_cards, leaving 8 unseen cards for the two farmers.
     unseen_target = parse_cards("4 5 6 7 8 9 K BJ")  # 8 cards
@@ -215,7 +213,7 @@ def test_search_play_endgame_triggers_cpp_exact_solver(registry: ModelRegistry) 
         played_pool.extend([c] * rem[c])
     assert len(played_pool) == 42
 
-    state = GameState(
+    return GameState(
         position="landlord",
         hand=my_hand,
         three_landlord_cards=[],
@@ -234,6 +232,12 @@ def test_search_play_endgame_triggers_cpp_exact_solver(registry: ModelRegistry) 
         peasant_moves_count=4,
     )
 
+
+def test_search_play_endgame_triggers_cpp_exact_solver(registry: ModelRegistry) -> None:
+    """An eligible endgame state must invoke the C++ exact solver and return endgame_exact."""
+    assert endgame_mod.is_endgame_eligible({"landlord": 4, "landlord_down": 4, "landlord_up": 4})
+
+    state = _make_endgame_state()
     res = search_play(
         state, registry, budget_sec=2.0, top_k=6, workers=4, mode="auto", seed=99
     )
@@ -243,6 +247,77 @@ def test_search_play_endgame_triggers_cpp_exact_solver(registry: ModelRegistry) 
     legal = legal_actions(state.hand, state.last_move)
     assert res["best_action"]["cards"] in legal
     assert res["candidates"][0]["exact_solved"] >= 4
+
+
+def test_search_play_falls_back_without_endgame_library(
+    registry: ModelRegistry, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(endgame_mod, "_LIB", None)
+    monkeypatch.setattr(endgame_mod, "_candidate_lib_paths", lambda: [])
+    monkeypatch.setattr(search_mod, "_ENDGAME_WARNED", False)
+    state = _make_endgame_state()
+
+    for _ in range(2):
+        res = search_play(state, registry, budget_sec=0.3, workers=1, seed=1)
+        assert res["strategy_used"] in ("pimc_rollout", "base_resnet")
+        assert res["best_action"]["cards"] in legal_actions(state.hand, state.last_move)
+
+    warnings = [r for r in caplog.records if "endgame solver unavailable" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize("cap", [None, 1, 6, 8, 100])
+@pytest.mark.parametrize("multipliers", [(1, 1, 1), (2, 2, 2), (2, 1, 4)])
+@pytest.mark.parametrize("landlord_wins", [True, False])
+@pytest.mark.parametrize("spring", [True, False])
+def test_endgame_score_matches_classic_terminal_score(
+    cap: int | None, multipliers: tuple[int, int, int], landlord_wins: bool, spring: bool
+) -> None:
+    """Solver scores must agree with the reference scoring, including doubling and the cap."""
+    mults = dict(zip(("landlord", "landlord_down", "landlord_up"), multipliers))
+    winner = "landlord" if landlord_wins else "landlord_down"
+    landlord_moves, peasant_moves = (1, 0) if spring else (3, 2)
+    # The winner is on turn, leads freely, and goes out with their only card.
+    solved = endgame_mod.solve_perfect_endgame(
+        hands={"landlord": [3], "landlord_down": [4], "landlord_up": [5]},
+        current_pos=winner,
+        last_move=[],
+        last_move_pos=None,
+        bomb_count=2,
+        landlord_moves=landlord_moves,
+        peasant_moves=peasant_moves,
+        base_score=3,
+        max_multiplier=cap,
+    )
+    expected = classic_terminal_score(
+        winner=winner,
+        bomb_count=2,
+        landlord_moves=landlord_moves + int(landlord_wins),
+        peasant_moves=peasant_moves + int(not landlord_wins),
+        base_score=3,
+        multipliers=mults,
+        max_multiplier=cap,
+    )
+    for pos in mults:
+        state = GameState(
+            position=pos, hand=[3], base_score=3, multipliers=mults, max_multiplier=cap
+        )
+        got = search_mod._endgame_landlord_score_to_player_score(solved.landlord_score, state)
+        assert got == expected[pos]
+
+
+def test_search_play_endgame_respects_cap_with_doubling(registry: ModelRegistry) -> None:
+    state = _make_endgame_state()
+    state.bomb_count = 2
+    state.multipliers = {"landlord": 2, "landlord_down": 2, "landlord_up": 2}
+    state.max_multiplier = 8
+
+    res = search_play(state, registry, budget_sec=2.0, workers=4, seed=99)
+
+    assert res["strategy_used"] == "endgame_exact"
+    # Every outcome is already at the cap: +/-8 per farmer, so +/-16 for the landlord.
+    for cand in res["candidates"]:
+        assert cand["search_adp"] == pytest.approx(16 * (2 * cand["search_wp"] - 1), abs=0.01)
 
 
 # ---------------------------------------------------------------------------

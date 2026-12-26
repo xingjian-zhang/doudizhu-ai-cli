@@ -293,6 +293,29 @@ def test_fancy_win_rate_delta_bar_and_sparkline():
     assert sess.handle_line("wp off")[0] == ["OK wp=off"]
 
 
+@pytest.mark.parametrize("line", ["Q pass", "q pass", "Q"])
+def test_single_queen_is_a_move_not_quit(line: str) -> None:
+    sess = InteractiveSession(registry=ModelRegistry(), play_fn=_deterministic_play_fn)
+    sess.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    sess.handle_line("me 3")
+
+    out, should_exit = sess.handle_line(line)
+
+    assert not should_exit
+    assert not out[0].startswith("ERR"), out
+    assert sess._state is not None
+    assert sess._state.played_cards["landlord_down"] == [12]
+    assert sess._state.cards_left["landlord_down"] == 16
+
+
+def test_quit_commands() -> None:
+    sess = InteractiveSession(registry=ModelRegistry(), play_fn=_deterministic_play_fn)
+    assert sess.handle_line("q") == (["BYE"], True)  # no active game
+    sess.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    assert sess.handle_line("quit") == (["BYE"], True)
+    assert sess.handle_line("exit") == (["BYE"], True)
+
+
 def test_real_subprocess_interactive_end_to_end():
     """End-to-end subprocess test against real DouZero_ResNet weights (`--budget 0`)."""
     script = "\n".join(
