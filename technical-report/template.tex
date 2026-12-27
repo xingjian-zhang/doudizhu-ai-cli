@@ -112,27 +112,29 @@ The farmers win together but cannot show each other their cards, so the game mix
 \begin{tikzpicture}[
   outcome/.style={box, minimum width=23mm, minimum height=8mm, inner xsep=0mm},
   win/.style={outcome, fill=policycolor, text=white}, lose/.style={outcome, fill=searchcolor}]
-\node[anchor=west] at (0,0.85) {what the farmer sees};
-\node[anchor=west] at (0,0) {own hand};
-\node[card] at (2.35,0) {3}; \node[card] at (2.90,0) {3}; \node[card] at (3.45,0) {BJ};
-\node[anchor=west] at (0,-0.85) {landlord};
-\node[hidden] at (2.35,-0.85) {}; \node[hidden] at (2.90,-0.85) {};
-\node[anchor=west] at (0,-1.70) {other farmer};
-\node[hidden] at (2.35,-1.70) {}; \node[hidden] at (2.90,-1.70) {};
-\node at (6.70,0.85) {landlord}; \node at (8.75,0.85) {other farmer};
-\node at (11.15,0.85) {lead 3}; \node at (13.65,0.85) {lead 3 3};
-\node[anchor=west] at (4.75,0) {deal A}; \node[anchor=west] at (4.75,-1.70) {deal B};
-\node[card] at (6.42,0) {K}; \node[card] at (6.97,0) {K};
-\node[card] at (8.47,0) {9}; \node[card] at (9.02,0) {RJ};
-\node[card] at (6.42,-1.70) {9}; \node[card] at (6.97,-1.70) {RJ};
-\node[card] at (8.47,-1.70) {K}; \node[card] at (9.02,-1.70) {K};
-\node[win] at (11.15,0) {farmers win}; \node[lose] at (13.65,0) {farmers lose};
-\node[lose] at (11.15,-1.70) {farmers lose}; \node[win] at (13.65,-1.70) {farmers win};
-\draw[thin] (3.95,-0.85) -- (4.30,-0.85);
-\draw[arr] (4.30,-0.85) |- (4.75,0);
-\draw[arr] (4.30,-0.85) |- (4.75,-1.70);
+\node[anchor=west] at (0,1.15) {what the farmer knows};
+\node[anchor=west] at (0,0.35) {own hand};
+\node[card] at (2.35,0.35) {3}; \node[card] at (2.90,0.35) {3}; \node[card] at (3.45,0.35) {BJ};
+\node[anchor=west] at (0,-0.45) {unseen cards};
+\node[card] at (2.35,-0.45) {K}; \node[card] at (2.90,-0.45) {K}; \node[card] at (3.45,-0.45) {9}; \node[card] at (4.00,-0.45) {RJ};
+\node[anchor=west] at (0,-1.25) {landlord};
+\node[hidden] at (2.35,-1.25) {}; \node[hidden] at (2.90,-1.25) {};
+\node[anchor=west] at (0,-2.05) {other farmer};
+\node[hidden] at (2.35,-2.05) {}; \node[hidden] at (2.90,-2.05) {};
+\node at (7.05,1.15) {landlord}; \node at (9.00,1.15) {other farmer};
+\node at (11.30,1.15) {lead 3}; \node at (13.75,1.15) {lead 3 3};
+\node[anchor=west] at (5.20,-0.05) {deal A}; \node[anchor=west] at (5.20,-1.65) {deal B};
+\node[card] at (6.77,-0.05) {K}; \node[card] at (7.32,-0.05) {K};
+\node[card] at (8.72,-0.05) {9}; \node[card] at (9.27,-0.05) {RJ};
+\node[card] at (6.77,-1.65) {9}; \node[card] at (7.32,-1.65) {RJ};
+\node[card] at (8.72,-1.65) {K}; \node[card] at (9.27,-1.65) {K};
+\node[win] at (11.30,-0.05) {farmers win}; \node[lose] at (13.75,-0.05) {farmers lose};
+\node[lose] at (11.30,-1.65) {farmers lose}; \node[win] at (13.75,-1.65) {farmers win};
+\draw[thin] (4.45,-0.85) -- (4.80,-0.85);
+\draw[arr] (4.80,-0.85) |- (5.20,-0.05);
+\draw[arr] (4.80,-0.85) |- (5.20,-1.65);
 \end{tikzpicture}
-\caption{The best move can depend entirely on cards that the player cannot see. A farmer to lead holds two threes and the black joker (BJ), and the other two players hold two cards each. Deals A and B look the same to this farmer, but the lead that wins in one loses in the other. RJ is the red joker, the highest single card. The outcomes assume best play by everyone with all cards visible and were checked with our exact solver. Leading the black joker gives the same results as leading one three.}
+\caption{The best move can depend entirely on cards that the player cannot see. A farmer to lead holds two threes and the black joker (BJ), and the other two players hold two cards each. The farmer knows which four cards are unseen but not who holds them. Deals A and B are two of the four possible splits and look the same to this farmer, but the lead that wins in one loses in the other. RJ is the red joker, the highest single card. The outcomes assume best play by everyone with all cards visible and were checked with our exact solver. Leading the black joker gives the same results as leading one three.}
 \label{fig:deals}
 \end{figure}
 
@@ -308,7 +310,7 @@ The landlord's unplayed public cards are fixed in the landlord's hand.
 \legend{random dealing, belief network}
 \end{axis}
 \end{tikzpicture}
-\caption{What the play history reveals. The vertical axis is $-\log_2 p$ of the true hidden hands, so one bit less means that the true hands are twice as probable. The gap between the lines is the information gain. Before the first play there is no history, and the network does no better than random dealing. As cards are played, both lines fall because fewer cards are hidden, and the network pulls ahead because it learns from the plays. The figure shows the landlord's view, averaged over 100 deals played by the base policy; games that end earlier drop out, and 73 remain at the last point.}
+\caption{What the play history reveals. The vertical axis is $-\log_2 p$ of the true hidden hands, so one bit less means that the true hands are twice as probable. The gap between the lines is the information gain. Before the first play there is no history, and the network does no better than random dealing. Both start near 19 bits, below the 21 bits of Section~\ref{sec:hard}, because random dealing makes some splits more likely than others. As cards are played, both lines fall because fewer cards are hidden, and the network pulls ahead because it learns from the plays. The figure shows the landlord's view, averaged over 100 deals played by the base policy; games that end earlier drop out, and 73 remain at the last point.}
 \label{fig:bits}
 \end{figure}
 
