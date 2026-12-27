@@ -8,6 +8,7 @@
 \usepackage{amsfonts}
 \usepackage{booktabs}
 \usepackage{array}
+\newcolumntype{x}[1]{>{\centering\arraybackslash}p{#1pt}}
 \usepackage{caption}
 \usepackage{graphicx}
 \usepackage{microtype}
@@ -15,16 +16,25 @@
 \usepackage{xspace}
 \usepackage{xcolor}
 \usepackage{pgfplots}
-\pgfplotsset{compat=1.18}
-\usetikzlibrary{arrows.meta,positioning}
+\pgfplotsset{compat=1.18, every axis/.append style={/pgf/number format/assume math mode=true}}
+\usetikzlibrary{arrows.meta,positioning,calc}
 \usepackage{url}
 \def\UrlBreaks{\do\/\do-}
 \usepackage[breaklinks=true,colorlinks,citecolor=citecolor,linkcolor=linkcolor,urlcolor=citecolor]{hyperref}
 \definecolor{citecolor}{HTML}{0071BC}
 \definecolor{linkcolor}{HTML}{ED1C24}
 \definecolor{beliefcolor}{HTML}{483E8C}
+\definecolor{policycolor}{HTML}{1B76D2}
+\definecolor{searchcolor}{HTML}{DC8969}
+\tikzset{
+  every picture/.append style={font=\sffamily\footnotesize},
+  box/.style={draw=black, thin, align=center, minimum height=9mm, inner xsep=2mm},
+  arr/.style={-{Stealth[length=1.8mm]}, thin, black},
+  card/.style={draw=black, thin, fill=white, minimum width=4.6mm, minimum height=6.6mm, inner sep=0.4mm, text height=1.6ex, text depth=0.2ex},
+  hidden/.style={card, fill=black!25}}
 
 \captionsetup{font=footnotesize}
+\captionsetup[table]{skip=6pt}
 \renewcommand{\paragraph}[1]{\vspace{1.25mm}\noindent\textbf{#1}}
 \newcommand{\basepolicy}{DouZero\_ResNet\xspace}
 \newcommand{\tbd}{\textcolor{red}{TBD}}
@@ -97,6 +107,35 @@ Players take turns to beat the previous combination or pass, and the first to em
 Each bomb doubles the score, and so does a win in which the farmers never play or the landlord plays only once.
 The farmers win together but cannot show each other their cards, so the game mixes competition with cooperation under hidden information \citep{zha2021douzero}.
 
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  outcome/.style={box, minimum width=23mm, minimum height=8mm, inner xsep=0mm},
+  win/.style={outcome, fill=policycolor, text=white}, lose/.style={outcome, fill=searchcolor}]
+\node[anchor=west] at (0,0.85) {what the farmer sees};
+\node[anchor=west] at (0,0) {own hand};
+\node[card] at (2.35,0) {3}; \node[card] at (2.90,0) {3}; \node[card] at (3.45,0) {BJ};
+\node[anchor=west] at (0,-0.85) {landlord};
+\node[hidden] at (2.35,-0.85) {}; \node[hidden] at (2.90,-0.85) {};
+\node[anchor=west] at (0,-1.70) {other farmer};
+\node[hidden] at (2.35,-1.70) {}; \node[hidden] at (2.90,-1.70) {};
+\node at (6.70,0.85) {landlord}; \node at (8.75,0.85) {other farmer};
+\node at (11.15,0.85) {lead 3}; \node at (13.65,0.85) {lead 3 3};
+\node[anchor=west] at (4.75,0) {deal A}; \node[anchor=west] at (4.75,-1.70) {deal B};
+\node[card] at (6.42,0) {K}; \node[card] at (6.97,0) {K};
+\node[card] at (8.47,0) {9}; \node[card] at (9.02,0) {RJ};
+\node[card] at (6.42,-1.70) {9}; \node[card] at (6.97,-1.70) {RJ};
+\node[card] at (8.47,-1.70) {K}; \node[card] at (9.02,-1.70) {K};
+\node[win] at (11.15,0) {farmers win}; \node[lose] at (13.65,0) {farmers lose};
+\node[lose] at (11.15,-1.70) {farmers lose}; \node[win] at (13.65,-1.70) {farmers win};
+\draw[thin] (3.95,-0.85) -- (4.30,-0.85);
+\draw[arr] (4.30,-0.85) |- (4.75,0);
+\draw[arr] (4.30,-0.85) |- (4.75,-1.70);
+\end{tikzpicture}
+\caption{The best move can depend entirely on cards that the player cannot see. A farmer to lead holds two threes and the black joker (BJ), and the other two players hold two cards each. Deals A and B look the same to this farmer, but the lead that wins in one loses in the other. RJ is the red joker, the highest single card. The outcomes assume best play by everyone with all cards visible and were checked with our exact solver. Leading the black joker gives the same results as leading one three.}
+\label{fig:deals}
+\end{figure}
+
 \paragraph{How much is hidden.}
 We count the hidden hands that fit what a player knows before the first play: the player's own cards, the three public cards and the hand sizes.
 Suits do not matter, so we count only ranks.
@@ -105,10 +144,10 @@ Our search evaluates about 110 sampled hands per second.
 It cannot cover this space, so the choice of which hands to sample matters.
 
 \paragraph{Why a wrong guess is costly.}
-Suppose that a farmer holds a pair of twos and must decide whether to spend it.
-If the landlord still has the rocket (both jokers, which beat everything), the pair wins nothing.
-If the other farmer has the rocket, the pair may win the game.
-The visible state is the same in both cases, and only the history of plays tells them apart.
+Figure~\ref{fig:deals} shows an endgame in which a farmer must choose between leading one three and leading both.
+If the landlord holds a pair of kings, leading both lets the landlord win at once.
+If the landlord holds a nine and the red joker, leading one three lets the joker take the lead, and the nine then wins.
+The visible cards are the same in both cases, and only the history of plays can tell them apart.
 A policy network can learn some of this implicitly.
 A search needs it explicitly, because it has to deal concrete cards to the other players before it can simulate anything.
 
@@ -134,7 +173,7 @@ The agent did not play as well as its simulated results had led us to expect.
 \renewcommand{\arraystretch}{1.15}
 \caption{Results against real players. All entries are placeholders until the real games are added. Win rates should be given with 95\% Wilson intervals and scores with standard errors. The script \texttt{research/real\_games.py} prints these rows from the saved games.}
 \label{tab:real}
-\begin{tabular}{llccc}
+\begin{tabular}{llx{70}x{70}x{70}}
 \toprule
 version & role & games & win rate (\%) & score per game \\
 \midrule
@@ -170,22 +209,21 @@ The search plays out every candidate on the same sampled hands and compares the 
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[
-  font=\sffamily\footnotesize,
-  box/.style={draw=black, thin, align=center, minimum height=10mm, inner xsep=2.4mm},
-  arr/.style={-{Stealth[length=1.8mm]}, thin, black}]
-\node[box, fill=black!6] (state) {visible cards\\and play history};
-\node[box, fill=black!6, above right=1.5mm and 7mm of state] (policy) {base policy\\proposes moves};
-\node[box, fill=beliefcolor, text=white, below right=1.5mm and 7mm of state] (belief) {belief network\\samples hidden hands};
-\node[box, fill=black!6, right=48mm of state] (search) {play out each move\\on the same hands};
-\node[box, fill=black!6, right=7mm of search] (guard) {change the move only\\if clearly better};
-\draw[arr] (state.east) -- (policy.west);
-\draw[arr] (state.east) -- (belief.west);
-\draw[arr] (policy.east) -- (search.west);
-\draw[arr] (belief.east) -- (search.west);
+\begin{tikzpicture}
+\node[box, minimum height=12mm] (state) {visible cards\\and play history};
+\node[box, minimum width=39mm, fill=policycolor, text=white, anchor=west] (policy) at ($(state.east)+(9mm,7mm)$) {base policy\\proposes moves};
+\node[box, minimum width=39mm, fill=beliefcolor, text=white, anchor=west] (belief) at ($(state.east)+(9mm,-7mm)$) {belief network\\samples hidden hands};
+\node[box, minimum height=23mm, fill=searchcolor, anchor=west] (search) at ($(state.east)+(55mm,0)$) {search plays out\\every move on\\the same hands};
+\node[box, minimum height=12mm, right=7mm of search] (guard) {change the move only\\if clearly better};
+\coordinate (split) at ($(state.east)+(4mm,0)$);
+\draw[thin] (state.east) -- (split);
+\draw[arr] (split) |- (policy.west);
+\draw[arr] (split) |- (belief.west);
+\draw[arr] (policy.east) -- (policy.east -| search.west);
+\draw[arr] (belief.east) -- (belief.east -| search.west);
 \draw[arr] (search) -- (guard);
 \end{tikzpicture}
-\caption{How the agent chooses a card play. The base policy proposes candidate moves, and the belief network (purple) samples hidden hands that fit the visible cards and the play history. Every candidate is played out on the same sampled hands. The base policy's first choice is kept unless another move is clearly better.}
+\caption{How the agent chooses a card play. The base policy proposes candidate moves, and the belief network samples hidden hands that fit the visible cards and the play history. Every candidate is played out on the same sampled hands. The base policy's first choice is kept unless another move is clearly better.}
 \label{fig:overview}
 \end{figure}
 
@@ -205,9 +243,37 @@ What matters for the jokers is not what matters for the sevens.
 
 \subsection{The Current Belief Network: a Transformer}
 
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\node[box, minimum width=25mm] (plays) at (0,0) {last 32 plays};
+\node[box, minimum width=31mm, fill=policycolor, text=white, right=7mm of plays] (hist) {plays attend\\to plays};
+\node[box, minimum width=25mm] (ranks) at (0,-1.75) {15 ranks, with\\visible counts};
+\node[box, minimum width=31mm, fill=beliefcolor, text=white, right=7mm of ranks] (cross) {ranks attend\\to plays};
+\node[box, minimum width=31mm, fill=beliefcolor, text=white, right=7mm of cross] (self) {ranks attend\\to ranks};
+\node[anchor=west] at (hist.east) {\texttimes{}2};
+\draw[arr] (plays) -- (hist);
+\draw[arr] (hist) -- (cross);
+\draw[arr] (ranks) -- (cross);
+\draw[arr] (cross) -- (self);
+\draw[thin] ($(cross.south west)+(0,-1.2mm)$) -- ++(0,-1mm) -| ($(self.south east)+(0,-1.2mm)$);
+\node[anchor=north] at ($(cross.south)!0.5!(self.south)+(0,-2.4mm)$) {\texttimes{}3};
+\begin{scope}[shift={($(self.east)+(11mm,0)$)}]
+\foreach \x/\t/\n in {0/RJ/a, 0.95/BJ/b, 1.9/2/c, 2.85/A/d, 4.35/3/e}
+  {\node[box, fill=searchcolor, minimum width=6mm, minimum height=9mm, inner xsep=0.5mm] (\n) at (\x,0) {\t};}
+\node (dots) at (3.6,0) {$\cdots$};
+\draw[arr] (a) -- (b); \draw[arr] (b) -- (c); \draw[arr] (c) -- (d);
+\node[align=center] at (2.18,1.05) {deal one rank at a time,\\from high to low};
+\end{scope}
+\draw[arr] (self.east) -- (a.west);
+\end{tikzpicture}
+\caption{The current belief network. Attention among the plays (blue) relates each play to the others. In each of three blocks, every rank then looks up the plays that matter for it and compares itself with the other ranks (purple). A recurrent decoder (orange) decides how many cards of each rank the next player holds, starting with the red joker (RJ) and the black joker (BJ). Each decision depends on the earlier ones, and the remaining cards go to the other player. Small convolutional input layers and a summary of the whole state are omitted.}
+\label{fig:network}
+\end{figure}
+
 These two considerations point to attention \citep{vaswani2017attention}, which can connect any rank to any earlier play.
 The link between ranks and history appears to matter: we rejected an intermediate version that had attention among the ranks but not from ranks to plays.
-The current network keeps small convolutional layers at its input and adds attention on two axes:
+The current network, shown in Figure~\ref{fig:network}, keeps small convolutional layers at its input and adds attention on two axes:
 
 \begin{itemize}
 \item \textbf{History.} Two self-attention layers relate the last 32 plays to one another. Each play carries its cards, its player and the number of cards left at that time.
@@ -224,9 +290,27 @@ p(k \mid s) = \prod_{r} p\left(k_r \mid k_{>r}, s\right),
 p\left(k_r \mid k_{>r}, s\right) \propto h\left(k_r \mid k_{>r}, s\right) \exp\left(\delta_r(k_r)\right),
 \end{equation}
 where $h$ is the probability under random dealing and $\delta_r$ is the network output.
-The network thus learns only how the play history changes the odds of a random deal.
+The network thus learns only how the play history changes the odds of a random deal, and Figure~\ref{fig:bits} shows how much it learns during a game.
 Counts that would break the hand sizes or use a card twice have $h=0$, so every sample is a legal deal.
 The landlord's unplayed public cards are fixed in the landlord's hand.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.72\linewidth, height=5.2cm,
+  xmin=-1, xmax=25, xtick={0,3,...,24}, ymin=0, ymax=20, ytick={0,5,10,15,20},
+  xlabel={plays so far}, ylabel={bits for the true hands},
+  grid=major, grid style={dashed, black!15}, tick align=outside, tick pos=left,
+  legend style={at={(0.03,0.05)}, anchor=south west, draw=none, fill=white, legend cell align=left}]
+\addplot[color=black!65, thick, mark=square*, mark size=1.8pt] coordinates {(0,18.93) (3,17.94) (6,17.10) (9,16.40) (12,15.24) (15,14.28) (18,13.33) (21,11.80) (24,10.52)};
+\addplot[color=beliefcolor, thick, mark=*, mark size=2pt] coordinates {(0,18.91) (3,16.30) (6,14.47) (9,12.61) (12,11.09) (15,9.91) (18,8.38) (21,6.77) (24,5.71)};
+\legend{random dealing, belief network}
+\end{axis}
+\end{tikzpicture}
+\caption{What the play history reveals. The vertical axis is $-\log_2 p$ of the true hidden hands, so one bit less means that the true hands are twice as probable. The gap between the lines is the information gain. Before the first play there is no history, and the network does no better than random dealing. As cards are played, both lines fall because fewer cards are hidden, and the network pulls ahead because it learns from the plays. The figure shows the landlord's view, averaged over 100 deals played by the base policy; games that end earlier drop out, and 73 remain at the last point.}
+\label{fig:bits}
+\end{figure}
 
 The network has 1.4 million parameters and is trained by maximum likelihood on self-play games, where the true hands are known.
 The final network uses 8.8 million states and then a further stage on 6.8 million, all from strong policies of the \basepolicy family.
@@ -235,6 +319,9 @@ The final network uses 8.8 million states and then a further stage on 6.8 millio
 
 The search is perfect information Monte Carlo \citep{ginsberg2001gib,long2010pimc}: sample hidden hands, evaluate each move on every sample, and average.
 Its known weakness is strategy fusion \citep{frank1998search}, since it assumes that a player could act differently in situations that in fact look the same.
+Figure~\ref{fig:deals} is an example.
+Solved one deal at a time, the position is a win for the farmers in both, so an earlier move that leads there looks safe.
+A real farmer has to choose one lead for both deals and wins only one of them.
 We reduce the damage in two ways, but we do not remove it.
 First, playouts use policies that see only their own cards, except that the landlord's search finishes late playouts with an exact solver that sees all cards.
 Second, the base policy's choice stands unless another move has a higher score, no lower win rate and a positive lower confidence bound over at least 24 hands.
@@ -261,24 +348,26 @@ The comparison therefore measures what extra thinking time buys, not strength at
 \centering
 \begin{tikzpicture}
 \begin{axis}[
-  width=0.86\linewidth, height=5.4cm,
-  font=\sffamily\footnotesize,
-  symbolic x coords={v0.0,v1.0,v2.1,v2.2,v2.3,v2.5,v2.6,v2.7,v2.8,v2.9,v2.10},
-  xtick={v0.0,v1.0,v2.1,v2.2,v2.3,v2.5,v2.6,v2.7,v2.8,v2.9,v2.10}, ymin=-0.1, ymax=0.3, ytick={-0.1,0,0.1,0.2,0.3},
+  width=0.92\linewidth, height=5.4cm,
+  xmin=-0.6, xmax=10.6, xtick={0,...,10}, xticklabels={v0.0,v1.0,v2.1,v2.2,v2.3,v2.5,v2.6,v2.7,v2.8,v2.9,v2.10},
+  ymin=-0.1, ymax=0.3, ytick={-0.1,0,0.1,0.2,0.3},
   yticklabel style={/pgf/number format/fixed, /pgf/number format/precision=1},
   ylabel={score vs. base policy}, xlabel={version},
   grid=major, grid style={dashed, black!15}, tick align=outside, tick pos=left,
-  legend style={at={(0.98,0.05)}, anchor=south east, draw=none, fill=white, font=\sffamily\footnotesize, legend cell align=left},
+  extra y ticks={0}, extra y tick labels={}, extra y tick style={grid style={solid, thin, black}, tick style={draw=none}},
+  legend columns=3,
+  legend style={at={(0.5,0.03)}, anchor=south, draw=none, fill=none, /tikz/every even column/.append style={column sep=4mm}},
   error bars/y dir=both, error bars/y explicit]
 \addplot[only marks, mark=*, mark size=2.2pt, color=beliefcolor] coordinates {
- (v1.0,0.1375) +- (0,0.0383) (v2.1,0.1125) +- (0,0.0312) (v2.5,0.1725) +- (0,0.0384) (v2.10,0.1575) +- (0,0.0414)};
-\addplot[only marks, mark=square*, mark size=2pt, color=black!55] coordinates {
- (v0.0,-0.005) +- (0,0.0338) (v2.2,0.1325) +- (0,0.0278) (v2.3,0.1675) +- (0,0.0358) (v2.6,0.19) +- (0,0.0411)
- (v2.7,0.2175) +- (0,0.0383) (v2.8,0.2025) +- (0,0.0385) (v2.9,0.1975) +- (0,0.0365)};
-\legend{new belief network, other changes}
+ (1,0.1375) +- (0,0.0383) (2,0.1125) +- (0,0.0312) (5,0.1725) +- (0,0.0384) (9.88,0.1575) +- (0,0.0414)};
+\addplot[only marks, mark=square*, mark size=2pt, color=black!65] coordinates {
+ (0,-0.005) +- (0,0.0338) (3,0.1325) +- (0,0.0278) (4,0.1675) +- (0,0.0358) (6,0.19) +- (0,0.0411)
+ (7,0.2175) +- (0,0.0383) (8,0.2025) +- (0,0.0385) (9,0.1975) +- (0,0.0365)};
+\addplot[only marks, mark=*, mark size=2.2pt, color=beliefcolor, mark options={fill=white}] coordinates {(10.12,0.225) +- (0,0.0450)};
+\legend{new belief network, other changes, second run of v2.10}
 \end{axis}
 \end{tikzpicture}
-\caption{Score of each accepted version against the base policy on the same 200 deals, with one standard error. For v2.10 we show the first of two runs; the second scored $+0.225 \pm 0.045$. Versions v2.0 and v2.4 changed only bidding and doubling and are omitted. The first learned belief network brought the largest step. Later differences between neighboring versions are mostly within noise.}
+\caption{Score of each accepted version against the base policy on the same 200 deals, with one standard error. Versions v2.0 and v2.4 changed only bidding and doubling and are omitted. The first learned belief network brought the largest step. Later differences between neighboring versions are mostly within noise.}
 \label{fig:progress}
 \end{figure}
 
@@ -294,9 +383,9 @@ This agrees with our view that the hidden cards are the main obstacle, although 
 \centering
 \footnotesize
 \renewcommand{\arraystretch}{1.15}
-\caption{Belief networks and the agents that used them. Information gain is the average number of bits per state by which the network improves on random dealing. The first network was measured on a different validation set, marked $^\dagger$. Scores are points per farmer per game $\pm$ standard error. For v2.10 we show the first of two runs against the base policy; the second scored $+0.225 \pm 0.045$. Other parts of the agent also changed between rows, so the score columns do not isolate the belief network.}
+\caption{Belief networks and the agents that used them. Information gain is the average number of bits per state by which the network improves on random dealing. The first network was measured on a different validation set, marked $^\dagger$. Scores are points per farmer per game $\pm$ standard error. The agent v2.10 played the 200 deals twice with different seeds. Other parts of the agent also changed between rows, so the score columns do not isolate the belief network.}
 \label{tab:belief}
-\begin{tabular}{llccc}
+\begin{tabular}{llx{83}x{83}x{83}}
 \toprule
 version & belief model & information gain & score vs.\ base policy & score vs.\ first engine \\
  & & (bits per state) & (200 deals) & (100 deals) \\
@@ -306,11 +395,14 @@ v1.0 & residual convolutions & $2.10^\dagger$ & $+0.138 \pm 0.038$ & $+0.130 \pm
 v2.1 & residual convolutions, rank by rank & 3.75 & $+0.113 \pm 0.031$ & $+0.105 \pm 0.088$ \\
 v2.5 & Transformer & 4.06 & $+0.173 \pm 0.038$ & $+0.305 \pm 0.081$ \\
 v2.10 & deeper Transformer, more data & 4.44 & $+0.158 \pm 0.041$ & $+0.105 \pm 0.092$ \\
+ & \quad second run & & $+0.225 \pm 0.045$ & -- \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \paragraph{The Transformer guesses better.}
+We measure a belief network by its information gain: how many bits it saves, compared with random dealing, in naming the true hidden hands.
+The gap in Figure~\ref{fig:bits} is this gain for one kind of player, the landlord.
 Table~\ref{tab:belief} lists the main belief networks.
 Replacing the convolutional network with the first Transformer raised the information gain from 3.75 to 4.06 bits per state, although the new network was 23\% smaller.
 The final network reaches 4.44 bits.
