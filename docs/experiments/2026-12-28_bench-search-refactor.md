@@ -60,7 +60,7 @@ Run inside a CPU allocation with four cores and 8 GiB of memory. Use the reposit
 make -C cpp
 .venv/bin/python -m pytest -q -rs
 mkdir -p build/ref19
-git archive 2cc2fe4 doudizhu_ai | tar -x -C build/ref19
+git archive 2cc2fe4 doudizhu_ai research/eval_suite.py | tar -x -C build/ref19
 ln -s "$PWD/weights" build/ref19/weights
 ln -s "$PWD/cpp" build/ref19/cpp
 for variant in ref19 current current ref19; do
