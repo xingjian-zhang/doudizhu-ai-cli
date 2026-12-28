@@ -38,3 +38,15 @@ def test_outcome_cache_covers_deals_in_order_and_model(tmp_path, monkeypatch):
     monkeypatch.setattr(bids, "resnet_hashes", lambda r: {"landlord": "B"})
     with pytest.raises(ValueError, match="mismatched"):
         bids.build_or_load_outcome_cache(deals, path, 1)
+
+
+def test_report_keeps_paired_errors_with_their_own_runs(tmp_path):
+    from research.render_artifact import render
+
+    report = tmp_path / "report.html"
+    render(Path("research/ledger.json"), report)
+    html = report.read_text()
+    assert "+0.1575 ± 0.0414" in html
+    assert "+0.2250 ± 0.0447" in html
+    assert "+0.19125" in html
+    assert "+0.191 ± 0.041" not in html
