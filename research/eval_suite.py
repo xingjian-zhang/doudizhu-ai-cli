@@ -93,6 +93,11 @@ def _run_agent_move(
 
 
 def _play_pair_task(task: dict[str, Any]) -> dict[str, Any]:
+    return play_pair(task, _run_agent_move)
+
+
+def play_pair(task: dict[str, Any], run_move) -> dict[str, Any]:
+    """Swap sides, replay the same deal and record changes from the raw ResNet leader."""
     idx = task["idx"]
     is_endgame = task["is_endgame"]
     base_game = (
@@ -132,7 +137,7 @@ def _play_pair_task(task: dict[str, Any]) -> dict[str, Any]:
             )
             agent = cand_agent if is_cand_turn else opp_agent
             move_seed = rng.randint(0, 2**31 - 1)
-            chosen, res = _run_agent_move(agent, state, budget_sec, top_k, move_seed)
+            chosen, res = run_move(agent, state, budget_sec, top_k, move_seed)
             if is_cand_turn and res is not None:
                 telemetry["total_turns"] += 1
                 strat = res.get("strategy_used", "")

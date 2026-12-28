@@ -29,6 +29,7 @@ import time
 from typing import Any, Callable, Iterator
 
 from doudizhu_ai.belief import (
+    BeliefConfig,
     POSITIONS,
     sample_bidding_worlds,
     sample_determinizations,
@@ -600,7 +601,7 @@ def _eval_play_world_batch(
         )
     else:
         # Default "adp" rollout:
-        #   - Plies 0..2: exact Shared-State FastResnet (Student Top-8 pre-filter ONLY on >8-move leads)
+        #   - Plies 0..2: exact Shared-State FastResnet (Student Top-8 pre-filter when more than 8 moves are legal)
         #   - Plies 3+: Dual-Teacher Classic-ADP Student (+ batched C++ endgame leaf <=16 on Landlord).
         eff_policy = "hybrid_student_top8" if reg.has_student() else "hybrid"
 
@@ -924,6 +925,7 @@ class _PlaySearch:
     rollout_policy: str
     nodes_searched: int = 0
     belief: dict[str, Any] = field(default_factory=dict)
+    belief_config: BeliefConfig | None = None
 
     def candidate(
         self, cards: list[int], prior: float, adp: float, wp: float | None,
@@ -988,7 +990,7 @@ class _PlaySearch:
         priors: list[float], prior_weight: float, max_worlds: int, exact_only: bool,
     ) -> list[list[float]]:
         state = self.state
-        worlds, self.belief = sample_determinizations(state, max_worlds, rng=self.rng, stratified=True)
+        worlds, self.belief = sample_determinizations(state, max_worlds, rng=self.rng, config=self.belief_config, stratified=True)
         keys = [tuple(action) for action in actions]
         rows: list[list[float]] = []
         attempted = 0
@@ -1123,11 +1125,11 @@ class _PlaySearch:
 
         payload = _play_payload(self.state, solve_leaves=False)
         differences: list[float] = []
-        worlds, _ = sample_determinizations(self.state, 48, rng=self.rng)
+        worlds, _ = sample_determinizations(self.state, 48, rng=self.rng, config=self.belief_config)
         cursor = 0
         while time.perf_counter() < end and len(differences) < 160:
             if cursor + 16 > len(worlds):
-                worlds, _ = sample_determinizations(self.state, 48, rng=self.rng)
+                worlds, _ = sample_determinizations(self.state, 48, rng=self.rng, config=self.belief_config)
                 cursor = 0
             batch = _eval_play_world_batch(
                 payload, worlds[cursor:cursor + 16], [incumbent, alternative],
@@ -1175,7 +1177,7 @@ class _PlaySearch:
         )
         deadline = self.deadline if pool is None else self.deadline - _POOL_DEADLINE_MARGIN_SEC
         batch_size = max(workers * 8, 32)
-        worlds, self.belief = sample_determinizations(state, batch_size, rng=self.rng)
+        worlds, self.belief = sample_determinizations(state, batch_size, rng=self.rng, config=self.belief_config)
         cursor = 0
         active = moves
         sim_rate: float | None = None
@@ -1194,7 +1196,7 @@ class _PlaySearch:
             else:
                 size = 1
             if cursor + size > len(worlds):
-                worlds, _ = sample_determinizations(state, max(batch_size, size * 2), rng=self.rng)
+                worlds, _ = sample_determinizations(state, max(batch_size, size * 2), rng=self.rng, config=self.belief_config)
                 cursor = 0
             cursor += size
             return worlds[cursor - size:cursor]
@@ -1319,6 +1321,8 @@ def search_play(
     mode: str = "auto",
     rollout_policy: str = "adp",
     seed: int | None = None,
+    *,
+    belief_config: BeliefConfig | None = None,
 ) -> dict[str, Any]:
     """Test-time search for the best card-playing action in `state`.
 
@@ -1361,7 +1365,7 @@ def search_play(
     search = _PlaySearch(
         state=state, registry=registry, scored=scored, resnet_scores=resnet_scores,
         root_stats=root_stats, started=t0, deadline=deadline, rng=rng, workers=workers,
-        rollout_policy=rollout_policy,
+        rollout_policy=rollout_policy, belief_config=belief_config,
     )
     if mode == "fast" or budget_sec <= 0.05:
         # Fast responses report search_adp in the original network units.

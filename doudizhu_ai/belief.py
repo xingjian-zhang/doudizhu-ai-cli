@@ -14,6 +14,7 @@ Implements:
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 import math
 import os
 import random
@@ -334,11 +335,33 @@ def _systematic_resample_indices(
     return indices, ess_ratio
 
 
+@dataclass(frozen=True)
+class BeliefConfig:
+    """An explicit sampler for paired evaluations. Never changes process defaults."""
+
+    net: Any
+    temperature: float | None = None
+    stratified: bool = False
+
+
+def _temperature(net: Any, config: BeliefConfig | None) -> float:
+    if config is not None:
+        return float(net.temperature if config.temperature is None else config.temperature)
+    raw = os.environ.get("DOUDIZHU_BELIEF_TEMP")
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            print(f"Invalid DOUDIZHU_BELIEF_TEMP={raw!r}, using checkpoint default.", file=sys.stderr)
+    return float(net.temperature)
+
+
 def sample_determinizations(
     state: GameState,
     n: int,
     rng: random.Random | None = None,
     stratified: bool | None = None,
+    config: BeliefConfig | None = None,
 ) -> tuple[list[dict[str, list[int]]], dict[str, Any]]:
     """Sample `n` valid full-information worlds consistent with `state`.
 
@@ -436,7 +459,9 @@ def sample_determinizations(
         get_default_belief_net,
     )
 
-    neural_net = get_default_belief_net()
+    neural_net = config.net if config is not None else get_default_belief_net()
+    if config is not None and stratified is None:
+        stratified = config.stratified
     if neural_net is not None:
         canon = extract_canonical_state_np(state)
         # If caller supplied a truncated synthetic action_seq snippet (<32 entries yet missing
@@ -459,18 +484,7 @@ def sample_determinizations(
         cyc_need1 = need1 if cyc_p1 == p1 else need0
         # Ensure exact alignment with the locked_landlord calculation above
         if int(free_pool_np.sum()) == len(pool) and cyc_need0 > 0 and cyc_need1 > 0:
-            temp_env = os.environ.get("DOUDIZHU_BELIEF_TEMP")
-            if temp_env:
-                try:
-                    temp = float(temp_env)
-                except ValueError:
-                    print(
-                        f"Warning: invalid DOUDIZHU_BELIEF_TEMP={temp_env!r}; using checkpoint default.",
-                        file=sys.stderr,
-                    )
-                    temp = float(neural_net.temperature)
-            else:
-                temp = float(neural_net.temperature)
+            temp = _temperature(neural_net, config)
 
             # Optional Landlord bid prior as additive (15, 5) log-potential
             bid_bias: np.ndarray | None = None
