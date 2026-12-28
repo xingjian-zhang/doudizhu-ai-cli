@@ -30,6 +30,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from research.shards import plan_shards, record_shard
+
 from doudizhu_ai.cards import FULL_DECK
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.rollout import (
@@ -42,6 +44,10 @@ from doudizhu_ai.rollout import (
 )
 
 _REG: ModelRegistry | None = None
+
+
+def _shard_seed(shard_id: int) -> int:
+    return 20260500 + shard_id * 7919
 
 
 def _init_worker() -> None:
@@ -83,7 +89,7 @@ def _random_batch_deals(batch_size: int, rng: np.random.Generator) -> tuple[list
 def _run_shard(args: tuple[int, int, int, str, float, float]) -> dict[str, int]:
     shard_id, num_games, batch_size, out_dir_str, belief_sample_prob, distill_sample_prob = args
     assert _REG is not None
-    rng = np.random.default_rng(20260500 + shard_id * 7919)
+    rng = np.random.default_rng(_shard_seed(shard_id))
     out_dir = Path(out_dir_str)
 
     # Belief accumulators
@@ -338,6 +344,7 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--belief-prob", type=float, default=0.30)
     parser.add_argument("--distill-prob", type=float, default=0.25)
+    parser.add_argument("--shards", type=int, help="Logical shards, independent of --procs (default: one per worker)")
     parser.add_argument("--shard-offset", type=int, default=0)
     args = parser.parse_args()
 
@@ -345,22 +352,25 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     t0 = time.perf_counter()
-    per_worker = max(1, args.games // args.procs)
+    plan = plan_shards(args, args.games, ('distill', 'bid', 'belief'))
+    targets = dict(plan)
     tasks = [
-        (args.shard_offset + i, per_worker, args.batch_size, str(out_dir), args.belief_prob, args.distill_prob)
-        for i in range(args.procs)
+        (index, size, args.batch_size, str(out_dir), args.belief_prob, args.distill_prob)
+        for index, size in plan
     ]
 
     ctx = mp.get_context("spawn")
-    with ctx.Pool(processes=args.procs, initializer=_init_worker) as pool:
+    with ctx.Pool(processes=min(args.procs, len(tasks)), initializer=_init_worker) as pool:
         total_g = total_b = total_d = 0
         for done_i, res in enumerate(pool.imap_unordered(_run_shard, tasks), 1):
+            index = res["shard"]
+            record_shard(args, __file__, res, targets[index], _shard_seed(index))
             total_g += res["games"]
             total_b += res["belief_samples"]
             total_d += res["distill_states"]
             el = time.perf_counter() - t0
             print(
-                f"[{done_i}/{args.procs}] shard {res['shard']}: "
+                f"[{done_i}/{len(tasks)}] shard {res['shard']}: "
                 f"cum games={total_g:,}, belief={total_b:,}, distill={total_d:,} ({el:.1f}s)",
                 flush=True,
             )

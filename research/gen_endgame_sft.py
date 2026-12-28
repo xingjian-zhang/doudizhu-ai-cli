@@ -33,6 +33,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from research.shards import plan_shards, record_shard
+
 from doudizhu_ai.belief import sample_determinizations
 from doudizhu_ai.cards import legal_actions
 from doudizhu_ai.endgame import solve_perfect_endgame
@@ -42,6 +44,10 @@ from doudizhu_ai.state import POSITIONS
 from doudizhu_ai.simulation import choose_resnet_action, game_from_deal, random_deal
 
 _REG: ModelRegistry | None = None
+
+
+def _shard_seed(shard_id: int) -> int:
+    return 20269000 + shard_id * 31337
 
 
 def _init_worker() -> None:
@@ -58,7 +64,7 @@ def _init_worker() -> None:
 def _run_shard(args: tuple[int, int, int, int, str, str, int]) -> dict[str, int]:
     shard_id, target_states, worlds_per_state, top_k, out_dir_str, seat_filter, max_total_left = args
     assert _REG is not None
-    rng = random.Random(20269000 + shard_id * 31337)
+    rng = random.Random(_shard_seed(shard_id))
     out_dir = Path(out_dir_str)
 
     s_seat: list[int] = []
@@ -78,7 +84,7 @@ def _run_shard(args: tuple[int, int, int, int, str, str, int]) -> dict[str, int]
         g = game_from_deal(random_deal(rng))
         sampled_this_game = 0
 
-        while True:
+        while collected < target_states:
             total_left = sum(len(g.hands[p]) for p in POSITIONS)
             state = g.to_state()
             actions = legal_actions(state.hand, state.last_move)
@@ -205,31 +211,37 @@ def main() -> int:
     parser.add_argument("--worlds", type=int, default=24)
     parser.add_argument("--top-k", type=int, default=6)
     parser.add_argument("--procs", type=int, default=36)
+    parser.add_argument("--shards", type=int, help="Logical shards, independent of --procs (default: one per worker)")
     parser.add_argument("--shard-offset", type=int, default=0)
     parser.add_argument("--seat-filter", default="all", choices=["all", "landlord", "landlord_down", "landlord_up"])
     parser.add_argument("--max-total-left", type=int, default=18)
     args = parser.parse_args()
+    if args.worlds < 8:
+        parser.error("--worlds must be >= 8 to meet the minimum number of solved worlds")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
-    per_w = max(1, args.states // args.procs)
+    plan = plan_shards(args, args.states, ('eg_sft',))
+    targets = dict(plan)
     tasks = [
-        (args.shard_offset + i, per_w, args.worlds, args.top_k, str(out_dir), args.seat_filter, args.max_total_left)
-        for i in range(args.procs)
+        (index, size, args.worlds, args.top_k, str(out_dir), args.seat_filter, args.max_total_left)
+        for index, size in plan
     ]
 
     ctx = mp.get_context("spawn")
-    with ctx.Pool(processes=args.procs, initializer=_init_worker) as pool:
+    with ctx.Pool(processes=min(args.procs, len(tasks)), initializer=_init_worker) as pool:
         tot_s = tot_g = tot_ov = 0
         for done_i, r in enumerate(pool.imap_unordered(_run_shard, tasks), 1):
+            index = r["shard"]
+            record_shard(args, __file__, r, targets[index], _shard_seed(index))
             tot_s += r["states"]
             tot_g += r["games"]
             tot_ov += r["overrides"]
             el = time.perf_counter() - t0
-            if done_i % 6 == 0 or done_i == args.procs:
+            if done_i % 6 == 0 or done_i == len(tasks):
                 print(
-                    f"[{done_i}/{args.procs}] shard {r['shard']}: states={tot_s:,}, "
+                    f"[{done_i}/{len(tasks)}] shard {r['shard']}: states={tot_s:,}, "
                     f"games={tot_g:,}, overrides={tot_ov:,} ({100*tot_ov/max(1,tot_s):.1f}%) ({el:.1f}s)",
                     flush=True,
                 )

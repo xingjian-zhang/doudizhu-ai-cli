@@ -126,6 +126,8 @@ def read_outcomes(path: Path, identity: dict[str, Any], count: int) -> dict[tupl
         raise ValueError(f"Legacy or mismatched outcome cache {path}. Choose a fresh --cache path.")
     outcomes = {}
     for deal, seat, winner, bombs, landlord, farmers in data["rows"]:
+        if type(deal) is not int or type(seat) is not int:
+            raise ValueError("Invalid outcome indices")
         key = (deal, seat)
         if key in outcomes or not (0 <= deal < count and 0 <= seat < 3):
             raise ValueError(f"Duplicate or invalid outcome key {key}")

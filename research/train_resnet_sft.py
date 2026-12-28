@@ -29,6 +29,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from research.shards import record_split
+
 from doudizhu_ai.models import (
     _RESNET_FARMER_X,
     _RESNET_LANDLORD_X,
@@ -385,7 +387,10 @@ def main() -> int:
     parser.add_argument("--w-sp", type=float, default=0.05)
     parser.add_argument("--tau", type=float, default=0.015)
     parser.add_argument("--min-anc-top1", type=float, default=0.92)
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     seat_id = POSITIONS.index(args.seat)
@@ -394,6 +399,14 @@ def main() -> int:
 
     eg_shards = sorted(glob.glob(os.path.join(args.eg_dir, "eg_sft_shard_*.npz")))
     anc_shards = sorted(glob.glob(os.path.join(args.anchor_dir, "distill_shard_*.npz")))
+    reg = ModelRegistry(resnet_sft_dir="off")
+    source = reg.resnet_path(args.seat)
+    destination = Path(args.out_dir) / f"{args.seat}.ckpt"
+    if destination.exists() or destination.resolve() == source.resolve():
+        raise FileExistsError(f"Choose a fresh SFT destination, found {destination}")
+    record_split(args, inputs={"resnet": source},
+                 endgame_train=eg_shards[:-4], endgame_validation=eg_shards[-4:],
+                 anchor_train=anc_shards[:-4], anchor_validation=anc_shards[-4:])
     eg_tr = EndgameSftDataset(eg_shards[:-4], seat_id)
     eg_va = EndgameSftDataset(eg_shards[-4:], seat_id)
     anc_tr = MidgameAnchorDataset(anc_shards[:-4], seat_id, max_states=60000)
@@ -404,7 +417,6 @@ def main() -> int:
         flush=True,
     )
 
-    reg = ModelRegistry()
     model = reg.load_resnet()[args.seat].to(device)
     orig_model = copy.deepcopy(model).eval()
     for p in orig_model.parameters():
@@ -428,13 +440,13 @@ def main() -> int:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    ckpt_path = out_dir / f"{args.seat}.ckpt"
+    ckpt_path = destination
     best_reg = base_m["eg_regret"]
     best_m = dict(base_m, epoch=0)
     # Initialize output checkpoint with base weights so checkpoint always exists
     torch.save({k: v.detach().cpu() for k, v in model.state_dict().items()}, str(ckpt_path))
 
-    rng = np.random.default_rng(42 + seat_id)
+    rng = np.random.default_rng(args.seed + seat_id)
     t0 = time.perf_counter()
 
     for ep in range(1, args.epochs + 1):

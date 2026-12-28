@@ -25,6 +25,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from research.shards import record_split
+
 from doudizhu_ai.rollout_student import (
     STUDENT_ACTION_DIM,
     STUDENT_GLOBAL_DIM,
@@ -516,6 +518,8 @@ def main() -> int:
         raise RuntimeError(f"Found only {len(shards)} shards in {args.data_dir}")
     train_shards = shards[:-args.val_shards]
     val_shards = shards[-args.val_shards:]
+    record_split(args, train=train_shards, validation=val_shards,
+                 inputs={"student": Path(args.init_ckpt)} if args.init_ckpt else None)
     print(
         f"Seat={args.seat} (id={seat_id}, use_bottom={args.use_bottom}): "
         f"{len(train_shards)} train shards, {len(val_shards)} val shards",

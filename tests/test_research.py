@@ -65,3 +65,40 @@ def test_frozen_endgames_replay_exactly():
             assert cards in legal_actions(game.hands[pos], game.last_move)
             assert game.step(cards) is None
         assert game == final
+
+
+def test_shard_plan_exact_and_stable(tmp_path):
+    from argparse import Namespace
+    from research.shards import plan_shards, shard_sizes
+
+    assert shard_sizes(10, 3, 8) == [(8, 4), (9, 3), (10, 3)]
+    assert shard_sizes(2, 4) == [(0, 1), (1, 1)]
+    args = Namespace(out_dir=tmp_path, procs=1, shards=3, shard_offset=0)
+    first = plan_shards(args, 10, ("bid",))
+    args.procs = 2
+    assert first == plan_shards(args, 10, ("bid",))
+    (tmp_path / "bid_shard_002.npz").touch()
+    with pytest.raises(FileExistsError):
+        plan_shards(args, 10, ("bid",))
+
+
+def test_training_split_rejects_overlap_and_drift(tmp_path):
+    from argparse import Namespace
+    from research.shards import record_split
+
+    args = Namespace(out_dir=str(tmp_path), val_shards=1)
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"train")
+    b.write_bytes(b"train")
+    groups = dict(train=[str(a)], validation=[str(b)])
+    with pytest.raises(ValueError, match="Duplicate"):
+        record_split(args, **groups)
+    b.write_bytes(b"validation")
+    record_split(args, **groups)
+    record_split(args, **groups)
+    b.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="differs"):
+        record_split(args, **groups)
+    args.val_shards = 0
+    with pytest.raises(ValueError, match="positive"):
+        record_split(args, **groups)
