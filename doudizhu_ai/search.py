@@ -508,6 +508,23 @@ def _preload_rollouts(registry: ModelRegistry) -> None:
             registry.load_student()
 
 
+def _world_supplier(initial: list, sample: Callable[[int], list]) -> Callable[[int], list]:
+    """Keep each task within a single sample batch, preserving the sampler's RNG sequence."""
+    worlds = initial
+    cursor = 0
+    batch_size = len(worlds)
+
+    def take(size: int) -> list:
+        nonlocal worlds, cursor
+        if cursor + size > len(worlds):
+            worlds = sample(max(batch_size, size * 2))
+            cursor = 0
+        cursor += size
+        return worlds[cursor - size:cursor]
+
+    return take
+
+
 def _run_until_deadline(
     fn: Callable[..., Any],
     make_args: Callable[[list[Any]], tuple[Any, ...]],
@@ -1178,12 +1195,13 @@ class _PlaySearch:
         deadline = self.deadline if pool is None else self.deadline - _POOL_DEADLINE_MARGIN_SEC
         batch_size = max(workers * 8, 32)
         worlds, self.belief = sample_determinizations(state, batch_size, rng=self.rng, config=self.belief_config)
-        cursor = 0
+        take = _world_supplier(worlds, lambda n: sample_determinizations(
+            state, n, rng=self.rng, config=self.belief_config,
+        )[0])
         active = moves
         sim_rate: float | None = None
 
         def next_worlds() -> list[dict[str, list[int]]]:
-            nonlocal cursor, worlds
             remaining = deadline - time.perf_counter()
             if remaining <= 0.0:
                 return []
@@ -1195,11 +1213,7 @@ class _PlaySearch:
                 size = max(1, min(6, 24 // len(active)))
             else:
                 size = 1
-            if cursor + size > len(worlds):
-                worlds, _ = sample_determinizations(state, max(batch_size, size * 2), rng=self.rng, config=self.belief_config)
-                cursor = 0
-            cursor += size
-            return worlds[cursor - size:cursor]
+            return take(size)
 
         def record(batch: list[list[tuple[float, float]]], submitted: list[_RolloutMove]) -> None:
             nonlocal active
@@ -1938,6 +1952,47 @@ def _search_bid_classic_bayesian(
     }
 
 
+def _fast_bid(
+    actions: list[Any], context: dict[str, Any], rule: str, sl: float,
+    prediction: dict[str, float] | None, started: float,
+) -> dict[str, Any]:
+    stats = {"simulations_run": 0, "worlds_evaluated": 0, "rule_mode": rule}
+    if prediction is not None:
+        ll, fm = float(prediction["ll_unit_adp"]), float(prediction["fm_unit_adp"])
+        chosen = _bid17_classic_bid_decision(ll, context["phase"], context["rob_count"])
+        strategy, source = "bid17_net_fast", "bid17_net_est"
+        win_rate = round(float(prediction["ll_wp"]), 4)
+        stats.update(bid17_ll_adp=round(ll, 4), bid17_fm_adp=round(fm, 4))
+    else:
+        if rule == "score":
+            chosen = _sl_score_bid_decision(sl, context["max_bid"])
+        else:
+            chosen = _sl_classic_bid_decision(sl, context["phase"], context["rob_count"])
+        strategy, source = "sl_fast", "sl_est"
+        win_rate = estimate_win_rate_from_sl(sl)
+    if len(actions) == 1:
+        chosen = actions[0]
+
+    stats["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
+    candidates = []
+    for action in actions:
+        if prediction is None:
+            ev, wp = (sl if action == chosen else -abs(sl)), None
+        elif action in ("call", "rob"):
+            ev, wp = 2.0 * ll, win_rate
+        else:
+            ev, wp = fm, round(float(prediction["fm_wp"]), 4)
+        candidates.append({
+            "action": action, "expected_adp": round(ev, 4), "win_rate": wp,
+            "landlord_rate": None, "rollouts": 0,
+        })
+    candidates.sort(key=lambda c: (c["action"] == chosen, c["expected_adp"]), reverse=True)
+    return {
+        "best_action": chosen, "strategy_used": strategy, "win_rate": win_rate,
+        "win_rate_source": source, "sl_score": round(sl, 4), "candidates": candidates, "stats": stats,
+    }
+
+
 def search_bid(
     hand17: list[int],
     position: str,
@@ -1971,83 +2026,9 @@ def search_bid(
         and registry.has_bid_double()
     )
 
-    # Fast path: Classic-Mode Bid17Net (when enabled) or SLModel heuristic.
     if budget_sec <= 0.05 or len(legal_acts) == 1:
-        if use_classic_net:
-            b17 = registry.score_bid17_classic(my_hand)
-            ll_adp = float(b17["ll_unit_adp"])
-            fm_adp = float(b17["fm_unit_adp"])
-            ll_wp = float(b17["ll_wp"])
-            if len(legal_acts) == 1:
-                chosen = legal_acts[0]
-            else:
-                chosen = _bid17_classic_bid_decision(
-                    ll_adp, bid_ctx["phase"], bid_ctx["rob_count"]
-                )
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            cands_out = [
-                {
-                    "action": act,
-                    "expected_adp": round(
-                        (2.0 * ll_adp) if act in ("call", "rob") else fm_adp, 4
-                    ),
-                    "win_rate": round(ll_wp if act in ("call", "rob") else float(b17["fm_wp"]), 4),
-                    "landlord_rate": None,
-                    "rollouts": 0,
-                }
-                for act in legal_acts
-            ]
-            cands_out.sort(key=lambda x: (x["action"] == chosen, x["expected_adp"]), reverse=True)
-            return {
-                "best_action": chosen,
-                "strategy_used": "bid17_net_fast",
-                "win_rate": round(ll_wp, 4),
-                "win_rate_source": "bid17_net_est",
-                "sl_score": round(my_sl, 4),
-                "candidates": cands_out,
-                "stats": {
-                    "elapsed_ms": round(elapsed_ms, 2),
-                    "simulations_run": 0,
-                    "worlds_evaluated": 0,
-                    "rule_mode": rule_norm,
-                    "bid17_ll_adp": round(ll_adp, 4),
-                    "bid17_fm_adp": round(fm_adp, 4),
-                },
-            }
-
-        if len(legal_acts) == 1:
-            chosen = legal_acts[0]
-        elif rule_norm == "score":
-            chosen = _sl_score_bid_decision(my_sl, bid_ctx["max_bid"])
-        else:
-            chosen = _sl_classic_bid_decision(my_sl, bid_ctx["phase"], bid_ctx["rob_count"])
-
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        cands_out = [
-            {
-                "action": act,
-                "expected_adp": round(my_sl if act == chosen else -abs(my_sl), 4),
-                "win_rate": None,
-                "landlord_rate": None,
-                "rollouts": 0,
-            }
-            for act in legal_acts
-        ]
-        cands_out.sort(key=lambda x: (x["action"] == chosen, x["expected_adp"]), reverse=True)
-        return {
-            "best_action": chosen,
-            "strategy_used": "sl_fast",
-            "win_rate": estimate_win_rate_from_sl(my_sl),
-            "win_rate_source": "sl_est",
-            "sl_score": round(my_sl, 4),
-            "candidates": cands_out,
-            "stats": {
-                "elapsed_ms": round(elapsed_ms, 2),
-                "simulations_run": 0,
-                "worlds_evaluated": 0,
-                "rule_mode": rule_norm,
-            },
-        }
+        prediction = registry.score_bid17_classic(my_hand) if use_classic_net else None
+        return _fast_bid(legal_acts, bid_ctx, rule_norm, my_sl, prediction, t0)
 
     if use_classic_net:
         return _search_bid_classic_bayesian(
@@ -2074,25 +2055,14 @@ def search_bid(
         workers, registry, allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
     )
 
-    world_batch_size = max(workers * 8, 32)
-    world_queue = sample_bidding_worlds(my_hand, my_seat, bid_history, world_batch_size, rng=rng)
-    world_idx = 0
+    def sample(n: int) -> list[dict[str, Any]]:
+        return sample_bidding_worlds(my_hand, my_seat, bid_history, n, rng=rng)
 
-    def _next_bid_worlds(k: int) -> list[dict[str, Any]]:
-        nonlocal world_queue, world_idx
-        if world_idx + k > len(world_queue):
-            world_queue = sample_bidding_worlds(
-                my_hand, my_seat, bid_history, max(world_batch_size, k * 2), rng=rng
-            )
-            world_idx = 0
-        chunk = world_queue[world_idx : world_idx + k]
-        world_idx += k
-        return chunk
-
+    next_worlds = _world_supplier(sample(max(workers * 8, 32)), sample)
     for per_world_metrics, n_rollouts in _run_until_deadline(
         fn=_eval_bid_world_batch,
         make_args=lambda chunk: (my_seat, my_sl, parsed_history, rule_norm, legal_acts, chunk),
-        next_worlds=_next_bid_worlds,
+        next_worlds=next_worlds,
         pool=pool,
         workers=workers,
         deadline=deadline,
@@ -2152,6 +2122,51 @@ _DOUBLE_OPTIONS: tuple[tuple[str, int], ...] = (
 )
 
 
+def _fast_double(
+    state: GameState, registry: ModelRegistry, prediction: dict[str, float] | None, started: float,
+) -> dict[str, Any]:
+    stats: dict[str, Any] = {}
+    if prediction is not None:
+        unit = float(prediction["unit_adp"])
+        wr = float(prediction["win_rate"])
+        chosen, mult = _double20_classic_decision(unit, wr)
+        base_ev = float(state.base_score) * float(prediction["table_adp"])
+        strategy, source = "double20_net_fast", "double20_net_est"
+        win_rate = round(wr, 4)
+        stats.update(double20_unit_adp=round(unit, 4), double20_log2_mult=round(float(prediction["log2_mult"]), 4))
+    else:
+        if state.position == "landlord" and not state.action_seq:
+            base_ev = max((s for _, s in registry.score_actions_resnet(state)), default=0.0)
+        elif len(state.hand) == 17:
+            base_ev = float(registry.score_bid_sl(state.hand)) * 3.0
+        else:
+            base_ev = 0.0
+        if base_ev >= 0.8:
+            chosen, mult = "super_double", 4
+        elif base_ev >= 0.25:
+            chosen, mult = "double", 2
+        else:
+            chosen, mult = "no_double", 1
+        strategy, source = "fast_heuristic", "resnet_est"
+        win_rate = estimate_win_rate_from_resnet(base_ev)
+
+    stats.update(
+        elapsed_ms=round((time.perf_counter() - started) * 1000, 2),
+        simulations_run=0, worlds_evaluated=0, base_ev=round(base_ev, 4),
+        base_se=None, win_rate=win_rate, belief={},
+    )
+    candidates = [
+        {"action": name, "multiplier": factor, "expected_adp": round(base_ev * factor, 4),
+         "win_rate": win_rate if prediction is not None else None, "rollouts": 0}
+        for name, factor in _DOUBLE_OPTIONS
+    ]
+    candidates.sort(key=lambda c: (c["action"] == chosen, c["expected_adp"]), reverse=True)
+    return {
+        "best_action": chosen, "multiplier": mult, "strategy_used": strategy,
+        "win_rate": win_rate, "win_rate_source": source, "candidates": candidates, "stats": stats,
+    }
+
+
 def search_double(
     state: GameState,
     registry: ModelRegistry,
@@ -2185,105 +2200,11 @@ def search_double(
             state.hand, state.three_landlord_cards, my_pos
         )
 
-    # Fast path: Double20Net (when applicable) or fallback heuristic without rollouts.
     if budget_sec <= 0.05:
-        if d20_pred is not None:
-            unit_adp = float(d20_pred["unit_adp"])
-            wr = float(d20_pred["win_rate"])
-            table_adp = float(d20_pred["table_adp"])
-            chosen_name, chosen_mult = _double20_classic_decision(unit_adp, wr)
-            scale_base = float(state.base_score) * table_adp
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            cands_out = [
-                {
-                    "action": name,
-                    "multiplier": mult,
-                    "expected_adp": round(scale_base * mult, 4),
-                    "win_rate": round(wr, 4),
-                    "rollouts": 0,
-                }
-                for name, mult in _DOUBLE_OPTIONS
-            ]
-            cands_out.sort(key=lambda x: (x["action"] == chosen_name, x["expected_adp"]), reverse=True)
-            return {
-                "best_action": chosen_name,
-                "multiplier": chosen_mult,
-                "strategy_used": "double20_net_fast",
-                "win_rate": round(wr, 4),
-                "win_rate_source": "double20_net_est",
-                "candidates": cands_out,
-                "stats": {
-                    "elapsed_ms": round(elapsed_ms, 2),
-                    "simulations_run": 0,
-                    "worlds_evaluated": 0,
-                    "base_ev": round(scale_base, 4),
-                    "base_se": None,
-                    "win_rate": round(wr, 4),
-                    "double20_unit_adp": round(unit_adp, 4),
-                    "double20_log2_mult": round(float(d20_pred["log2_mult"]), 4),
-                    "belief": {},
-                },
-            }
+        return _fast_double(state, registry, d20_pred, t0)
 
-        if my_pos == "landlord" and not state.action_seq:
-            scored = registry.score_actions_resnet(state)
-            proxy_ev = max(s for _, s in scored) if scored else 0.0
-        elif len(state.hand) == 17:
-            # For farmer, SL score > 0.15 suggests strong hand.
-            proxy_ev = float(registry.score_bid_sl(state.hand)) * 3.0
-        else:
-            proxy_ev = 0.0
-
-        if proxy_ev >= 0.8:
-            chosen_name, chosen_mult = "super_double", 4
-        elif proxy_ev >= 0.25:
-            chosen_name, chosen_mult = "double", 2
-        else:
-            chosen_name, chosen_mult = "no_double", 1
-
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        cands_out = [
-            {
-                "action": name,
-                "multiplier": mult,
-                "expected_adp": round(proxy_ev * mult, 4),
-                "win_rate": None,
-                "rollouts": 0,
-            }
-            for name, mult in _DOUBLE_OPTIONS
-        ]
-        cands_out.sort(key=lambda x: (x["action"] == chosen_name, x["expected_adp"]), reverse=True)
-        return {
-            "best_action": chosen_name,
-            "multiplier": chosen_mult,
-            "strategy_used": "fast_heuristic",
-            "win_rate": estimate_win_rate_from_resnet(proxy_ev),
-            "win_rate_source": "resnet_est",
-            "candidates": cands_out,
-            "stats": {
-                "elapsed_ms": round(elapsed_ms, 2),
-                "simulations_run": 0,
-                "worlds_evaluated": 0,
-                "base_ev": round(proxy_ev, 4),
-                "base_se": None,
-                "win_rate": estimate_win_rate_from_resnet(proxy_ev),
-                "belief": {},
-            },
-        }
-
-    state_payload = {
-        "position": my_pos,
-        "rollout_start_pos": rollout_start_pos,
-        "three_landlord_cards": list(state.three_landlord_cards),
-        "played_cards": {p: list(state.played_cards.get(p, [])) for p in POSITIONS},
-        "action_seq": [(p, list(a)) for p, a in state.action_seq],
-        "last_move": list(state.last_move),
-        "last_move_pos": state.last_move_pos,
-        "bomb_count": state.bomb_count,
-        "landlord_moves_count": state.landlord_moves_count,
-        "peasant_moves_count": state.peasant_moves_count,
-    }
-
+    state_payload = _play_payload(state, solve_leaves=False)
+    state_payload["rollout_start_pos"] = rollout_start_pos
     rem_sec = deadline - time.perf_counter()
     pool = _get_or_create_pool(
         workers, registry, allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
@@ -2291,23 +2212,13 @@ def search_double(
 
     world_batch_size = max(workers * 12, 48)
     world_queue, belief_info = sample_determinizations(state, world_batch_size, rng=rng)
-    world_idx = 0
-
-    def _next_worlds(k: int) -> list[dict[str, list[int]]]:
-        nonlocal world_queue, world_idx
-        if world_idx + k > len(world_queue):
-            world_queue, _ = sample_determinizations(state, max(world_batch_size, k * 2), rng=rng)
-            world_idx = 0
-        chunk = world_queue[world_idx : world_idx + k]
-        world_idx += k
-        return chunk
-
+    next_worlds = _world_supplier(world_queue, lambda n: sample_determinizations(state, n, rng=rng)[0])
     all_outcomes: list[tuple[str, int, int, int]] = []
 
     for batch_outcomes in _run_until_deadline(
         fn=_eval_double_world_batch,
         make_args=lambda chunk: (state_payload, chunk),
-        next_worlds=_next_worlds,
+        next_worlds=next_worlds,
         pool=pool,
         workers=workers,
         deadline=deadline,
@@ -2337,7 +2248,16 @@ def search_double(
             },
         }
 
-    # Score every outcome under 1x, 2x, and 4x multipliers for my_pos.
+    return _rank_doubles(state, all_outcomes, d20_pred, belief_info, t0)
+
+
+def _rank_doubles(
+    state: GameState, all_outcomes: list[tuple[str, int, int, int]],
+    d20_pred: dict[str, float] | None, belief_info: dict[str, Any], t0: float,
+) -> dict[str, Any]:
+    """Compare the same outcomes at each stake, then apply the calibrated risk thresholds."""
+    my_pos = state.position
+    n_worlds = len(all_outcomes)
     ev_by_opt: dict[str, float] = {}
     base_payoffs: list[float] = []
     wins = 0
@@ -2357,12 +2277,10 @@ def search_double(
                     wins += 1
         ev_by_opt[name] = total / n_worlds
 
-    base_mean = sum(base_payoffs) / n_worlds
     if n_worlds > 1:
-        base_var = sum((x - base_mean) ** 2 for x in base_payoffs) / (n_worlds - 1)
-        base_se = math.sqrt(base_var / n_worlds)
+        base_mean, base_se = _mean_and_error(base_payoffs)
     else:
-        base_se = abs(base_mean)
+        base_mean, base_se = base_payoffs[0], abs(base_payoffs[0])
     win_rate = wins / n_worlds
 
     # Risk-adjusted LCB thresholds to avoid high-variance marginal doubles.
