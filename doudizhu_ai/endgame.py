@@ -269,10 +269,18 @@ def generate_legal_moves_batch(
     Returns `(moves, offsets)` where game g owns `moves[offsets[g]:offsets[g + 1]]`, or None
     when the C++ library is missing or too old, so the caller can use the Python generator.
     """
-    global _BATCH_WARNED
     shape = (len(hands), 15)
     hands_u8 = _checked_batch("hands", hands, shape, 0, _RANK_LIMITS, np.uint8)
     lasts_u8 = _checked_batch("lasts", lasts, shape, 0, _RANK_LIMITS, np.uint8)
+    return _legal_moves_u8(hands_u8, lasts_u8)
+
+
+def _legal_moves_u8(hands_u8: np.ndarray, lasts_u8: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """C++ checks rank limits while traversing the already packed rollout counts."""
+    global _BATCH_WARNED
+    for counts in (hands_u8, lasts_u8):
+        if counts.shape != (len(hands_u8), 15) or counts.dtype != np.uint8 or not counts.flags.c_contiguous:
+            raise ValueError("Expected packed uint8 rank counts with matching row counts")
     try:
         fn = _load_library().generate_legal_moves_batch_c
     except (OSError, AttributeError):
