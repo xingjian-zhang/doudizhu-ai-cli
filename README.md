@@ -229,8 +229,34 @@ By default, weights load from `./weights/{resnet,resnet_sft,adp,sl,student,belie
 - `DOUDIZHU_BELIEF_TEMP` — belief sampling temperature override (default is stored in the checkpoint)
 - `DOUDIZHU_BELIEF_STRATIFIED` — `1` enables 2-level stratified sampling (lower variance; used for endgame worlds)
 - `DOUDIZHU_STUDENT_DIR` — rollout student checkpoints (`off` / `none` / `disabled` restores `FastAdp` rollouts)
+- `DOUDIZHU_ROOT_STUDENT_DIR` — optional DMC play root (`bundled` selects `weights/root_student/`, unset or `off` keeps v3.0)
 - `DOUDIZHU_RESNET_SFT_DIR` — endgame-fine-tuned ResNet directory (`off` uses the original `weights/resnet/`)
 - `DOUDIZHU_BID_DOUBLE_DIR` — Classic bid/double nets (`bid17_net_fast` / `double20_net_fast`; `off` restores the legacy SLModel/heuristic path)
+
+### Optional DMC root blend
+
+```bash
+DOUDIZHU_ROOT_STUDENT_DIR=bundled ./bin/doudizhu-ai serve-stdio --preload
+```
+
+The 100M-game student adjusts close ResNet decisions in instant play and before
+Search selects its top candidates. Only non-bomb moves within 0.01 ResNet score
+of the leader can receive a bonus, capped at 0.01. Forced moves, bomb or rocket
+leaders and positions with an immediate win bypass the blend. Rollouts still use
+`weights/student/`. Exact solving, bidding and doubling are unchanged.
+
+Use the default Landlord SFT and rollout weights to reproduce the calibrated setup.
+The three FP32 files add 45.74 MB on disk. Preload them for persistent use to keep
+loading outside the first play budget. Python callers can pass
+`ModelRegistry(root_student_dir="bundled")` or supply a directory with all three
+seat checkpoints. The calibration constants are specific to the bundled weights.
+
+To isolate the blend against the same unadjusted SFT root on a local suite, run
+
+```bash
+DOUDIZHU_ROOT_STUDENT_DIR=bundled .venv/bin/python research/eval_suite.py eval \
+  --label root-v-sft --opp sft --budget 0 --suite research/deals_dev100.json --procs 4
+```
 
 ---
 

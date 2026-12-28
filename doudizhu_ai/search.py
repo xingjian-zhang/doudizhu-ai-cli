@@ -40,6 +40,7 @@ from doudizhu_ai.cards import (
     legal_actions,
 )
 from doudizhu_ai.models import ModelRegistry
+from doudizhu_ai.root_blend import score_play_root
 from doudizhu_ai.rollout import simulate_batch
 from doudizhu_ai.state import NEXT_POS, GameState, classic_terminal_score
 
@@ -120,7 +121,8 @@ def _worker_init(registry_kwargs: dict[str, Any], preload_policy: str) -> None:
 
 def _extract_registry_kwargs(registry: ModelRegistry) -> dict[str, Any]:
     """Extract checkpoint path overrides from a ModelRegistry for worker processes."""
-    kwargs: dict[str, Any] = {}
+    # Root ranking runs in the parent only, even when enabled via the environment.
+    kwargs: dict[str, Any] = {"root_student_dir": "off"}
     for attr in ("resnet_dir", "adp_dir", "bid_sl_path"):
         val = getattr(registry, attr, None)
         if val is not None:
@@ -840,7 +842,7 @@ def search_play(
     """Test-time search for the best card-playing action in `state`.
 
     Modes:
-    - `"fast"` (or `budget_sec <= 0.05`): pure `DouZero_ResNet` forward pass (~5ms).
+    - `"fast"` (or `budget_sec <= 0.05`): play root scores without search.
     - `"auto"`: ResNet Top-K pruning -> C++ Exact Endgame Solver if eligible -> Multi-core PIMC Rollouts.
     - `"search"` / `"pimc"`: ResNet Top-K pruning -> Multi-core PIMC Rollouts (skipping endgame solver).
     - `"endgame"`: prioritize C++ Exact Endgame Solver.
@@ -904,7 +906,7 @@ def search_play(
         }
 
     # Step 1: DouZero_ResNet prior evaluation & Top-K candidate pruning.
-    raw_scored = registry.score_actions_resnet(state, actions)
+    raw_scored = score_play_root(state, registry, actions)
     scored = sorted(
         [(sorted(a), float(s)) for a, s in raw_scored],
         key=lambda x: x[1],

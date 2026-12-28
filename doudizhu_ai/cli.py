@@ -21,6 +21,7 @@ from doudizhu_ai.cards import (
     parse_cards,
 )
 from doudizhu_ai.models import ModelRegistry
+from doudizhu_ai.root_blend import score_play_root
 from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
 
 logger = logging.getLogger("doudizhu_ai.cli")
@@ -140,7 +141,7 @@ def _fallback_play_resnet(
             },
         }
 
-    scored = registry.score_actions_resnet(state, actions)
+    scored = score_play_root(state, registry, actions)
     scored.sort(key=lambda pair: pair[1], reverse=True)
     best_cards, _ = scored[0]
     best_combo, _ = classify_move(best_cards)
@@ -476,7 +477,7 @@ def _run_selfplay(
                 best_obj = res["best_action"]
                 chosen = parse_cards(best_obj.get("codes", best_obj.get("cards", [])))
             else:
-                scored = registry.score_actions_resnet(state, actions)
+                scored = score_play_root(state, registry, actions)
                 scored.sort(key=lambda pair: pair[1], reverse=True)
                 chosen = scored[0][0]
 
@@ -557,6 +558,7 @@ def _run_selfplay(
 def _serve_stdio(registry: ModelRegistry, preload: bool = False) -> int:
     if preload:
         registry.load_resnet()
+        registry.preload_root_student()
         registry.load_adp()
         registry.load_bid_sl()
 
@@ -762,9 +764,9 @@ def main(argv: list[str] | None = None) -> int:
     _configure_logging()
     parser = build_parser()
     args = parser.parse_args(argv)
-    registry = ModelRegistry()
 
     try:
+        registry = ModelRegistry()
         if args.command == "serve-stdio":
             return _serve_stdio(registry, preload=args.preload)
 

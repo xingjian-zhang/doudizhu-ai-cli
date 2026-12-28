@@ -1593,6 +1593,7 @@ def run_interactive_repl(
 
     if preload:
         session.registry.load_resnet()
+        session.registry.preload_root_student()
         session.registry.load_adp()
         session.registry.load_bid_sl()
         if session.registry.has_bid_double():
