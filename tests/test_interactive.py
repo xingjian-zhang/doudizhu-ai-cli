@@ -601,3 +601,18 @@ def test_replay_keeps_override_and_only_committed_events(tmp_path):
     assert game_budget(record) == "0.0"
     del record["turns"][0]["budget_sec"]
     assert game_budget(record) == "unknown"
+
+
+def test_farmer_cannot_spend_the_landlords_locked_joker(tmp_path):
+    session = _logging_session(tmp_path)
+    session.handle_line("new up 334456789TJQKA222 XJ2")
+    before = session._state
+    assert before is not None
+    assert session.handle_line("3 X")[0][0].startswith("ERR")
+    assert session._state is before and not before.action_seq
+
+
+def test_full_landlord_resync_must_keep_unplayed_bottom(tmp_path):
+    session = _logging_session(tmp_path)
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    assert session.handle_line("sync 33445566778899TTQQ22")[0][0].startswith("ERR")

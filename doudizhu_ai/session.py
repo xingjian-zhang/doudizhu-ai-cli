@@ -17,7 +17,6 @@ from typing import Any, Callable, TextIO
 
 from doudizhu_ai.cards import (
     CARD_TO_STR,
-    FULL_DECK_COUNTS,
     TYPE_15_WRONG,
     compute_unseen_cards,
     format_cards,
@@ -30,13 +29,13 @@ from doudizhu_ai.cards import (
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.state import (
     INITIAL_HAND_SIZES,
-    locked_bottom_cards,
-    validate_budget,
     NEXT_POS,
     POSITIONS,
     GameState,
     _infer_last_move,
     classic_terminal_score,
+    validate_budget,
+    validate_visible_cards,
 )
 
 PASS_TOKENS: frozenset[str] = frozenset(
@@ -319,6 +318,21 @@ class _SessionSnapshot:
     initial_hand: list[int] = field(default_factory=list)
     ai_turn_details: dict[int, dict[str, Any]] = field(default_factory=dict)
 
+    def terminal_result(self) -> tuple[float, str]:
+        """Use the same seat score and spring tag in the HUD, terminal and replay."""
+        assert self.winner is not None
+        scores = classic_terminal_score(
+            winner=self.winner, bomb_count=self.bomb_count, landlord_moves=self.landlord_moves_count,
+            peasant_moves=self.peasant_moves_count, base_score=self.base_score,
+            multipliers=self.multipliers, max_multiplier=self.max_multiplier,
+        )
+        tag = ""
+        if self.winner == "landlord" and self.peasant_moves_count == 0:
+            tag = "SPRING"
+        elif self.winner == "peasants" and self.landlord_moves_count == 1:
+            tag = "ANTI-SPRING"
+        return scores[self.my_pos], tag
+
 
 _ENGINE_VERSION: str | None = None
 
@@ -452,22 +466,7 @@ class InteractiveSession:
                 }
             )
             if s.game_over and s.winner is not None:
-                scores = classic_terminal_score(
-                    winner=s.winner,
-                    bomb_count=s.bomb_count,
-                    landlord_moves=s.landlord_moves_count,
-                    peasant_moves=s.peasant_moves_count,
-                    base_score=s.base_score,
-                    multipliers=s.multipliers,
-                    max_multiplier=s.max_multiplier,
-                )
-                spring_tag = ""
-                if s.winner == "landlord" and s.peasant_moves_count == 0:
-                    spring_tag = "SPRING"
-                elif s.winner == "peasants" and s.landlord_moves_count == 1:
-                    spring_tag = "ANTI-SPRING"
-                payload["my_score"] = scores[s.my_pos]
-                payload["spring_tag"] = spring_tag
+                payload["my_score"], payload["spring_tag"] = s.terminal_result()
         return payload
 
     def _publish_live(self) -> None:
@@ -502,21 +501,8 @@ class InteractiveSession:
             we_won: bool | None = None
             spring_tag = ""
             if s.game_over and s.winner is not None:
-                scores = classic_terminal_score(
-                    winner=s.winner,
-                    bomb_count=s.bomb_count,
-                    landlord_moves=s.landlord_moves_count,
-                    peasant_moves=s.peasant_moves_count,
-                    base_score=s.base_score,
-                    multipliers=s.multipliers,
-                    max_multiplier=s.max_multiplier,
-                )
-                my_score = float(scores[s.my_pos])
+                my_score, spring_tag = s.terminal_result()
                 we_won = my_score > 0.0
-                if s.winner == "landlord" and s.peasant_moves_count == 0:
-                    spring_tag = "SPRING"
-                elif s.winner == "peasants" and s.landlord_moves_count == 1:
-                    spring_tag = "ANTI-SPRING"
                 outcome_tag = "win" if we_won else "loss"
             else:
                 outcome_tag = "in_progress" if end_reason == "in_progress" else "aborted"
@@ -713,6 +699,9 @@ class InteractiveSession:
             else:
                 snap.peasant_moves_count += 1
 
+        if sorted_move and pos != snap.my_pos and "landlord" not in (pos, snap.my_pos):
+            validate_visible_cards(snap.my_pos, snap.hand, snap.three_landlord_cards,
+                                   snap.played_cards, snap.cards_left)
         snap.action_seq.append((pos, sorted_move))
 
         # Check terminal
@@ -809,22 +798,8 @@ class InteractiveSession:
         return _style(line, _ANSI_DIM, self.use_color)
 
     def _format_game_over(self, snap: _SessionSnapshot) -> str:
-        assert snap.winner is not None
-        scores = classic_terminal_score(
-            winner=snap.winner,
-            bomb_count=snap.bomb_count,
-            landlord_moves=snap.landlord_moves_count,
-            peasant_moves=snap.peasant_moves_count,
-            base_score=snap.base_score,
-            multipliers=snap.multipliers,
-            max_multiplier=snap.max_multiplier,
-        )
-        my_score = scores[snap.my_pos]
-        spring_tag = ""
-        if snap.winner == "landlord" and snap.peasant_moves_count == 0:
-            spring_tag = " SPRING"
-        elif snap.winner == "peasants" and snap.landlord_moves_count == 1:
-            spring_tag = " ANTI-SPRING"
+        my_score, tag = snap.terminal_result()
+        spring_tag = f" {tag}" if tag else ""
         color = _ANSI_BOLD_GREEN if my_score > 0 else _ANSI_BOLD_RED
         text = (
             f"GAME OVER {snap.winner} win{spring_tag} "
@@ -930,31 +905,9 @@ class InteractiveSession:
                 f"ERR {SHORT_POS_NAME[pos]} hand must have {expected_n} cards, got {len(hand)}"
             ]
 
-        # Validate deck consistency
-        hand_counts = collections.Counter(hand)
-        for c, cnt in hand_counts.items():
-            if cnt > FULL_DECK_COUNTS[c]:
-                return [f"ERR deck overflow for card {CARD_TO_STR[c]} in hand"]
-
-        if bottom3:
-            if len(bottom3) != 3:
-                return [f"ERR bottom3 must have 3 cards, got {len(bottom3)}"]
-            b_counts = collections.Counter(bottom3)
-            for c, cnt in b_counts.items():
-                if cnt > FULL_DECK_COUNTS[c]:
-                    return [f"ERR deck overflow for card {CARD_TO_STR[c]} in bottom3"]
-            if pos == "landlord":
-                for c, cnt in b_counts.items():
-                    if hand_counts[c] < cnt:
-                        return [
-                            f"ERR landlord hand must contain bottom3 card {CARD_TO_STR[c]}"
-                        ]
-            else:
-                for c, cnt in b_counts.items():
-                    if hand_counts[c] + cnt > FULL_DECK_COUNTS[c]:
-                        return [
-                            f"ERR hand + bottom3 exceeds deck count for {CARD_TO_STR[c]}"
-                        ]
+        if bottom3 and len(bottom3) != 3:
+            return [f"ERR bottom3 must have 3 cards, got {len(bottom3)}"]
+        validate_visible_cards(pos, hand, bottom3, {p: [] for p in POSITIONS}, INITIAL_HAND_SIZES)
 
         if self._state is not None and not self._game_saved:
             self._save_current_game("aborted")
@@ -1176,28 +1129,11 @@ class InteractiveSession:
                     return [f"ERR invalid card count {k}={v}"]
                 candidate.cards_left[pos] = cnt
             else:
-                new_hand = parse_cards(tok)
-                # Ensure no card exceeds deck counts
-                hc = collections.Counter(new_hand)
-                for c, cnt in hc.items():
-                    if cnt > FULL_DECK_COUNTS[c]:
-                        return [f"ERR deck overflow for {CARD_TO_STR[c]}"]
-                candidate.hand = new_hand
-                candidate.cards_left[candidate.my_pos] = len(new_hand)
+                candidate.hand = parse_cards(tok)
+                candidate.cards_left[candidate.my_pos] = len(candidate.hand)
 
-        # A resync may omit history, but cannot invent cards or rewrite previous plays.
-        if candidate.cards_left[candidate.my_pos] != len(candidate.hand):
-            raise ValueError("Remaining count does not match hand")
-        for pos in POSITIONS:
-            if candidate.cards_left[pos] + len(candidate.played_cards[pos]) > INITIAL_HAND_SIZES[pos]:
-                raise ValueError(f"Too many cards for {pos}")
-        unseen = compute_unseen_cards(candidate.hand, candidate.played_cards)
-        if candidate.my_pos != "landlord":
-            # Missing history can include bottom cards already played.
-            known = candidate.played_cards["landlord"]
-            locked_bottom_cards(candidate.three_landlord_cards, known, unseen,
-                                INITIAL_HAND_SIZES["landlord"] - len(known))
-
+        validate_visible_cards(candidate.my_pos, candidate.hand, candidate.three_landlord_cards,
+                               candidate.played_cards, candidate.cards_left)
         candidate.game_over = any(candidate.cards_left[p] == 0 for p in POSITIONS)
         if not candidate.game_over:
             candidate.winner = None
@@ -1332,6 +1268,7 @@ class InteractiveSession:
         }
         self._pending_bids.append({
             "rule": rule_mode,
+            "budget_sec": self._bid_double_budget(None),
             "seat": seat,
             "hand": format_compact(hand17),
             "decision": label,
@@ -1390,6 +1327,7 @@ class InteractiveSession:
             "result": result,
         }
         dbl_rec = {
+            "budget_sec": self._bid_double_budget(None),
             "pos": SHORT_POS_NAME[state.position],
             "decision": label,
             "multiplier": result.get("multiplier", 1),
