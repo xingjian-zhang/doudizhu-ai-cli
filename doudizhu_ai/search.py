@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import atexit
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 import logging
 import math
 import multiprocessing as mp
@@ -41,7 +42,7 @@ from doudizhu_ai.cards import (
 )
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.root_blend import blend_root_scores
-from doudizhu_ai.rollout import simulate_batch
+from doudizhu_ai.rollout import _resolve_step_policy, simulate_batch
 from doudizhu_ai.state import NEXT_POS, GameState, classic_terminal_score
 
 logger = logging.getLogger("doudizhu_ai.search")
@@ -102,20 +103,14 @@ _WORKER_REGISTRY: ModelRegistry | None = None
 _COLD_POOL_MIN_BUDGET_SEC = 2.5
 
 
-def _worker_init(registry_kwargs: dict[str, Any], preload_policy: str) -> None:
+def _worker_init(registry_kwargs: dict[str, Any]) -> None:
     """Initializer executed once inside each spawned worker process."""
     os.environ["OMP_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     global _WORKER_REGISTRY
-    from doudizhu_ai.models import ModelRegistry as _MR
-
-    reg = _MR(**registry_kwargs) if registry_kwargs else _MR()
-    reg.load_adp()
-    reg.load_resnet()
-    if reg.has_student():
-        reg.load_student()
-    _ = preload_policy
+    reg = ModelRegistry(**registry_kwargs)
+    _preload_rollouts(reg)
     _WORKER_REGISTRY = reg
 
 
@@ -127,21 +122,16 @@ def _extract_registry_kwargs(registry: ModelRegistry) -> dict[str, Any]:
         val = getattr(registry, attr, None)
         if val is not None:
             kwargs[attr] = str(val)
-    if hasattr(registry, "student_dir"):
-        stu = getattr(registry, "student_dir")
-        kwargs["student_dir"] = "off" if stu is None else str(stu)
-    if hasattr(registry, "bid_double_dir"):
-        bd = getattr(registry, "bid_double_dir")
-        kwargs["bid_double_dir"] = "off" if bd is None else str(bd)
-    if hasattr(registry, "resnet_sft_dir"):
-        sft = getattr(registry, "resnet_sft_dir")
-        kwargs["resnet_sft_dir"] = "off" if sft is None else str(sft)
+    for attr in ("student_dir", "bid_double_dir", "resnet_sft_dir"):
+        if hasattr(registry, attr):
+            path = getattr(registry, attr)
+            kwargs[attr] = "off" if path is None else str(path)
     return kwargs
 
 
 def _is_real_registry(registry: Any) -> bool:
     """Return True if registry is a real ModelRegistry (not a unit-test mock)."""
-    return isinstance(registry, ModelRegistry) and type(registry) is ModelRegistry
+    return type(registry) is ModelRegistry
 
 
 def _can_spawn_workers() -> bool:
@@ -161,7 +151,6 @@ def _can_spawn_workers() -> bool:
 def _get_or_create_pool(
     workers: int,
     registry: ModelRegistry,
-    preload_policy: str,
     allow_cold_start: bool,
 ) -> ProcessPoolExecutor | None:
     """Return a warm spawn-based ProcessPoolExecutor if appropriate, else None."""
@@ -193,7 +182,7 @@ def _get_or_create_pool(
             max_workers=workers,
             mp_context=ctx,
             initializer=_worker_init,
-            initargs=(reg_kwargs, preload_policy),
+            initargs=(reg_kwargs,),
         )
         _PROCESS_POOL = pool
         _PROCESS_POOL_WORKERS = workers
@@ -399,14 +388,9 @@ def _simulate_rollout_outcome(
             if not actions:
                 chosen = []
             else:
-                if rollout_policy == "hybrid":
-                    step_policy = "resnet" if ply <= 2 else "adp"
-                elif rollout_policy == "hybrid_student":
-                    step_policy = "resnet" if ply <= 2 else "student"
-                elif rollout_policy == "hybrid_student_top8":
-                    step_policy = "resnet_sgt8_top8" if ply <= 2 else "student"
-                else:
-                    step_policy = rollout_policy
+                step_policy = rollout_policy
+                if rollout_policy in ("hybrid", "hybrid_student", "hybrid_student_top8"):
+                    step_policy = _resolve_step_policy(rollout_policy, ply)
                 chosen = _choose_rollout_action(sim_state, actions, registry, step_policy)
 
         if chosen:
@@ -508,6 +492,21 @@ _MAX_WORLDS_PER_TASK = 64
 _POOL_DEADLINE_MARGIN_SEC = 0.05
 
 
+def _task_size(worlds_per_second: float, remaining: float) -> int:
+    size = int(worlds_per_second * min(_TARGET_TASK_SEC, 0.9 * remaining))
+    if size < 1 and remaining > 0.12:
+        return 1  # Initial model loading can underestimate steady-state speed.
+    return min(size, _MAX_WORLDS_PER_TASK)
+
+
+def _preload_rollouts(registry: ModelRegistry) -> None:
+    if _is_real_registry(registry):
+        registry.load_adp()
+        registry.load_resnet()
+        if registry.has_student():
+            registry.load_student()
+
+
 def _run_until_deadline(
     fn: Callable[..., Any],
     make_args: Callable[[list[Any]], tuple[Any, ...]],
@@ -531,17 +530,10 @@ def _run_until_deadline(
             return 0
         if rate is None:
             return 1 if pool is None else 2
-        size = int(rate * min(_TARGET_TASK_SEC, 0.9 * remaining))
-        if size < 1 and remaining > 0.12:
-            size = 1  # the first task includes one-off loading, so its speed is an underestimate
-        return min(size, _MAX_WORLDS_PER_TASK)
+        return _task_size(rate, remaining)
 
     if pool is None:
-        if _is_real_registry(registry):
-            registry.load_adp()
-            registry.load_resnet()
-            if registry.has_student():
-                registry.load_student()
+        _preload_rollouts(registry)
         while size := task_size():
             chunk = next_worlds(size)
             started = time.perf_counter()
@@ -577,10 +569,8 @@ def _eval_play_world_batch(
 ) -> list[list[tuple[float, float]]]:
     """Evaluate all `candidate_actions` on each world in `worlds` (CRN).
 
-    Runs complete playouts to terminal using `DouZero_ResNet` (true 1-step Policy
-    Improvement on DouZero_ResNet with zero horizon/dumping bias and zero weak-policy
-    drift) under exact Classic Mode scoring (bombs + Spring/Anti-Spring + doubling).
-    Explicit `rollout_policy="adp_fast"` uses fast DouZero-ADP rollouts.
+    Default "adp" opens with ResNet, then uses the student when available
+    or ADP otherwise. Explicit "adp_fast" uses ADP throughout.
 
     Returns a list (one per world) of `(adp_score, win_prob)` tuples aligned with
     `candidate_actions`.
@@ -695,7 +685,7 @@ def _select_top_k_candidates(
 ) -> list[tuple[list[int], float]]:
     """Select competitive Top-K candidates calibrated to DouZero_ResNet's [-0.25, +0.25] scale.
 
-    - Always keeps Top-1 (ResNet prior #1) and any winning-in-1 move.
+    - Start with the play prior's top move. Extras can displace it at very small top_k.
     - When `gap_cutoff` is set, prunes clearly dominated moves more than `gap_cutoff`
       below `best_score` (keeping at least `min_keep` candidates) so search budget
       focuses on genuinely close decisions (and skips noisy PIMC when prior is certain).
@@ -717,7 +707,7 @@ def _select_top_k_candidates(
 
     extras: list[tuple[list[int], float]] = []
 
-    # 1. Always preserve any winning-in-1 move regardless of prior score.
+    # 1. Prioritize any winning-in-1 move regardless of prior score.
     for a, s in scored:
         if len(a) == hand_len and tuple(a) not in selected_keys:
             extras.append((a, s))
@@ -745,22 +735,12 @@ def _select_top_k_candidates(
             selected_keys.add(tuple(a))
             break
 
-    if extras:
-        max_total = max(top_k + 1, 2)
-        combined = selected + extras
-        if len(combined) > max_total:
-            special_keys = {tuple(a) for a, _ in extras}
-            kept: list[tuple[list[int], float]] = []
-            for item in selected:
-                if len(kept) < max_total - len(extras):
-                    kept.append(item)
-            for item in extras:
-                if tuple(item[0]) in special_keys and len(kept) < max_total:
-                    kept.append(item)
-            combined = kept
-        selected = combined
-
-    return selected
+    # Reserve space for extras in priority order, retaining the leading prefix.
+    limit = max(top_k + 1, 2)
+    if not extras:
+        return selected
+    slots = max(0, limit - len(extras))
+    return selected[:slots] + extras[:limit]
 
 
 def _endgame_landlord_score_to_player_score(
@@ -790,17 +770,8 @@ def _endgame_landlord_score_to_player_score(
     return -stake if raw_landlord_score > 0 else stake
 
 
-def _compute_endgame_unit_scales(state: GameState) -> tuple[float, float, float]:
-    """Compute Classic-Mode doubling scale factors relative to unit base_score=1, no bombs/spring."""
-    ref_base = classic_terminal_score(
-        winner="landlord",
-        bomb_count=0,
-        landlord_moves=2,
-        peasant_moves=1,
-        base_score=1,
-        multipliers={"landlord": 1, "landlord_down": 1, "landlord_up": 1},
-        max_multiplier=None,
-    )
+def _position_unit(state: GameState) -> float:
+    """Uncapped payoff for one base unit, including individual doubles."""
     cur = classic_terminal_score(
         winner="landlord",
         bomb_count=0,
@@ -810,18 +781,528 @@ def _compute_endgame_unit_scales(state: GameState) -> tuple[float, float, float]
         multipliers=state.multipliers,
         max_multiplier=None,
     )
-    # C++ endgame solver returns ± base_score * 2**bombs * spring (base unit = 1 per farmer,
-    # or 2 for landlord depending on cpp implementation; normalize against ref_base["landlord"] = 2 or 1).
-    # Note: In #17 spec, C++ solver returns `(+/-) base_score * (2**bomb_count) * spring_mult`
-    # (which is 1.0 for base_score=1, bomb_count=0, no spring).
-    # Multiplying by `cur["landlord"]` (= 2 * mL * (mD+mU)/2 = mL*(mD+mU)) gives exact Classic Landlord score,
-    # and multiplying by `-cur["landlord_down"]` (= mL*mD) gives exact Classic Farmer score!
-    _ = ref_base
-    return (
-        abs(float(cur["landlord"])),
-        abs(float(cur["landlord_down"])),
-        abs(float(cur["landlord_up"])),
-    )
+    return abs(cur[state.position])
+
+
+def _play_payload(state: GameState, *, solve_leaves: bool) -> dict[str, Any]:
+    """Copy public state for workers. Pair verification always uses neural rollouts."""
+    return {
+        "position": state.position,
+        "three_landlord_cards": list(state.three_landlord_cards),
+        "played_cards": {p: list(state.played_cards.get(p, [])) for p in POSITIONS},
+        "action_seq": [(p, list(a)) for p, a in state.action_seq],
+        "last_move": list(state.last_move),
+        "last_move_pos": state.last_move_pos,
+        "bomb_count": state.bomb_count,
+        "landlord_moves_count": state.landlord_moves_count,
+        "peasant_moves_count": state.peasant_moves_count,
+        "base_score": state.base_score,
+        "multipliers": dict(state.multipliers),
+        "max_multiplier": state.max_multiplier,
+        "endgame_leaf_max_cards": 16 if solve_leaves else 0,
+        "endgame_leaf_min_hand": 5 if solve_leaves else 0,
+    }
+
+
+def _mean_and_error(values: list[float]) -> tuple[float, float]:
+    """Mean and standard error of at least two paired observations."""
+    n = len(values)
+    mean = sum(values) / n
+    variance = sum((x - mean) ** 2 for x in values) / (n - 1)
+    return mean, math.sqrt(variance / n)
+
+
+def _shrink_difference(
+    mean: float, error: float, n: int, prior: float, prior_n: float,
+) -> tuple[float, float]:
+    """Shrink a challenger's advantage over candidate zero towards the play prior."""
+    total = n + prior_n
+    return (n * mean + prior_n * prior) / total, error * (n / total)
+
+
+def _endgame_consensus(
+    rows: list[list[float]], priors: list[float], prior_weight: float, remaining_ms: float,
+) -> bool:
+    """Stop at 24 solved worlds on consensus, or at 48 unless a close call merits more."""
+    n = len(rows)
+    if n < 24:
+        return False
+    close = uncertain = False
+    for i in range(1, len(priors)):
+        mean, error = _mean_and_error([row[i] - row[0] for row in rows])
+        if mean + 1.5 * error > 0:
+            close = True
+        adjusted, se = _shrink_difference(mean, error, n, priors[i] - priors[0], prior_weight * n)
+        if -0.25 * se < adjusted < 2.2 * se:
+            uncertain = True
+    return not close or (n >= 48 and (not uncertain or remaining_ms < 220))
+
+
+def _endgame_row(
+    result: Any, state: GameState, keys: list[tuple[int, ...]],
+) -> list[float] | None:
+    """Only compare actions on worlds where every candidate was solved."""
+    if not result.solved or not result.action_scores:
+        return None
+    scores = {
+        tuple(sorted(item.action)): item.landlord_score
+        for item in result.action_scores if item.solved
+    }
+    row = []
+    for key in keys:
+        if key not in scores:
+            return None
+        row.append(_endgame_landlord_score_to_player_score(float(scores[key]), state))
+    return row
+
+
+def _forced_play(
+    state: GameState, registry: ModelRegistry, actions: list[list[int]], root_blend: bool, t0: float,
+) -> dict[str, Any]:
+    only_act = sorted(actions[0])
+    act_obj = _format_action_obj(only_act)
+    if len(only_act) == len(state.hand):
+        forced_base = 0.25
+        forced_wp: float | None = 1.0
+        forced_src = "forced_win"
+    else:
+        try:
+            forced_base = float(registry.score_actions_resnet(state, actions)[0][1])
+            forced_wp = estimate_win_rate_from_resnet(forced_base)
+            forced_src = "resnet_est"
+        except Exception:
+            forced_base = 0.0
+            forced_wp = None
+            forced_src = "forced_single_legal"
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return {
+        "best_action": act_obj,
+        "strategy_used": "forced_single_legal",
+        "win_rate": forced_wp,
+        "win_rate_source": forced_src,
+        "candidates": [
+            {
+                "cards": act_obj["cards"],
+                "compact": act_obj["compact"],
+                "combo_type": act_obj["combo_type"],
+                "base_score": round(forced_base, 4),
+                "resnet_score": round(forced_base, 4) if forced_src == "resnet_est" else None,
+                "search_adp": round(forced_base, 4),
+                "search_wp": forced_wp if forced_src == "forced_win" else None,
+                "est_wp": forced_wp,
+                "rollouts": 0,
+                "exact_solved": 0,
+            }
+        ],
+        "stats": {
+            "root_blend": root_blend,
+            "elapsed_ms": round(elapsed_ms, 2),
+            "simulations_run": 0,
+            "worlds_evaluated": 0,
+            "nodes_searched": 0,
+            "belief": {},
+        },
+    }
+
+
+_ScoredMoves = list[tuple[list[int], float]]
+
+
+@dataclass
+class _PlaySearch:
+    """One decision. Exact search and fallback rollouts share a deadline, RNG and root."""
+
+    state: GameState
+    registry: ModelRegistry
+    scored: _ScoredMoves
+    resnet_scores: dict[tuple[int, ...], float]
+    root_stats: dict[str, Any]
+    started: float
+    deadline: float
+    rng: random.Random
+    workers: int
+    rollout_policy: str
+    nodes_searched: int = 0
+    belief: dict[str, Any] = field(default_factory=dict)
+
+    def candidate(
+        self, cards: list[int], prior: float, adp: float, wp: float | None,
+        *, rollouts: int = 0, solved: int = 0,
+    ) -> dict[str, Any]:
+        action = _format_action_obj(cards)
+        return {
+            "cards": action["cards"],
+            "compact": action["compact"],
+            "combo_type": action["combo_type"],
+            "base_score": round(prior, 4),
+            "resnet_score": self.resnet_scores[tuple(action["cards"])],
+            "search_adp": round(adp, 4),
+            "search_wp": round(wp, 4) if wp is not None else None,
+            "rollouts": rollouts,
+            "exact_solved": solved,
+        }
+
+    def result(
+        self, candidates: list[dict[str, Any]], strategy: str, *, worlds: int = 0,
+        simulations: int = 0, estimate_source: str | None = None,
+        finished: float | None = None,
+    ) -> dict[str, Any]:
+        best = candidates[0]
+        if finished is None:
+            finished = time.perf_counter()
+        elapsed_ms = (finished - self.started) * 1000.0
+        return {
+            "best_action": _format_action_obj(best["cards"]),
+            "strategy_used": strategy,
+            "win_rate": best["est_wp"] if estimate_source else best["search_wp"],
+            "win_rate_source": estimate_source or strategy,
+            "candidates": candidates,
+            "stats": {
+                **self.root_stats,
+                "elapsed_ms": round(elapsed_ms, 2),
+                "simulations_run": simulations,
+                "worlds_evaluated": worlds,
+                "nodes_searched": self.nodes_searched,
+                "belief": self.belief,
+            },
+        }
+
+    def prior_result(
+        self, moves: _ScoredMoves, scale: float, *, expired: bool = False,
+    ) -> dict[str, Any]:
+        # Fast decisions stop timing before formatting. Expired searches include formatting.
+        finished = None if expired else time.perf_counter()
+        candidates = []
+        for cards, score in moves:
+            item = self.candidate(cards, score, score * scale, None)
+            wins = len(cards) == len(self.state.hand)
+            item["est_wp"] = 1.0 if wins else estimate_win_rate_from_resnet(score)
+            candidates.append(item)
+        # A search that ran out of time historically labels even a winning move as an estimate.
+        forced = not expired and len(moves[0][0]) == len(self.state.hand)
+        source = "forced_win" if forced else "resnet_est"
+        return self.result(candidates, "base_resnet", estimate_source=source, finished=finished)
+
+    def solve_worlds(
+        self, solve_perfect_endgame: Callable[..., Any], actions: list[list[int]],
+        priors: list[float], prior_weight: float, max_worlds: int, exact_only: bool,
+    ) -> list[list[float]]:
+        state = self.state
+        worlds, self.belief = sample_determinizations(state, max_worlds, rng=self.rng, stratified=True)
+        keys = [tuple(action) for action in actions]
+        rows: list[list[float]] = []
+        attempted = 0
+
+        def _solve_one_world(w: dict[str, list[int]], limit_ms: int) -> Any:
+            return solve_perfect_endgame(
+                hands=w,
+                current_pos=state.position,
+                last_move=state.last_move,
+                last_move_pos=state.last_move_pos,
+                bomb_count=state.bomb_count,
+                landlord_moves=state.landlord_moves_count,
+                peasant_moves=state.peasant_moves_count,
+                base_score=state.base_score,
+                max_multiplier=state.max_multiplier or 0,
+                candidate_actions=actions,
+                max_nodes=2_000_000,
+                time_limit_ms=limit_ms,
+            )
+
+        wave_size = max(self.workers * 2, 4)
+        world_cursor = 0
+
+        with ThreadPoolExecutor(max_workers=self.workers) as tpool:
+            while world_cursor < len(worlds):
+                rem_ms = (self.deadline - time.perf_counter()) * 1000.0
+                if rem_ms <= 25.0:
+                    break
+                # Keep probe fast on wave 1 so if the tree is too deep we preserve budget for PIMC.
+                if world_cursor == 0:
+                    per_world_ms = int(min(max(rem_ms * 0.18, 60.0), 260.0))
+                else:
+                    per_world_ms = int(min(max(rem_ms * 0.30, 60.0), 380.0))
+
+                wave = worlds[world_cursor : world_cursor + wave_size]
+                world_cursor += len(wave)
+
+                futs = [tpool.submit(_solve_one_world, w, per_world_ms) for w in wave]
+                wave_solved = 0
+                for fut in as_completed(futs):
+                    res = fut.result()
+                    attempted += 1
+                    self.nodes_searched += int(res.nodes_searched)
+                    row = _endgame_row(res, state, keys)
+                    if row is not None:
+                        rows.append(row)
+                        wave_solved += 1
+
+                if exact_only:
+                    continue
+                # A slow first wave risks survivorship bias. Leave time for rollouts.
+                if world_cursor <= wave_size and wave_solved < math.ceil(0.75 * len(wave)):
+                    break
+                if _endgame_consensus(rows, priors, prior_weight, rem_ms):
+                    break
+
+        minimum = 1 if exact_only else min(6, max(4, attempted // 2))
+        rate = 0.25 if exact_only else 0.80
+        if len(rows) < minimum or len(rows) < rate * attempted:
+            return []
+        return rows
+
+    def endgame(
+        self, solver: Callable[..., Any], top_k: int, scale: float, max_worlds: int, exact_only: bool,
+    ) -> dict[str, Any] | None:
+        selected = _select_top_k_candidates(
+            self.scored, len(self.state.hand), top_k, gap_cutoff=0.10, special_margin=0.06, min_keep=2,
+        )
+        actions = [a for a, _ in selected]
+        priors = [score * scale for _, score in selected]
+        farmer = self.state.position != "landlord"
+        weight = 0.125 if farmer else 0.0625
+        rows = self.solve_worlds(solver, actions, priors, weight, max_worlds, exact_only)
+        if not rows:
+            return None
+
+        n = len(rows)
+        ranked = []
+        for i, (cards, score) in enumerate(selected):
+            adp = sum(row[i] for row in rows) / n
+            wp = sum(row[i] > 0 for row in rows) / n
+            if exact_only or n == 1:
+                rank = adp + 1e-4 * score
+            elif i == 0:
+                rank = 0.0
+            else:
+                mean, error = _mean_and_error([row[i] - row[0] for row in rows])
+                adjusted, se = _shrink_difference(mean, error, n, priors[i] - priors[0], weight * n)
+                rank = adjusted - (0.75 if farmer else 0.35) * se
+            ranked.append((rank, self.candidate(cards, score, adp, wp, solved=n)))
+
+        ranked.sort(key=lambda pair: pair[0], reverse=True)
+        candidates = [item for _, item in ranked]
+        if not exact_only and _is_real_registry(self.registry) and len(candidates) >= 2:
+            self.verify_override(candidates, actions[0])
+        return self.result(candidates, "endgame_exact", worlds=n)
+
+    def verify_override(self, candidates: list[dict[str, Any]], incumbent: list[int]) -> None:
+        """Check close exact decisions under imperfect information, preserving other ranks."""
+        best = candidates[0]
+        if self.state.position != "landlord":
+            # Perfect information can overstate the farmers' ability to coordinate.
+            if best["cards"] == incumbent:
+                return
+            mean, error = self.verify_pair(incumbent, best["cards"], 0.22)
+            if mean < -error:
+                index = next(i for i, item in enumerate(candidates) if item["cards"] == incumbent)
+                candidates.insert(0, candidates.pop(index))
+        elif best["cards"] == incumbent:
+            # Confirm a landlord challenger blocked by the confidence penalty.
+            index = max(range(1, len(candidates)), key=lambda i: candidates[i]["search_adp"])
+            challenger = candidates[index]
+            if challenger["search_adp"] > best["search_adp"] + 0.05:
+                mean, error = self.verify_pair(incumbent, challenger["cards"], 0.20)
+                if mean > 0.5 * error:
+                    candidates.insert(0, candidates.pop(index))
+
+    def verify_pair(
+        self, incumbent: list[int], alternative: list[int], seconds: float,
+    ) -> tuple[float, float]:
+        """Return the paired advantage and error. Insufficient evidence leaves the order intact."""
+        if self.deadline - time.perf_counter() <= 0.04:
+            return 0.0, 1.0
+        self.registry.load_resnet()
+        if self.registry.has_student():
+            self.registry.load_student()
+        else:
+            self.registry.load_adp()
+        end = min(self.deadline - 0.02, time.perf_counter() + seconds)
+        if end <= time.perf_counter() + 0.02:
+            return 0.0, 1.0
+
+        payload = _play_payload(self.state, solve_leaves=False)
+        differences: list[float] = []
+        worlds, _ = sample_determinizations(self.state, 48, rng=self.rng)
+        cursor = 0
+        while time.perf_counter() < end and len(differences) < 160:
+            if cursor + 16 > len(worlds):
+                worlds, _ = sample_determinizations(self.state, 48, rng=self.rng)
+                cursor = 0
+            batch = _eval_play_world_batch(
+                payload, worlds[cursor:cursor + 16], [incumbent, alternative],
+                self.rollout_policy, registry=self.registry,
+            )
+            cursor += 16
+            differences.extend(pair[1][0] - pair[0][0] for pair in batch)
+        if len(differences) < 16:
+            return 0.0, 1.0
+        return _mean_and_error(differences)
+
+    def pimc(self, selected: _ScoredMoves, scale: float, position_unit: float) -> dict[str, Any]:
+        moves = [_RolloutMove(cards, score) for cards, score in selected]
+        self.run_rollouts(moves, scale)
+        worlds = moves[0].count
+        if not worlds:
+            return self.prior_result(selected, scale, expired=True)
+
+        prior_n = 22.0 if self.state.position == "landlord" else 20.0
+        error_floor = 0.045 * float(self.state.base_score) * position_unit
+        ranked = sorted(
+            moves, reverse=True,
+            key=lambda move: move.rank(moves[0], scale, prior_n, error_floor),
+        )
+        candidates = [
+            self.candidate(
+                move.cards, move.prior, move.score / max(1, move.count),
+                move.wins / max(1, move.count), rollouts=move.count,
+            )
+            for move in ranked
+        ]
+        return self.result(
+            candidates, "pimc_rollout", worlds=worlds, simulations=sum(m.count for m in moves),
+        )
+
+    def run_rollouts(self, moves: list[_RolloutMove], scale: float) -> None:
+        """Keep each in-flight batch paired with the moves active when it was submitted."""
+        state, registry = self.state, self.registry
+        workers, rollout_policy = self.workers, self.rollout_policy
+        landlord = state.position == "landlord"
+        payload = _play_payload(state, solve_leaves=landlord)
+        pool = _get_or_create_pool(
+            workers, registry,
+            allow_cold_start=self.deadline - time.perf_counter() >= _COLD_POOL_MIN_BUDGET_SEC,
+        )
+        deadline = self.deadline if pool is None else self.deadline - _POOL_DEADLINE_MARGIN_SEC
+        batch_size = max(workers * 8, 32)
+        worlds, self.belief = sample_determinizations(state, batch_size, rng=self.rng)
+        cursor = 0
+        active = moves
+        sim_rate: float | None = None
+
+        def next_worlds() -> list[dict[str, list[int]]]:
+            nonlocal cursor, worlds
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0.0:
+                return []
+            if sim_rate is not None:
+                size = _task_size(sim_rate / len(active), remaining)
+            elif pool is not None:
+                size = 2
+            elif landlord and _is_real_registry(registry):
+                size = max(1, min(6, 24 // len(active)))
+            else:
+                size = 1
+            if cursor + size > len(worlds):
+                worlds, _ = sample_determinizations(state, max(batch_size, size * 2), rng=self.rng)
+                cursor = 0
+            cursor += size
+            return worlds[cursor - size:cursor]
+
+        def record(batch: list[list[tuple[float, float]]], submitted: list[_RolloutMove]) -> None:
+            nonlocal active
+            for row in batch:
+                base_score, base_win = row[0]
+                for i, move in enumerate(submitted):
+                    score, win = row[i]
+                    move.score += score
+                    move.wins += win
+                    move.count += 1
+                    if i:
+                        move.differences.append(score - base_score)
+                        move.win_differences.append(win - base_win)
+            active = _prune_rollouts(active, scale)
+
+        if pool is None:
+            _preload_rollouts(registry)
+            while chunk := next_worlds():
+                actions = [move.cards for move in active]
+                started = time.perf_counter()
+                batch = _eval_play_world_batch(payload, chunk, actions, rollout_policy, registry=registry)
+                sim_rate = len(chunk) * len(active) / max(time.perf_counter() - started, 1e-6)
+                record(batch, active)
+            return
+
+        in_flight: dict[Any, tuple[int, float, list[_RolloutMove]]] = {}
+
+        def submit() -> None:
+            if chunk := next_worlds():
+                actions = [move.cards for move in active]
+                future = pool.submit(_eval_play_world_batch, payload, chunk, actions, rollout_policy)
+                in_flight[future] = (len(chunk) * len(active), time.perf_counter(), active)
+
+        for _ in range(workers):
+            submit()
+        while in_flight:
+            future = next(as_completed(list(in_flight)))
+            simulations, started, submitted = in_flight.pop(future)
+            batch = future.result()
+            sim_rate = simulations / max(time.perf_counter() - started, 1e-6)
+            record(batch, submitted)
+            submit()
+
+
+@dataclass
+class _RolloutMove:
+    """Totals for one move, with paired differences only on its own sampled worlds."""
+
+    cards: list[int]
+    prior: float
+    count: int = 0
+    score: float = 0.0
+    wins: float = 0.0
+    differences: list[float] = field(default_factory=list)
+    win_differences: list[float] = field(default_factory=list)
+
+    def mean_difference(self) -> float:
+        return sum(self.differences) / max(1, self.count)
+
+    def rank(
+        self, incumbent: _RolloutMove, scale: float, prior_n: float, error_floor: float,
+    ) -> float:
+        if self is incumbent:
+            return 0.0
+        n = self.count
+        mean = self.mean_difference()
+        win_gain = sum(self.win_differences) / max(1, n)
+        prior_gain = self.prior * scale - incumbent.prior * scale
+        if n < 24 or mean <= 0.0 or win_gain < -1e-9:
+            return -1.0 + prior_gain
+
+        # Keep a floor on uncertainty even with many samples from a biased rollout policy.
+        variance = sum((d - mean) ** 2 for d in self.differences) / (n - 1)
+        error = math.sqrt(variance / n + error_floor * error_floor)
+        adjusted, se = _shrink_difference(mean, error, n, prior_gain, prior_n)
+        new_bomb = is_bomb_or_rocket(self.cards) and not is_bomb_or_rocket(incumbent.cards)
+        lower_bound = adjusted - (2.30 if new_bomb else 1.95) * se
+        return lower_bound if lower_bound > 0.0 else lower_bound - 1e-3
+
+
+def _prune_rollouts(active: list[_RolloutMove], scale: float) -> list[_RolloutMove]:
+    """Progressively narrow the field, retaining the incumbent and at least one rival."""
+    incumbent = active[0]
+    if len(active) <= 2 or incumbent.count < 16:
+        return active
+    challengers = active[1:]
+    best_mean = max([0.0] + [m.mean_difference() for m in challengers if m.count >= 48])
+    kept = [incumbent]
+    for move in challengers:
+        if move.count < 16:
+            kept.append(move)
+            continue
+        mean, se = _mean_and_error(move.differences)
+        prior_gain = (move.prior - incumbent.prior) * scale
+        if move.count < 24:
+            keep = not (mean + 3.0 * se < 0.0 and prior_gain < -0.15)
+        else:
+            keep = mean + 2.5 * se >= 0.0
+            if move.count >= 48:
+                keep = keep and mean + 1.8 * se >= best_mean
+        if keep:
+            kept.append(move)
+    if len(kept) == 1:
+        kept.append(max(challengers, key=_RolloutMove.mean_difference))
+    return kept
 
 
 # ---------------------------------------------------------------------------
@@ -843,8 +1324,8 @@ def search_play(
 
     Modes:
     - `"fast"` (or `budget_sec <= 0.05`): play root scores without search.
-    - `"auto"`: ResNet Top-K pruning -> C++ Exact Endgame Solver if eligible -> Multi-core PIMC Rollouts.
-    - `"search"` / `"pimc"`: ResNet Top-K pruning -> Multi-core PIMC Rollouts (skipping endgame solver).
+    - `"auto"`: try exact endgame solving when eligible, then fall back to rollouts.
+    - `"search"` / `"pimc"`: prune by the play prior and run PIMC rollouts directly.
     - `"endgame"`: prioritize C++ Exact Endgame Solver.
     """
     t0 = time.perf_counter()
@@ -861,54 +1342,9 @@ def search_play(
         )
 
     root_blend = getattr(registry, "root_student", None) is not None
-    # Fast path 1: forced single legal action.
     if len(actions) == 1:
-        only_act = sorted(actions[0])
-        act_obj = _format_action_obj(only_act)
-        if len(only_act) == len(state.hand):
-            forced_base = 0.25
-            forced_wp: float | None = 1.0
-            forced_src = "forced_win"
-        else:
-            try:
-                forced_base = float(registry.score_actions_resnet(state, actions)[0][1])
-                forced_wp = estimate_win_rate_from_resnet(forced_base)
-                forced_src = "resnet_est"
-            except Exception:
-                forced_base = 0.0
-                forced_wp = None
-                forced_src = "forced_single_legal"
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return {
-            "best_action": act_obj,
-            "strategy_used": "forced_single_legal",
-            "win_rate": forced_wp,
-            "win_rate_source": forced_src,
-            "candidates": [
-                {
-                    "cards": act_obj["cards"],
-                    "compact": act_obj["compact"],
-                    "combo_type": act_obj["combo_type"],
-                    "base_score": round(forced_base, 4),
-                    "resnet_score": round(forced_base, 4) if forced_src == "resnet_est" else None,
-                    "search_adp": round(forced_base, 4),
-                    "search_wp": forced_wp if forced_src == "forced_win" else None,
-                    "est_wp": forced_wp,
-                    "rollouts": 0,
-                    "exact_solved": 0,
-                }
-            ],
-            "stats": {
-                "root_blend": root_blend,
-                "elapsed_ms": round(elapsed_ms, 2),
-                "simulations_run": 0,
-                "worlds_evaluated": 0,
-                "nodes_searched": 0,
-                "belief": {},
-            },
-        }
+        return _forced_play(state, registry, actions, root_blend, t0)
 
-    # Step 1: DouZero_ResNet prior evaluation & Top-K candidate pruning.
     raw_scored = registry.score_actions_resnet(state, actions)
     resnet_scores = {tuple(sorted(a)): round(float(q), 4) for a, q in raw_scored}
     root_stats = {
@@ -922,689 +1358,38 @@ def search_play(
         key=lambda x: x[1],
         reverse=True,
     )
-
-    # Fast path 2: fast mode or near-zero budget.
+    search = _PlaySearch(
+        state=state, registry=registry, scored=scored, resnet_scores=resnet_scores,
+        root_stats=root_stats, started=t0, deadline=deadline, rng=rng, workers=workers,
+        rollout_policy=rollout_policy,
+    )
     if mode == "fast" or budget_sec <= 0.05:
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        best_cards = scored[0][0]
-        cands_out = []
-        for a, s in scored[: max(top_k, 1)]:
-            ao = _format_action_obj(a)
-            est_wp = 1.0 if len(a) == len(state.hand) else estimate_win_rate_from_resnet(s)
-            cands_out.append(
-                {
-                    "cards": ao["cards"],
-                    "compact": ao["compact"],
-                    "combo_type": ao["combo_type"],
-                    "base_score": round(s, 4),
-                    "resnet_score": resnet_scores[tuple(ao["cards"])],
-                    "search_adp": round(s, 4),
-                    "search_wp": None,
-                    "est_wp": est_wp,
-                    "rollouts": 0,
-                    "exact_solved": 0,
-                }
+        # Fast responses report search_adp in the original network units.
+        return search.prior_result(scored[:max(top_k, 1)], scale=1.0)
+
+    unit = _position_unit(state)
+    scale = 8.0 * float(state.base_score) * unit
+    limit = max(1, int(top_k))
+    if mode in ("auto", "endgame"):
+        functions = _load_endgame_fns()
+        if functions and functions[0](state.cards_left) and time.perf_counter() < deadline - 0.02:
+            result = search.endgame(
+                functions[1], limit, scale, max_worlds=96 if budget_sec >= 0.8 else 48,
+                exact_only=mode == "endgame",
             )
-        best_est_wp = cands_out[0]["est_wp"]
-        return {
-            "best_action": _format_action_obj(best_cards),
-            "strategy_used": "base_resnet",
-            "win_rate": best_est_wp,
-            "win_rate_source": "forced_win" if len(best_cards) == len(state.hand) else "resnet_est",
-            "candidates": cands_out,
-            "stats": {
-                **root_stats,
-                "elapsed_ms": round(elapsed_ms, 2),
-                "simulations_run": 0,
-                "worlds_evaluated": 0,
-                "nodes_searched": 0,
-                "belief": {},
-            },
-        }
+            if result is not None:
+                return result
 
-    unit_scales = _compute_endgame_unit_scales(state)
-    pos_unit = (
-        unit_scales[0]
-        if state.position == "landlord"
-        else (unit_scales[1] if state.position == "landlord_down" else unit_scales[2])
-    )
-    # Calibrated conversion from DouZero_ResNet Q (+/-0.125 = 0-bomb win/loss) to Classic ADP.
-    resnet_to_adp = 8.0 * float(state.base_score) * pos_unit
-
-    nodes_searched = 0
-    belief_info: dict[str, Any] = {}
-
-    # Step 2: C++17 Exact Endgame Alpha-Beta Solver (multi-threaded via ctypes GIL release).
-    endgame_fns = _load_endgame_fns() if mode in ("auto", "endgame") else None
-    try_endgame = endgame_fns is not None and endgame_fns[0](state.cards_left)
-    if try_endgame and time.perf_counter() < deadline - 0.02:
-        _, solve_perfect_endgame = endgame_fns
-        eg_selected = _select_top_k_candidates(
-            scored,
-            len(state.hand),
-            max(1, int(top_k)),
-            gap_cutoff=0.10,
-            special_margin=0.06,
-            min_keep=2,
-        )
-        eg_cand_actions = [a for a, _ in eg_selected]
-        eg_cand_base = [s for _, s in eg_selected]
-        eg_key_to_idx = {tuple(a): i for i, a in enumerate(eg_cand_actions)}
-        eg_num_cands = len(eg_cand_actions)
-
-        # Sample stratified endgame world batch (zero-bias 2-level RJ/BJ stratification
-        # on the single endgame batch: 24w consensus early-stop, 48w normal cap, up to 96w on razor-close splits).
-        max_endgame_worlds = 96 if budget_sec >= 0.8 else 48
-        eg_worlds, belief_info = sample_determinizations(
-            state, max_endgame_worlds, rng=rng, stratified=True
-        )
-
-        eg_sum_score = [0.0] * eg_num_cands
-        eg_sum_win = [0.0] * eg_num_cands
-        eg_count = [0] * eg_num_cands
-        eg_world_scores: list[list[float]] = []
-        eg_solved_worlds = 0
-        eg_attempted_worlds = 0
-
-        def _solve_one_world(w: dict[str, list[int]], limit_ms: int) -> Any:
-            return solve_perfect_endgame(
-                hands=w,
-                current_pos=state.position,
-                last_move=state.last_move,
-                last_move_pos=state.last_move_pos,
-                bomb_count=state.bomb_count,
-                landlord_moves=state.landlord_moves_count,
-                peasant_moves=state.peasant_moves_count,
-                base_score=state.base_score,
-                max_multiplier=state.max_multiplier or 0,
-                candidate_actions=eg_cand_actions,
-                max_nodes=2_000_000,
-                time_limit_ms=limit_ms,
-            )
-
-        wave_size = max(workers * 2, 4)
-        world_cursor = 0
-
-        with ThreadPoolExecutor(max_workers=workers) as tpool:
-            while world_cursor < len(eg_worlds):
-                rem_ms = (deadline - time.perf_counter()) * 1000.0
-                if rem_ms <= 25.0:
-                    break
-                # Keep probe fast on wave 1 so if the tree is too deep we preserve budget for PIMC.
-                if world_cursor == 0:
-                    per_world_ms = int(min(max(rem_ms * 0.18, 60.0), 260.0))
-                else:
-                    per_world_ms = int(min(max(rem_ms * 0.30, 60.0), 380.0))
-
-                wave = eg_worlds[world_cursor : world_cursor + wave_size]
-                world_cursor += len(wave)
-
-                futs = [tpool.submit(_solve_one_world, w, per_world_ms) for w in wave]
-                wave_solved = 0
-                for fut in as_completed(futs):
-                    res = fut.result()
-                    eg_attempted_worlds += 1
-                    nodes_searched += int(res.nodes_searched)
-                    if res.solved and res.action_scores:
-                        # Map exact scores for all candidates in this world (unbiased aggregation).
-                        mapped: dict[int, float] = {}
-                        for asc in res.action_scores:
-                            if not asc.solved:
-                                continue
-                            idx = eg_key_to_idx.get(tuple(sorted(asc.action)))
-                            if idx is not None:
-                                mapped[idx] = _endgame_landlord_score_to_player_score(
-                                    float(asc.landlord_score), state
-                                )
-                        if len(mapped) == eg_num_cands:
-                            eg_solved_worlds += 1
-                            wave_solved += 1
-                            row = [0.0] * eg_num_cands
-                            for idx, p_score in mapped.items():
-                                eg_sum_score[idx] += p_score
-                                eg_sum_win[idx] += 1.0 if p_score > 0.0 else 0.0
-                                eg_count[idx] += 1
-                                row[idx] = p_score
-                            eg_world_scores.append(row)
-
-                # Bail out early if wave 1 has too many timeouts (prevents survivorship bias).
-                if world_cursor <= wave_size and mode != "endgame":
-                    if wave_solved < max(1, int(math.ceil(0.75 * len(wave)))):
-                        break
-                # Consensus early-stop at 24w (no challenger) or 48w (unless razor-close uncertain override).
-                if eg_solved_worlds >= 24 and mode != "endgame":
-                    any_close = False
-                    any_razor = False
-                    eg_p_tmp = (
-                        (0.125 * eg_solved_worlds)
-                        if state.position != "landlord"
-                        else (0.0625 * eg_solved_worlds)
-                    )
-                    eg_pr_tmp = [s * resnet_to_adp for s in eg_cand_base]
-                    for ci in range(1, eg_num_cands):
-                        ds_c = [r[ci] - r[0] for r in eg_world_scores]
-                        md_c = sum(ds_c) / eg_solved_worlds
-                        vd_c = sum((x - md_c) ** 2 for x in ds_c) / max(1, eg_solved_worlds - 1)
-                        sd_c = math.sqrt(vd_c / eg_solved_worlds)
-                        if md_c + 1.5 * sd_c > 0.0:
-                            any_close = True
-                        pr_d = eg_pr_tmp[ci] - eg_pr_tmp[0]
-                        pm_d = (eg_solved_worlds * md_c + eg_p_tmp * pr_d) / (
-                            eg_solved_worlds + eg_p_tmp
-                        )
-                        ps_d = sd_c * (eg_solved_worlds / (eg_solved_worlds + eg_p_tmp))
-                        if pm_d > -0.25 * ps_d and pm_d < 2.2 * ps_d:
-                            any_razor = True
-                    if not any_close:
-                        break
-                    if eg_solved_worlds >= 48 and (not any_razor or rem_ms < 220.0):
-                        break
-
-        min_required = 1 if mode == "endgame" else min(6, max(4, eg_attempted_worlds // 2))
-        min_solve_rate = 0.25 if mode == "endgame" else 0.80
-        if eg_solved_worlds >= min_required and eg_solved_worlds >= min_solve_rate * max(
-            1, eg_attempted_worlds
-        ):
-            # Guard against PIMC strategy fusion (clairvoyant farmer telepathy on noisy
-            # bomb swings) with light Bayesian shrinkage toward calibrated ResNet prior.
-            eg_prior_adps = [s * resnet_to_adp for s in eg_cand_base]
-            eg_w = len(eg_world_scores)
-            eg_prior_n = (0.125 * eg_w) if state.position != "landlord" else (0.0625 * eg_w)
-            eg_z = 0.75 if state.position != "landlord" else 0.35
-
-            ranked_items = []
-            for i in range(eg_num_cands):
-                cnt = eg_count[i]
-                adp = eg_sum_score[i] / cnt if cnt > 0 else eg_cand_base[i]
-                wp = eg_sum_win[i] / cnt if cnt > 0 else None
-                if eg_w <= 1 or mode == "endgame":
-                    rank_key = adp + 1e-4 * eg_cand_base[i]
-                elif i == 0:
-                    rank_key = 0.0
-                else:
-                    diffs = [r[i] - r[0] for r in eg_world_scores]
-                    mean_d = sum(diffs) / eg_w
-                    var_d = sum((d - mean_d) ** 2 for d in diffs) / (eg_w - 1)
-                    se_d = math.sqrt(var_d / eg_w)
-                    prior_d = eg_prior_adps[i] - eg_prior_adps[0]
-                    post_mean_d = (eg_w * mean_d + eg_prior_n * prior_d) / (eg_w + eg_prior_n)
-                    post_se_d = se_d * (eg_w / (eg_w + eg_prior_n))
-                    rank_key = post_mean_d - eg_z * post_se_d
-                ao = _format_action_obj(eg_cand_actions[i])
-                ranked_items.append(
-                    (
-                        rank_key,
-                        {
-                            "cards": ao["cards"],
-                            "compact": ao["compact"],
-                            "combo_type": ao["combo_type"],
-                            "base_score": round(eg_cand_base[i], 4),
-                            "resnet_score": resnet_scores[tuple(ao["cards"])],
-                            "search_adp": round(adp, 4),
-                            "search_wp": round(wp, 4) if wp is not None else None,
-                            "rollouts": 0,
-                            "exact_solved": cnt,
-                        },
-                    )
-                )
-
-            ranked_items.sort(key=lambda x: x[0], reverse=True)
-
-            # Hybrid Exact+PIMC Endgame Verification (uses ~200ms of unused endgame budget on
-            # the ~4% of close/override endgame turns):
-            #   - Farmers (2v1): veto double-dummy telepathy overrides that lose by >1.0 sigma
-            #     under imperfect-information PIMC rollouts.
-            #   - Landlord (1v2): confirm marginal exact minimax challengers (+0.05 ADP) blocked
-            #     by eg_z when imperfect-information PIMC independently agrees (>+0.5 sigma).
-            if mode != "endgame" and _is_real_registry(registry) and len(ranked_items) >= 2:
-                def _verify_endgame_pair_pimc(alt_cards: list[int], ver_sec: float) -> tuple[float, float, int]:
-                    if deadline - time.perf_counter() <= 0.04:
-                        return 0.0, 1.0, 0
-                    registry.load_resnet()
-                    if registry.has_student():
-                        registry.load_student()
-                    else:
-                        registry.load_adp()
-                    ver_end = min(deadline - 0.02, time.perf_counter() + ver_sec)
-                    if ver_end <= time.perf_counter() + 0.02:
-                        return 0.0, 1.0, 0
-                    ver_payload = {
-                        "position": state.position,
-                        "three_landlord_cards": list(state.three_landlord_cards),
-                        "played_cards": {p: list(state.played_cards.get(p, [])) for p in POSITIONS},
-                        "action_seq": [(p, list(a)) for p, a in state.action_seq],
-                        "last_move": list(state.last_move),
-                        "last_move_pos": state.last_move_pos,
-                        "bomb_count": state.bomb_count,
-                        "landlord_moves_count": state.landlord_moves_count,
-                        "peasant_moves_count": state.peasant_moves_count,
-                        "base_score": state.base_score,
-                        "multipliers": dict(state.multipliers),
-                        "max_multiplier": state.max_multiplier,
-                        "resnet_to_adp": resnet_to_adp,
-                        "endgame_leaf_max_cards": 0,
-                        "endgame_leaf_min_hand": 0,
-                    }
-                    pair_acts = [eg_cand_actions[0], alt_cards]
-                    ver_ds: list[float] = []
-                    ver_wq, _ = sample_determinizations(state, 48, rng=rng)
-                    ver_wi = 0
-                    while time.perf_counter() < ver_end and len(ver_ds) < 160:
-                        if ver_wi + 16 > len(ver_wq):
-                            ver_wq, _ = sample_determinizations(state, 48, rng=rng)
-                            ver_wi = 0
-                        ver_ev = _eval_play_world_batch(
-                            ver_payload, ver_wq[ver_wi : ver_wi + 16], pair_acts, rollout_policy, registry=registry
-                        )
-                        ver_wi += 16
-                        for we in ver_ev:
-                            ver_ds.append(we[1][0] - we[0][0])
-                    if len(ver_ds) < 16:
-                        return 0.0, 1.0, len(ver_ds)
-                    vm = sum(ver_ds) / len(ver_ds)
-                    vv = sum((x - vm) ** 2 for x in ver_ds) / max(1, len(ver_ds) - 1)
-                    return vm, math.sqrt(vv / len(ver_ds)), len(ver_ds)
-
-                if state.position != "landlord" and ranked_items[0][1]["cards"] != eg_cand_actions[0]:
-                    pm, pse, pn = _verify_endgame_pair_pimc(ranked_items[0][1]["cards"], 0.22)
-                    if pn >= 16 and pm < -1.0 * pse:
-                        for ri, (_, it) in enumerate(ranked_items):
-                            if it["cards"] == eg_cand_actions[0]:
-                                ranked_items.insert(0, ranked_items.pop(ri))
-                                break
-                elif state.position == "landlord" and ranked_items[0][1]["cards"] == eg_cand_actions[0]:
-                    best_alt = max(
-                        (it for _, it in ranked_items if it["cards"] != eg_cand_actions[0]),
-                        key=lambda it: it["search_adp"],
-                    )
-                    if best_alt["search_adp"] > ranked_items[0][1]["search_adp"] + 0.05:
-                        pm, pse, pn = _verify_endgame_pair_pimc(best_alt["cards"], 0.20)
-                        if pn >= 16 and pm > 0.5 * pse:
-                            for ri, (_, it) in enumerate(ranked_items):
-                                if it["cards"] == best_alt["cards"]:
-                                    ranked_items.insert(0, ranked_items.pop(ri))
-                                    break
-
-            cands_out = [item for _, item in ranked_items]
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return {
-                "best_action": _format_action_obj(cands_out[0]["cards"]),
-                "strategy_used": "endgame_exact",
-                "win_rate": cands_out[0]["search_wp"],
-                "win_rate_source": "endgame_exact",
-                "candidates": cands_out,
-                "stats": {
-                    **root_stats,
-                    "elapsed_ms": round(elapsed_ms, 2),
-                    "simulations_run": 0,
-                    "worlds_evaluated": eg_solved_worlds,
-                    "nodes_searched": nodes_searched,
-                    "belief": belief_info,
-                },
-            }
-
-    # Step 3: Seat-Asymmetric Belief-Sampled PIMC Rollouts with Common Random Numbers (CRN).
-    # Landlord (1v2, zero teammate telepathy) focuses CRN budget on top-4 moves and resolves
-    # late rollout tails (<=16 cards, min_hand <=5) via the exact C++ endgame solver.
-    # Farmers (2v1) keep pure neural rollouts (no double-dummy leaf telepathy) with a tighter guard.
-    is_farmer = state.position != "landlord"
-    pimc_top_k = max(1, int(top_k)) if is_farmer else min(max(1, int(top_k)), 4)
-    pimc_gap_cutoff = 0.075 if is_farmer else 0.055
+    # Focus landlord rollouts on four moves. Farmers keep a wider field.
+    farmer = state.position != "landlord"
     selected = _select_top_k_candidates(
-        scored,
-        len(state.hand),
-        pimc_top_k,
-        gap_cutoff=pimc_gap_cutoff,
-        special_margin=0.035,
-        min_keep=1 if mode != "search" else 2,
+        scored, len(state.hand), limit if farmer else min(limit, 4),
+        gap_cutoff=0.075 if farmer else 0.055, special_margin=0.035,
+        min_keep=2 if mode == "search" else 1,
     )
-    cand_actions = [a for a, _ in selected]
-    cand_base_scores = [s for _, s in selected]
-    num_cands = len(cand_actions)
-
-    # Confident-prior fast path: when DouZero_ResNet has a clear gap over every
-    # alternative and we are not in endgame, skip noisy midgame rollouts and return immediately.
-    if num_cands == 1:
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        cands_out = []
-        for a, s in scored[: max(top_k, 1)]:
-            ao = _format_action_obj(a)
-            est_wp = 1.0 if len(a) == len(state.hand) else estimate_win_rate_from_resnet(s)
-            cands_out.append(
-                {
-                    "cards": ao["cards"],
-                    "compact": ao["compact"],
-                    "combo_type": ao["combo_type"],
-                    "base_score": round(s, 4),
-                    "resnet_score": resnet_scores[tuple(ao["cards"])],
-                    "search_adp": round(s * resnet_to_adp, 4),
-                    "search_wp": None,
-                    "est_wp": est_wp,
-                    "rollouts": 0,
-                    "exact_solved": 0,
-                }
-            )
-        return {
-            "best_action": _format_action_obj(cand_actions[0]),
-            "strategy_used": "base_resnet",
-            "win_rate": cands_out[0]["est_wp"],
-            "win_rate_source": "forced_win" if len(cand_actions[0]) == len(state.hand) else "resnet_est",
-            "candidates": cands_out,
-            "stats": {
-                **root_stats,
-                "elapsed_ms": round(elapsed_ms, 2),
-                "simulations_run": 0,
-                "worlds_evaluated": 0,
-                "nodes_searched": nodes_searched,
-                "belief": belief_info,
-            },
-        }
-
-    state_payload = {
-        "position": state.position,
-        "three_landlord_cards": list(state.three_landlord_cards),
-        "played_cards": {p: list(state.played_cards.get(p, [])) for p in POSITIONS},
-        "action_seq": [(p, list(a)) for p, a in state.action_seq],
-        "last_move": list(state.last_move),
-        "last_move_pos": state.last_move_pos,
-        "bomb_count": state.bomb_count,
-        "landlord_moves_count": state.landlord_moves_count,
-        "peasant_moves_count": state.peasant_moves_count,
-        "base_score": state.base_score,
-        "multipliers": dict(state.multipliers),
-        "max_multiplier": state.max_multiplier,
-        "resnet_to_adp": resnet_to_adp,
-        "endgame_leaf_max_cards": 0 if is_farmer else 16,
-        "endgame_leaf_min_hand": 0 if is_farmer else 5,
-    }
-
-    sum_score = [0.0] * num_cands
-    sum_win = [0.0] * num_cands
-    rollout_counts = [0] * num_cands
-    diffs_vs_0: list[list[float]] = [[] for _ in range(num_cands)]
-    wp_diffs_vs_0: list[list[float]] = [[] for _ in range(num_cands)]
-    worlds_evaluated = 0
-    simulations_run = 0
-
-    rem_sec = deadline - time.perf_counter()
-    allow_cold_pool = rem_sec >= _COLD_POOL_MIN_BUDGET_SEC
-    pool = _get_or_create_pool(workers, registry, rollout_policy, allow_cold_start=allow_cold_pool)
-
-    # Pre-sample a chunk of worlds from belief.py and refill if budget allows more.
-    world_batch_size = max(workers * 8, 32)
-    world_queue, belief_info = sample_determinizations(state, world_batch_size, rng=rng)
-    world_idx = 0
-
-    def _next_worlds(k: int) -> list[dict[str, list[int]]]:
-        nonlocal world_queue, world_idx
-        if world_idx + k > len(world_queue):
-            world_queue, _ = sample_determinizations(state, max(world_batch_size, k * 2), rng=rng)
-            world_idx = 0
-        chunk = world_queue[world_idx : world_idx + k]
-        world_idx += k
-        return chunk
-
-    active: list[int] = list(range(num_cands))
-
-    def _maybe_prune_hopeless() -> None:
-        """3-stage progressive CRN elimination focusing remaining worlds on Top-2 finalists."""
-        nonlocal active
-        if len(active) <= 2 or worlds_evaluated < 16:
-            return
-        # Stage 1 (n>=16): drop moves >3.0 sigma below #0 whose ResNet prior is also clearly worse.
-        # Stage 2 (n>=24): standard 2.5 sigma below #0.
-        # Stage 3 (n>=48): drop moves >1.8 sigma below best active challenger (focus on Top-2).
-        best_mean = 0.0
-        if worlds_evaluated >= 48:
-            for ci in active[1:]:
-                ds_c = diffs_vs_0[ci]
-                if len(ds_c) >= 48:
-                    mc = sum(ds_c) / len(ds_c)
-                    if mc > best_mean:
-                        best_mean = mc
-        new_active = [0]
-        for ci in active[1:]:
-            ds = diffs_vs_0[ci]
-            n_d = len(ds)
-            if n_d < 16:
-                new_active.append(ci)
-                continue
-            m = sum(ds) / n_d
-            v = sum((x - m) ** 2 for x in ds) / max(1, n_d - 1)
-            se = math.sqrt(v / n_d)
-            prior_d = (cand_base_scores[ci] - cand_base_scores[0]) * resnet_to_adp
-            if n_d < 24:
-                if not (m + 3.0 * se < 0.0 and prior_d < -0.15):
-                    new_active.append(ci)
-            elif n_d < 48:
-                if m + 2.5 * se >= 0.0:
-                    new_active.append(ci)
-            else:
-                if m + 2.5 * se >= 0.0 and (m + 1.8 * se >= best_mean):
-                    new_active.append(ci)
-        if len(new_active) == 1:
-            best_ci = max(active[1:], key=lambda ci: sum(diffs_vs_0[ci]) / max(1, len(diffs_vs_0[ci])))
-            new_active.append(best_ci)
-        active = new_active
-
-    def _record_pimc_batch(
-        batch_evals: list[list[tuple[float, float]]], cur_active: list[int]
-    ) -> None:
-        nonlocal worlds_evaluated, simulations_run
-        k_act = len(cur_active)
-        for w_evals in batch_evals:
-            worlds_evaluated += 1
-            simulations_run += k_act
-            sc0, wp0 = w_evals[0]
-            sum_score[0] += sc0
-            sum_win[0] += wp0
-            rollout_counts[0] += 1
-            for j in range(1, k_act):
-                ci = cur_active[j]
-                sc_j, wp_j = w_evals[j]
-                sum_score[ci] += sc_j
-                sum_win[ci] += wp_j
-                rollout_counts[ci] += 1
-                diffs_vs_0[ci].append(sc_j - sc0)
-                wp_diffs_vs_0[ci].append(wp_j - wp0)
-
-    if pool is None:
-        if _is_real_registry(registry):
-            registry.load_adp()
-            registry.load_resnet()
-            if registry.has_student():
-                registry.load_student()
-        sim_rate: float | None = None
-        while True:
-            rem = deadline - time.perf_counter()
-            if rem <= 0.0:
-                break
-            cur_active = list(active)
-            if sim_rate is None:
-                size = (
-                    max(1, min(6, 24 // max(1, len(cur_active))))
-                    if (_is_real_registry(registry) and not is_farmer)
-                    else 1
-                )
-            else:
-                w_rate = sim_rate / max(1, len(cur_active))
-                size = int(w_rate * min(_TARGET_TASK_SEC, 0.90 * rem))
-                if size < 1:
-                    if rem > 0.12:
-                        size = 1
-                    else:
-                        break
-                size = min(size, _MAX_WORLDS_PER_TASK)
-            act_moves = [cand_actions[i] for i in cur_active]
-            chunk = _next_worlds(size)
-            started = time.perf_counter()
-            batch_evals = _eval_play_world_batch(
-                state_payload, chunk, act_moves, rollout_policy, registry=registry
-            )
-            dt = max(time.perf_counter() - started, 1e-6)
-            sim_rate = (size * len(cur_active)) / dt
-            _record_pimc_batch(batch_evals, cur_active)
-            _maybe_prune_hopeless()
-    else:
-        pool_deadline = deadline - _POOL_DEADLINE_MARGIN_SEC
-        sim_rate_p: float | None = None
-        in_flight: dict[Any, tuple[int, float, list[int]]] = {}
-
-        def _submit_pool() -> None:
-            rem = pool_deadline - time.perf_counter()
-            if rem <= 0.0:
-                return
-            cur_active = list(active)
-            if sim_rate_p is None:
-                size = 2
-            else:
-                w_rate = sim_rate_p / max(1, len(cur_active))
-                size = int(w_rate * min(_TARGET_TASK_SEC, 0.90 * rem))
-                if size < 1 and rem > 0.12:
-                    size = 1
-                size = min(size, _MAX_WORLDS_PER_TASK)
-            if size <= 0:
-                return
-            act_moves = [cand_actions[i] for i in cur_active]
-            chunk = _next_worlds(size)
-            fut = pool.submit(_eval_play_world_batch, state_payload, chunk, act_moves, rollout_policy)
-            in_flight[fut] = (size * len(cur_active), time.perf_counter(), cur_active)
-
-        for _ in range(workers):
-            _submit_pool()
-        while in_flight:
-            fut = next(as_completed(list(in_flight)))
-            n_sims, started, cur_active = in_flight.pop(fut)
-            batch_evals = fut.result()
-            sim_rate_p = n_sims / max(time.perf_counter() - started, 1e-6)
-            _record_pimc_batch(batch_evals, cur_active)
-            _maybe_prune_hopeless()
-            _submit_pool()
-
-    if worlds_evaluated == 0:
-        cands_out = []
-        for i in range(num_cands):
-            ao = _format_action_obj(cand_actions[i])
-            est_wp = (
-                1.0
-                if len(cand_actions[i]) == len(state.hand)
-                else estimate_win_rate_from_resnet(cand_base_scores[i])
-            )
-            cands_out.append(
-                {
-                    "cards": ao["cards"],
-                    "compact": ao["compact"],
-                    "combo_type": ao["combo_type"],
-                    "base_score": round(cand_base_scores[i], 4),
-                    "resnet_score": resnet_scores[tuple(ao["cards"])],
-                    "search_adp": round(cand_base_scores[i] * resnet_to_adp, 4),
-                    "search_wp": None,
-                    "est_wp": est_wp,
-                    "rollouts": 0,
-                    "exact_solved": 0,
-                }
-            )
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return {
-            "best_action": _format_action_obj(cands_out[0]["cards"]),
-            "strategy_used": "base_resnet",
-            "win_rate": cands_out[0]["est_wp"],
-            "win_rate_source": "resnet_est",
-            "candidates": cands_out,
-            "stats": {
-                **root_stats,
-                "elapsed_ms": round(elapsed_ms, 2),
-                "simulations_run": 0,
-                "worlds_evaluated": 0,
-                "nodes_searched": nodes_searched,
-                "belief": belief_info,
-            },
-        }
-
-    # Seat-Calibrated Paired-CRN Statistical Override Guard:
-    # Both seats scale prior_n & z proportionally for higher CRN world throughput (~98 w/s):
-    # Landlord (1v2, batched C++ eg_leaf16 + top-4 focus): prior_n=22, z=1.95;
-    # Farmers (2v1, SharedFastResnet + high-branching Top-8 + CRN elim): prior_n=20, z=1.95.
-    raw_adps = [sum_score[i] / max(1, rollout_counts[i]) for i in range(num_cands)]
-    raw_wps = [sum_win[i] / max(1, rollout_counts[i]) for i in range(num_cands)]
-    prior_adps = [cand_base_scores[i] * resnet_to_adp for i in range(num_cands)]
-    prior_n = 20.0 if is_farmer else 22.0
-    z_base = 1.95
-    cand0_is_bomb = is_bomb_or_rocket(cand_actions[0])
-
-    ranked_items = []
-    for i in range(num_cands):
-        n_i = rollout_counts[i]
-        adp_i = raw_adps[i]
-        wp_i = raw_wps[i]
-
-        if i == 0:
-            rank_key = 0.0
-        else:
-            ds = diffs_vs_0[i]
-            wds = wp_diffs_vs_0[i]
-            n_d = len(ds)
-            mean_d = sum(ds) / max(1, n_d)
-            mean_wd = sum(wds) / max(1, n_d)
-            if n_d < 24 or mean_d <= 0.0 or mean_wd < -1e-9:
-                # Insufficient CRN sample size or fails strict paired ADP/WP dominance guard.
-                rank_key = -1.0 + (prior_adps[i] - prior_adps[0])
-            else:
-                var_d = sum((d - mean_d) ** 2 for d in ds) / max(1, n_d - 1)
-                # Epistemic rollout-bias floor: prevents high-throughput rollouts (120+ w/s)
-                # from collapsing SE -> 0 and amplifying small student policy drift.
-                epistemic_se = 0.045 * float(state.base_score) * pos_unit
-                se_d = math.sqrt(var_d / n_d + epistemic_se * epistemic_se)
-
-                prior_d = prior_adps[i] - prior_adps[0]
-                post_mean_d = (n_d * mean_d + prior_n * prior_d) / (n_d + prior_n)
-                post_se_d = se_d * (n_d / (n_d + prior_n))
-                # Require stronger confidence to override a non-bomb with a high-variance bomb.
-                z_lcb = (
-                    max(z_base + 0.35, 2.20)
-                    if (is_bomb_or_rocket(cand_actions[i]) and not cand0_is_bomb)
-                    else z_base
-                )
-                lcb = post_mean_d - z_lcb * post_se_d
-                rank_key = lcb if lcb > 0.0 else (-1e-3 + lcb)
-
-        ao = _format_action_obj(cand_actions[i])
-        ranked_items.append(
-            (
-                rank_key,
-                {
-                    "cards": ao["cards"],
-                    "compact": ao["compact"],
-                    "combo_type": ao["combo_type"],
-                    "base_score": round(cand_base_scores[i], 4),
-                    "resnet_score": resnet_scores[tuple(ao["cards"])],
-                    "search_adp": round(adp_i, 4),
-                    "search_wp": round(wp_i, 4),
-                    "rollouts": n_i,
-                    "exact_solved": 0,
-                },
-            )
-        )
-
-    ranked_items.sort(key=lambda x: x[0], reverse=True)
-    cands_out = [item for _, item in ranked_items]
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-    return {
-        "best_action": _format_action_obj(cands_out[0]["cards"]),
-        "strategy_used": "pimc_rollout",
-        "win_rate": cands_out[0]["search_wp"],
-        "win_rate_source": "pimc_rollout",
-        "candidates": cands_out,
-        "stats": {
-            **root_stats,
-            "elapsed_ms": round(elapsed_ms, 2),
-            "simulations_run": simulations_run,
-            "worlds_evaluated": worlds_evaluated,
-            "nodes_searched": nodes_searched,
-            "belief": belief_info,
-        },
-    }
+    if len(selected) == 1:
+        return search.prior_result(scored[:max(top_k, 1)], scale)
+    return search.pimc(selected, scale, unit)
 
 
 # ---------------------------------------------------------------------------
@@ -2279,9 +2064,8 @@ def search_bid(
     simulations_run = 0
 
     rem_sec = deadline - time.perf_counter()
-    double_policy = "student" if registry.has_student() else "adp"
     pool = _get_or_create_pool(
-        workers, registry, double_policy, allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
+        workers, registry, allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
     )
 
     world_batch_size = max(workers * 8, 32)
@@ -2495,9 +2279,8 @@ def search_double(
     }
 
     rem_sec = deadline - time.perf_counter()
-    double_policy = "student" if registry.has_student() else "adp"
     pool = _get_or_create_pool(
-        workers, registry, double_policy, allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
+        workers, registry, allow_cold_start=(rem_sec >= _COLD_POOL_MIN_BUDGET_SEC)
     )
 
     world_batch_size = max(workers * 12, 48)

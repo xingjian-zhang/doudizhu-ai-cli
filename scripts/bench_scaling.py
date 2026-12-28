@@ -386,7 +386,7 @@ def warmup_pool(registry: ModelRegistry, workers: int, sample_deal: dict[str, li
     registry.load_resnet()
     registry.load_adp()
     if workers > 1:
-        pool = _get_or_create_pool(workers, registry, "adp", allow_cold_start=True)
+        pool = _get_or_create_pool(workers, registry, allow_cold_start=True)
         if pool is not None:
             # Run a tiny search_play call so all worker processes finish importing torch/ADP.
             g = game_from_deal(sample_deal)
