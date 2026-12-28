@@ -489,7 +489,7 @@ class InteractiveSession:
         if self.games_dir is None or self._state is None:
             return None
         s = self._state
-        if end_reason != "completed" and not s.action_seq and self._game_path is None:
+        if not s.action_seq and self._game_path is None and self._game_result is None and end_reason != "completed":
             return None
         try:
             import datetime as _dt
@@ -862,6 +862,8 @@ class InteractiveSession:
             for c in (result.get("candidates") or [])[:4]
         ]
         snap.ai_turn_details[ply_idx] = {
+            "budget_sec": self.budget if budget_override is None else budget_override,
+            "budget_override_sec": budget_override,
             "strategy": result.get("strategy_used", ""),
             "wp": wp,
             "wp_source": wp_src,
@@ -1503,15 +1505,13 @@ class InteractiveSession:
                 out_lines = self._cmd_go(rest)
             elif cmd == "rethink":
                 out_lines = self._cmd_rethink(rest)
-            elif cmd in ("me", "override"):
-                self._game_events.append({"cmd": "me", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
-                out_lines = self._cmd_me(rest)
-            elif cmd == "undo":
-                self._game_events.append({"cmd": "undo", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
-                out_lines = self._cmd_undo(rest)
-            elif cmd == "sync":
-                self._game_events.append({"cmd": "sync", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
-                out_lines = self._cmd_sync(rest)
+            elif cmd in ("me", "override", "undo", "sync"):
+                event = "me" if cmd == "override" else cmd
+                ply = len(self._state.action_seq) if self._state else 0
+                handlers = {"me": self._cmd_me, "undo": self._cmd_undo, "sync": self._cmd_sync}
+                out_lines = handlers[event](rest)
+                if not any(line.startswith("ERR") for line in out_lines):
+                    self._game_events.append({"cmd": event, "args": " ".join(rest), "ply": ply})
             elif cmd in ("status", "st"):
                 out_lines = self._cmd_status()
             elif cmd in ("wp", "trend"):

@@ -83,6 +83,17 @@ def root_blend_mode(game: dict[str, Any]) -> str:
     return "on" if enabled else "off"
 
 
+def game_budget(game: dict[str, Any]) -> str:
+    """The final session default in older replays cannot identify individual moves."""
+    values = {str(t.get("budget_sec", "unknown")) for t in game["turns"] if t["source"] == "ai"}
+    return ", ".join(sorted(values)) or "unknown"
+
+
+def configuration(game: dict[str, Any]) -> tuple[str, ...]:
+    return (game.get("engine") or "unknown", (game.get("search") or {}).get("mode", "unknown"),
+            root_blend_mode(game), game_budget(game))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--games-dir", default="~/.doudizhu_ai/games")
@@ -108,7 +119,12 @@ def main() -> int:
     }
     if args.source is not None and unlabelled:
         print(f"note: {unlabelled} finished games have no --source label and are not included", file=sys.stderr)
+    configs: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for game in done:
+        configs.setdefault(configuration(game), []).append(game)
     if args.latex:
+        if len(configs) > 1:
+            ap.error("Mixed engine, mode, root policy or budget. See JSON by_configuration before exporting.")
         for name, group in groups.items():
             print(latex_row(name, summarise(group)))
         return 0
@@ -126,7 +142,11 @@ def main() -> int:
         "by_engine": tally(lambda g: g.get("engine")),
         "by_root_blend": tally(root_blend_mode),
         "by_mode": tally(lambda g: (g.get("search") or {}).get("mode")),
-        "by_budget_sec": tally(lambda g: g.get("budget_sec")),
+        "by_budget_sec": tally(game_budget),
+        "by_configuration": [
+            dict(engine=engine, mode=mode, root_blend=root, budget_sec=budget, **summarise(group))
+            for (engine, mode, root, budget), group in configs.items()
+        ],
     }, indent=2, ensure_ascii=False))
     return 0
 

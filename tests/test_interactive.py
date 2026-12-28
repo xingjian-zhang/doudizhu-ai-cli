@@ -575,3 +575,29 @@ def test_invalid_sync_and_budget_leave_session_unchanged(tmp_path):
         assert session.handle_line(cmd)[0][0].startswith("ERR")
         assert session._state is state
         assert session.budget == 0.5
+
+
+def test_score_only_survives_reset(tmp_path):
+    session = _logging_session(tmp_path)
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    session.handle_line("result 12")
+    session.handle_line("reset")
+    record = _only_record(tmp_path)
+    assert record["table_result"]["score"] == 12
+    assert record["turns"] == []
+
+
+def test_replay_keeps_override_and_only_committed_events(tmp_path):
+    from research.real_games import game_budget
+
+    session = _logging_session(tmp_path)
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    session.handle_line("sync L=99")
+    session.handle_line("go 0")
+    session.handle_line("budget 3")
+    record = _only_record(tmp_path)
+    assert record["events"] == []
+    assert record["turns"][0]["budget_override_sec"] == 0
+    assert game_budget(record) == "0.0"
+    del record["turns"][0]["budget_sec"]
+    assert game_budget(record) == "unknown"
