@@ -9,7 +9,8 @@ ifeq ($(UNAME_S),Darwin)
     LDFLAGS := -dynamiclib
 else
     TARGET := libendgame.so
-    CXXFLAGS := $(CXXFLAGS_BASE) -march=native
+    ARCH_FLAGS ?= -march=native
+    CXXFLAGS := $(CXXFLAGS_BASE) $(ARCH_FLAGS)
     LDFLAGS := -shared
 endif
 

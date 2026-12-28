@@ -18,6 +18,11 @@ All pretrained checkpoints are bundled under `weights/` and portable across **Li
 
 ## Quick Setup
 
+Use an editable install from a source checkout. Keep the repository in place because
+the Python package locates the bundled checkpoints and native library beside it.
+A standalone wheel does not contain those assets. For Linux binaries shared across
+CPU models, build with `make -B -C cpp ARCH_FLAGS=` on the target architecture.
+
 ### Linux
 ```bash
 git clone https://github.com/xingjian-zhang/doudizhu-ai-cli.git
@@ -25,7 +30,7 @@ cd doudizhu-ai-cli
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python \
   --extra-index-url https://download.pytorch.org/whl/cpu \
-  --index-strategy unsafe-best-match torch numpy rich pytest
+  --index-strategy unsafe-best-match torch numpy rich pytest setuptools wheel
 uv pip install --python .venv/bin/python --no-build-isolation --no-deps -e .
 make -C cpp
 ```
@@ -38,7 +43,7 @@ git clone https://github.com/xingjian-zhang/doudizhu-ai-cli.git
 cd doudizhu-ai-cli
 # 1. Create virtualenv and install standard macOS PyTorch + numpy + rich + pytest
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python torch numpy rich pytest
+uv pip install --python .venv/bin/python torch numpy rich pytest setuptools wheel
 uv pip install --python .venv/bin/python --no-build-isolation --no-deps -e .
 
 # 2. Build the native macOS C++17 endgame solver & batched move generator (produces cpp/libendgame.dylib)
@@ -213,7 +218,7 @@ Options: `--live-file <path>` (custom sync path on both `interactive` and `watch
 ./bin/doudizhu-ai selfplay --games 10 --budget 0 --seed 42
 
 # Simulate a complete 3-player game with step-by-step trace
-.venv/bin/python scripts/simulate_game.py
+.venv/bin/python scripts/simulate_game.py --budget 0 --workers 1 --out build/replay.json
 ```
 
 ---
@@ -295,6 +300,20 @@ DOUDIZHU_ROOT_STUDENT_DIR=bundled .venv/bin/python research/eval_suite.py eval \
 
 ## Running Tests
 
+Run on a compute node. The complete suite includes throughput checks and optional
+comparisons against local DouZero and AlphaDou repositories. Set DOUZERO_ROOT and
+ALPHADOU_ROOT to their checkout paths to enable those comparisons.
+
 ```bash
 .venv/bin/pytest -v
 ```
+
+For routine correctness checks, use the same selection as CI.
+
+~~~bash
+.venv/bin/pytest -q -rs -m "not performance and not multicore and not upstream"
+.venv/bin/pytest -q -rs -m "performance or multicore"
+~~~
+
+See [Research and reproducibility](research/README.md) for frozen suites, cache
+migration, training splits and benchmarks.

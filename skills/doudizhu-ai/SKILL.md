@@ -58,7 +58,7 @@ Every time it comes back to your turn, send the other two players' moves in cloc
 pass 2
 34567 pass
 ```
-→ Outputs `PLAY <cards>` (or `PLAY PASS`). Play that move on the table and repeat until the round ends.
+→ Outputs `PLAY <cards>` (or `PASS`). Play that move on the table and repeat until the round ends.
 
 ### Step E — Record the table score
 Always enter the last move of the round too, even when an opponent goes out; the engine then prints `GAME OVER`. Before the next `new` or `reset`, enter the points you actually won or lost on the table, doubling included:

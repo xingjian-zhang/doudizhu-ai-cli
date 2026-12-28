@@ -29,3 +29,8 @@ include = ["doudizhu_ai*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "upstream: independent rule and encoder checks using external reference repositories",
+    "performance: timing assertions for controlled hardware",
+    "multicore: spawn-based process pool exercises",
+]

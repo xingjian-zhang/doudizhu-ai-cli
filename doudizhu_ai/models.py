@@ -694,6 +694,18 @@ class ModelRegistry:
             self._fast_adp[position] = FastAdp(self.load_adp()[position])
         return self._fast_adp[position]
 
+    def preload(self) -> None:
+        """Warm play, rollout, bid and double policies. Belief stays lazy."""
+        self.load_resnet()
+        self.preload_root_student()
+        self.load_adp()
+        self.load_bid_sl()
+        if self.has_bid_double():
+            self.load_bid17()
+            self.load_double20()
+        if self.has_student():
+            self.load_student()
+
     def preload_root_student(self) -> None:
         """Build the optional folded models outside the first play budget."""
         if self.root_student is not None:

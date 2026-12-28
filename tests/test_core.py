@@ -152,13 +152,14 @@ def test_legal_actions_rules():
     assert parse_cards("88883344") in moves_4_22
 
 
+@pytest.mark.upstream
 @pytest.mark.skipif(
-    not os.path.isdir("/home/antigravity/doudizhu-poc/DouZero"),
+    not os.path.isdir(os.getenv("DOUZERO_ROOT", "")),
     reason="Reference DouZero repo not present on this machine",
 )
 def test_legal_actions_matches_douzero_fuzz():
     """Fuzz-verify 100% set equivalence with DouZero MovesGener/move_selector."""
-    dz_root = "/home/antigravity/doudizhu-poc/DouZero"
+    dz_root = os.environ["DOUZERO_ROOT"]
     if dz_root not in sys.path:
         sys.path.insert(0, dz_root)
     from douzero.env.game import GameEnv as DzGameEnv
@@ -327,8 +328,9 @@ def test_model_registry_inference_and_threads():
     assert reg.score_bid_sl(monster) > reg.score_bid_sl(trash)
 
 
+@pytest.mark.upstream
 @pytest.mark.skipif(
-    not os.path.isdir("/home/antigravity/doudizhu-poc/AlphaDou"),
+    not os.path.isdir(os.getenv("ALPHADOU_ROOT", "")),
     reason="Reference AlphaDou repo not present on this machine",
 )
 def test_resnet_obs_bit_exact_against_alphadou():
@@ -336,7 +338,7 @@ def test_resnet_obs_bit_exact_against_alphadou():
     for k in list(sys.modules):
         if k == "douzero" or k.startswith("douzero."):
             del sys.modules[k]
-    ad_root = "/home/antigravity/doudizhu-poc/AlphaDou"
+    ad_root = os.environ["ALPHADOU_ROOT"]
     sys.path.insert(0, ad_root)
     try:
         from douzero.env.env_res import _get_obs_resnet
@@ -520,3 +522,13 @@ def test_malformed_bid_does_not_become_pass():
     for entry in ({"seat": "frist", "action": "pass"}, {"action": "cal"}):
         with pytest.raises(ValueError):
             _parse_bid_history([entry], "classic")
+
+
+def test_preload_respects_optional_policies():
+    registry = ModelRegistry()
+    assert registry._student is registry._bid17 is registry._double20 is None
+    registry.preload()
+    assert registry._student and registry._bid17 and registry._double20
+    disabled = ModelRegistry(student_dir="off", bid_double_dir="off")
+    disabled.preload()
+    assert disabled._student is disabled._bid17 is disabled._double20 is None

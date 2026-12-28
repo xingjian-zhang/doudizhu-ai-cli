@@ -1565,15 +1565,7 @@ def run_interactive_repl(
         session.use_color = is_tty
 
     if preload:
-        session.registry.load_resnet()
-        session.registry.preload_root_student()
-        session.registry.load_adp()
-        session.registry.load_bid_sl()
-        if session.registry.has_bid_double():
-            session.registry.load_bid17()
-            session.registry.load_double20()
-        if session.registry.has_student():
-            session.registry.load_student()
+        session.registry.preload()
 
     session._publish_live()
 

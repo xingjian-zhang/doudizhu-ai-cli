@@ -428,6 +428,7 @@ def test_search_double_monster_vs_weak_hand(registry: ModelRegistry) -> None:
     assert res_weak["multiplier"] == 1
 
 
+@pytest.mark.multicore
 def test_search_play_multicore_spawn_pool(registry: ModelRegistry) -> None:
     """Verify spawn-based 4-worker persistent pool runs cleanly without PyTorch deadlock."""
     state = _make_midgame_state_farmer_view()
