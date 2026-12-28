@@ -168,8 +168,6 @@ def _remove_cards(hand: list[int], move: list[int]) -> list[int]:
     return out
 
 
-import math
-
 _SPARK_CHARS = "▁▂▃▄▅▆▇█"
 
 _ANSI_RESET = "\033[0m"
@@ -725,18 +723,9 @@ class InteractiveSession:
     def _run_ai_play(self, snap: _SessionSnapshot, budget_override: float | None = None) -> dict[str, Any]:
         state = self._build_game_state(snap)
         budget = self.budget if budget_override is None else float(budget_override)
-        if self._play_fn is not None:
-            return self._play_fn(
-                state=state,
-                registry=self.registry,
-                budget_sec=budget,
-                top_k=self.top_k,
-                workers=self.workers,
-                mode=self.mode,
-                rollout_policy=self.rollout_policy,
-                seed=self.seed,
-            )
-        from doudizhu_ai.search import search_play
+        search_play = self._play_fn
+        if search_play is None:
+            from doudizhu_ai.search import search_play
 
         return search_play(
             state=state,
@@ -749,6 +738,14 @@ class InteractiveSession:
             seed=self.seed,
         )
 
+    def _bid_double_budget(self, override: float | None) -> float:
+        """Prefer instant Bid17Net and Double20Net decisions unless a budget was specified."""
+        if override is not None:
+            return float(override)
+        if hasattr(self.registry, "has_bid_double") and self.registry.has_bid_double():
+            return 0.0
+        return self.budget
+
     def _run_ai_bid(
         self,
         hand17: list[int],
@@ -757,24 +754,10 @@ class InteractiveSession:
         rule_mode: str,
         budget_override: float | None = None,
     ) -> dict[str, Any]:
-        if budget_override is not None:
-            budget = float(budget_override)
-        elif hasattr(self.registry, "has_bid_double") and self.registry.has_bid_double():
-            budget = 0.0  # Instant <1ms Bid17Net (faster and stronger than slow MC bidding)
-        else:
-            budget = self.budget
-        if self._bid_fn is not None:
-            return self._bid_fn(
-                hand17=hand17,
-                position=seat,
-                bid_history=bid_history,
-                rule_mode=rule_mode,
-                registry=self.registry,
-                budget_sec=budget,
-                workers=self.workers,
-                seed=self.seed,
-            )
-        from doudizhu_ai.search import search_bid
+        budget = self._bid_double_budget(budget_override)
+        search_bid = self._bid_fn
+        if search_bid is None:
+            from doudizhu_ai.search import search_bid
 
         return search_bid(
             hand17=hand17,
@@ -788,21 +771,10 @@ class InteractiveSession:
         )
 
     def _run_ai_double(self, state: GameState, budget_override: float | None = None) -> dict[str, Any]:
-        if budget_override is not None:
-            budget = float(budget_override)
-        elif hasattr(self.registry, "has_bid_double") and self.registry.has_bid_double():
-            budget = 0.0  # Instant <1ms Double20Net (hits Happy Dou Dizhu's <3s double window)
-        else:
-            budget = self.budget
-        if self._double_fn is not None:
-            return self._double_fn(
-                state=state,
-                registry=self.registry,
-                budget_sec=budget,
-                workers=self.workers,
-                seed=self.seed,
-            )
-        from doudizhu_ai.search import search_double
+        budget = self._bid_double_budget(budget_override)
+        search_double = self._double_fn
+        if search_double is None:
+            from doudizhu_ai.search import search_double
 
         return search_double(
             state=state,
