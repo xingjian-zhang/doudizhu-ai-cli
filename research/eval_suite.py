@@ -11,6 +11,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import multiprocessing as mp
@@ -36,6 +37,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from doudizhu_ai.cards import FULL_DECK, is_bomb_or_rocket, legal_actions
 from doudizhu_ai.models import ModelRegistry
+from research.provenance import digest, resnet_hashes, write_json
 from doudizhu_ai.search import search_play
 from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
 
@@ -403,6 +405,13 @@ def summarize(
     }
 
 
+def _write_suite(path: Path, records: list[dict[str, Any]]) -> None:
+    frozen = json.loads((_REPO_ROOT / "research/frozen.json").read_text())
+    if hashlib.sha256(json.dumps(records).encode()).hexdigest() != frozen[f"research/{path.name}"]:
+        raise ValueError(f"Generated {path.name} differs from the frozen suite. Refusing to overwrite.")
+    write_json(path, records)
+
+
 def cmd_generate(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -411,20 +420,24 @@ def cmd_generate(args: argparse.Namespace) -> int:
     if not dev_path.exists() or args.force:
         rng = random.Random(20260101)
         deals = [random_deal(rng) for _ in range(100)]
-        dev_path.write_text(json.dumps(deals), encoding="utf-8")
+        _write_suite(dev_path, deals)
         print(f"Wrote {dev_path} ({len(deals)} deals)")
 
     test_path = out_dir / "deals_test200.json"
     if not test_path.exists() or args.force:
         rng = random.Random(20260202)
         deals = [random_deal(rng) for _ in range(200)]
-        test_path.write_text(json.dumps(deals), encoding="utf-8")
+        _write_suite(test_path, deals)
         print(f"Wrote {test_path} ({len(deals)} deals)")
 
     eg_path = out_dir / "endgame_dev100.json"
     if not eg_path.exists() or args.force:
         rng = random.Random(20260303)
-        reg = ModelRegistry()
+        reg = ModelRegistry(resnet_dir=_REPO_ROOT / "weights/resnet", root_student_dir="off")
+        frozen = json.loads((_REPO_ROOT / "research/frozen.json").read_text())
+        for seat, actual in resnet_hashes(reg).items():
+            if actual != frozen[f"weights/resnet/{seat}.ckpt"]:
+                raise ValueError(f"Unexpected frozen ResNet weights for {seat}")
         reg.load_resnet()
         puzzles: list[dict[str, Any]] = []
         tried = 0
@@ -443,7 +456,9 @@ def cmd_generate(args: argparse.Namespace) -> int:
                 chosen = choose_resnet_action(g.to_state(), reg)
                 if g.step(chosen) is not None:
                     break
-        eg_path.write_text(json.dumps(puzzles), encoding="utf-8")
+        if len(puzzles) != 100:
+            raise RuntimeError("Could not generate 100 endgame puzzles")
+        _write_suite(eg_path, puzzles)
         print(f"Wrote {eg_path} ({len(puzzles)} puzzles from {tried} deals)")
 
     return 0
@@ -504,6 +519,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
         elapsed_sec=elapsed,
         meta={
             "suite": str(args.suite),
+            "suite_sha256": digest(Path(args.suite)),
+            "current_resnet_sha256": resnet_hashes(registry),
+            "original_resnet_sha256": resnet_hashes(ModelRegistry(resnet_sft_dir="off", root_student_dir="off")),
             "mode": args.mode,
             "cand": args.cand,
             "opp": args.opp,
@@ -513,10 +531,11 @@ def cmd_eval(args: argparse.Namespace) -> int:
             "seed": args.seed,
         },
     )
+    summary["pairs"] = results
     if registry.root_student is not None:
         summary["meta"]["root_student_dir"] = str(registry.root_student.student_dir)
     print("\n=== SUMMARY ===", flush=True)
-    print(json.dumps(summary, indent=2), flush=True)
+    print(json.dumps({k: v for k, v in summary.items() if k != "pairs"}, indent=2), flush=True)
 
     if args.json_out:
         out_p = Path(args.json_out)

@@ -42,12 +42,6 @@ from doudizhu_ai.state import GameState, POSITIONS
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 _LOCAL_WEIGHTS_DIR = _PACKAGE_ROOT / "weights"
 
-_FALLBACK_RESNET_DIR = Path("/home/antigravity/doudizhu-poc/AlphaDou/baseline/best")
-_FALLBACK_ADP_DIR = Path("/home/antigravity/doudizhu-poc/DouZero/baselines/douzero_ADP")
-_FALLBACK_BID_SL_PATH = Path(
-    "/home/antigravity/doudizhu-poc/AlphaDou/baseline/SLModel/bid_weights_new.pkl"
-)
-
 _CARD_TO_COL: dict[int, int] = {
     3: 0, 4: 1, 5: 2, 6: 3, 7: 4, 8: 5, 9: 6, 10: 7,
     11: 8, 12: 9, 13: 10, 14: 11, 17: 12,
@@ -75,15 +69,6 @@ _RESNET_FARMER_X = np.hstack((
     np.array([[1, 0.2, 1], [1, 3.5, 1], [1, 5, 4], [1.035, 1, 0.15]], dtype=np.float32).flatten(),
     np.array([1, 2.5, 1.2], dtype=np.float32),
 ))
-
-
-def _resolve_default_path(env_var: str, local_path: Path, fallback_path: Path) -> Path:
-    env_val = os.environ.get(env_var)
-    if env_val:
-        return Path(env_val)
-    if local_path.exists():
-        return local_path
-    return fallback_path
 
 
 def _cards2array(list_cards: Sequence[int]) -> np.ndarray:
@@ -571,13 +556,7 @@ class ModelRegistry:
         student_dir: str | Path | None = None,
         root_student_dir: str | Path | None = None,
     ) -> None:
-        self.resnet_dir = (
-            Path(resnet_dir)
-            if resnet_dir is not None
-            else _resolve_default_path(
-                "DOUDIZHU_RESNET_DIR", _LOCAL_WEIGHTS_DIR / "resnet", _FALLBACK_RESNET_DIR
-            )
-        )
+        self.resnet_dir = Path(resnet_dir or os.getenv("DOUDIZHU_RESNET_DIR") or _LOCAL_WEIGHTS_DIR / "resnet")
         if resnet_sft_dir is not None:
             sft_raw = str(resnet_sft_dir)
         elif resnet_dir is not None:
@@ -590,21 +569,9 @@ class ModelRegistry:
             self.resnet_sft_dir = Path(sft_raw)
         else:
             self.resnet_sft_dir = _LOCAL_WEIGHTS_DIR / "resnet_sft"
-        self.adp_dir = (
-            Path(adp_dir)
-            if adp_dir is not None
-            else _resolve_default_path(
-                "DOUDIZHU_ADP_DIR", _LOCAL_WEIGHTS_DIR / "adp", _FALLBACK_ADP_DIR
-            )
-        )
-        self.bid_sl_path = (
-            Path(bid_sl_path)
-            if bid_sl_path is not None
-            else _resolve_default_path(
-                "DOUDIZHU_BID_SL_PATH",
-                _LOCAL_WEIGHTS_DIR / "sl" / "bid_weights_new.pkl",
-                _FALLBACK_BID_SL_PATH,
-            )
+        self.adp_dir = Path(adp_dir or os.getenv("DOUDIZHU_ADP_DIR") or _LOCAL_WEIGHTS_DIR / "adp")
+        self.bid_sl_path = Path(
+            bid_sl_path or os.getenv("DOUDIZHU_BID_SL_PATH") or _LOCAL_WEIGHTS_DIR / "sl/bid_weights_new.pkl"
         )
         if bid_double_dir is not None:
             bd_raw = str(bid_double_dir)
@@ -664,19 +631,22 @@ class ModelRegistry:
         self._fast_adp: dict[str, FastAdp] = {}
         self._fast_student: dict[str, object] = {}
 
+    def resnet_path(self, position: str) -> Path:
+        """Resolve the same seat-specific weights for loading and experiment records."""
+        name = f"{position}.ckpt"
+        if self.resnet_sft_dir is not None:
+            candidate = self.resnet_sft_dir / name
+            if candidate.is_file():
+                return candidate
+        return self.resnet_dir / name
+
     def load_resnet(self) -> dict[str, ResnetModel]:
         if self._resnet is not None:
             return self._resnet
         models: dict[str, ResnetModel] = {}
         for pos in POSITIONS:
             model = ResnetModel()
-            sft_path = (
-                self.resnet_sft_dir / f"{pos}.ckpt"
-                if self.resnet_sft_dir is not None
-                else None
-            )
-            ckpt_path = sft_path if (sft_path is not None and sft_path.is_file()) else (self.resnet_dir / f"{pos}.ckpt")
-            ckpt = _load_checkpoint(ckpt_path)
+            ckpt = _load_checkpoint(self.resnet_path(pos))
             state_dict = model.state_dict()
             matched = {k: v for k, v in ckpt.items() if k in state_dict}
             if len(matched) != len(state_dict):

@@ -21,6 +21,7 @@ Evaluates:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import multiprocessing as mp
@@ -45,6 +46,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.rollout import simulate_batch
+from research.provenance import resnet_hashes, write_json
 from doudizhu_ai.search import (
     _legal_bid_actions,
     _parse_bid_history,
@@ -107,13 +109,40 @@ def _sim_resnet_batch(chunk: list[tuple[int, int, dict[str, list[int]], list[int
     return [(c[0], c[1], o) for c, o in zip(chunk, outcomes)]
 
 
+def cache_identity(bid_deals: list[dict[str, Any]]) -> dict[str, Any]:
+    ordered = json.dumps(bid_deals, sort_keys=True, separators=(",", ":")).encode()
+    return {
+        "schema": 1,
+        "deals_sha256": hashlib.sha256(ordered).hexdigest(),
+        "seats": list(POSITIONS),
+        "policy": "resnet",
+        "weights": resnet_hashes(ModelRegistry()),
+    }
+
+
+def read_outcomes(path: Path, identity: dict[str, Any], count: int) -> dict[tuple[int, int], tuple[str, int, int, int]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("identity") != identity:
+        raise ValueError(f"Legacy or mismatched outcome cache {path}. Choose a fresh --cache path.")
+    outcomes = {}
+    for deal, seat, winner, bombs, landlord, farmers in data["rows"]:
+        key = (deal, seat)
+        if key in outcomes or not (0 <= deal < count and 0 <= seat < 3):
+            raise ValueError(f"Duplicate or invalid outcome key {key}")
+        if winner not in POSITIONS or any(type(v) is not int or v < 0 for v in (bombs, landlord, farmers)):
+            raise ValueError(f"Invalid outcome for {key}")
+        outcomes[key] = (winner, bombs, landlord, farmers)
+    if len(outcomes) != 3 * count:
+        raise ValueError(f"Incomplete outcome cache {path}")
+    return outcomes
+
+
 def build_or_load_outcome_cache(
     bid_deals: list[dict[str, Any]], cache_path: Path, procs: int
 ) -> dict[tuple[int, int], tuple[str, int, int, int]]:
+    identity = cache_identity(bid_deals)
     if cache_path.is_file():
-        raw = json.loads(cache_path.read_text(encoding="utf-8"))
-        if len(raw) == len(bid_deals) * 3:
-            return {(int(r[0]), int(r[1])): (str(r[2]), int(r[3]), int(r[4]), int(r[5])) for r in raw}
+        return read_outcomes(cache_path, identity, len(bid_deals))
 
     print(f"Computing exact DouZero_ResNet outcomes for {len(bid_deals)*3} (deal, landlord_seat) games across {procs} CPUs...", flush=True)
     t0 = time.perf_counter()
@@ -140,7 +169,7 @@ def build_or_load_outcome_cache(
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     serial = [[k[0], k[1], v[0], v[1], v[2], v[3]] for k, v in sorted(out_map.items())]
-    cache_path.write_text(json.dumps(serial), encoding="utf-8")
+    write_json(cache_path, {"identity": identity, "rows": serial})
     print(f"Cached {len(out_map)} ResNet outcomes to {cache_path} in {time.perf_counter() - t0:.1f}s", flush=True)
     return out_map
 
@@ -319,7 +348,7 @@ def eval_doubling_policy(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--deals", default=str(_REPO_ROOT / "research" / "deals_test200.json"))
-    parser.add_argument("--cache", default="/scratch/qmei_root/qmei0/jimmyzxj/doudizhu_research/benchmarks/bid_double_resnet_cache_200.json")
+    parser.add_argument("--cache", default="build/benchmarks/bid-outcomes.json")
     parser.add_argument("--bid-double-dir", default=None, help="Directory with bid17.ckpt and double20.ckpt")
     parser.add_argument("--procs", type=int, default=36)
     parser.add_argument("--json-out", default=None)

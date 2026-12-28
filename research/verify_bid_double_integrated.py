@@ -10,7 +10,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import numpy as np
+from research.eval_bid_double import cache_identity, deals_to_bid_deals, read_outcomes
 
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.search import search_bid, search_double
@@ -202,12 +207,11 @@ def main() -> None:
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
-    deals = json.load(open(args.deals))[: args.limit]
-    cache_raw = json.load(open(args.cache))
-    cache_by_deal: dict[int, dict[int, tuple[str, int, int, int]]] = {}
-    for row in cache_raw:
-        di, ls = int(row[0]), int(row[1])
-        cache_by_deal.setdefault(di, {})[ls] = (str(row[2]), int(row[3]), int(row[4]), int(row[5]))
+    deals = json.loads(Path(args.deals).read_text(encoding="utf-8"))
+    identity = cache_identity(deals_to_bid_deals(deals))
+    outcomes = read_outcomes(Path(args.cache), identity, len(deals))
+    deals = deals[:args.limit]
+    cache_by_deal = [{seat: outcomes[i, seat] for seat in range(3)} for i in range(len(deals))]
 
     t0 = time.perf_counter()
     tasks = [(di, deals[di], cache_by_deal[di], args.budget, True, True) for di in range(len(deals))]
