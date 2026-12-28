@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from doudizhu_ai.cards import FULL_DECK, classify_move, legal_actions
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.search import search_bid, search_double, search_play, shutdown_worker_pool
-from doudizhu_ai.simulation import game_from_deal
+from doudizhu_ai.simulation import classic_auction, game_from_deal
 from doudizhu_ai.state import POSITIONS, classic_terminal_score, validate_budget
 
 SEATS = ("first", "second", "third")
@@ -37,16 +37,8 @@ def bid_round(hands, reg, budget, workers, rng):
                     "cands": r["candidates"], "worlds": r["stats"]["worlds_evaluated"]})
         return act
 
-    caller = next((s for s in range(3) if ask(s) == "call"), None)
-    if caller is None:
-        return None, 0, log
-    landlord, robs = caller, 0
-    for s in range(caller + 1, 3):  # seats before the caller already passed
-        if ask(s) == "rob":
-            landlord, robs = s, robs + 1
-    if robs and ask(caller) == "rob":
-        landlord, robs = caller, robs + 1
-    return landlord, 2**robs, log
+    landlord, base = classic_auction(ask)
+    return landlord, base, log
 
 
 def main() -> int:

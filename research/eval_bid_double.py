@@ -46,6 +46,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.rollout import simulate_batch
+from doudizhu_ai.simulation import classic_auction
 from research.provenance import resnet_hashes, write_json
 from doudizhu_ai.search import (
     _legal_bid_actions,
@@ -182,47 +183,14 @@ def run_classic_bidding_auction(
 ) -> tuple[int | None, int]:
     """Run exact Classic-Mode call/rob auction among 3 seat policy callables `fn(seat, hand17, history)`."""
     history: list[dict[str, Any]] = []
-    caller_seat: int | None = None
-    last_bidder: int | None = None
-    rob_count = 0
-    passed_before_call: set[int] = set()
+    def ask(seat: int) -> str:
+        expected = "rob" if any(h["action"] == "call" for h in history) else "call"
+        decision = seat_policies[seat](seat, hands17[seat], list(history))
+        action = expected if decision == expected else "pass"
+        history.append({"seat": seat, "action": action})
+        return action
 
-    # Phase 1: Call
-    for seat in (0, 1, 2):
-        act = seat_policies[seat](seat, hands17[seat], list(history))
-        act = "call" if act == "call" else "pass"
-        history.append({"seat": seat, "action": act})
-        if act == "call":
-            caller_seat = seat
-            last_bidder = seat
-            break
-        passed_before_call.add(seat)
-
-    if caller_seat is None:
-        return None, 0
-
-    # Phase 2: Rob by remaining seats after caller_seat (in cyclic order)
-    for offset in (1, 2):
-        seat = (caller_seat + offset) % 3
-        if seat in passed_before_call:
-            continue
-        act = seat_policies[seat](seat, hands17[seat], list(history))
-        act = "rob" if act == "rob" else "pass"
-        history.append({"seat": seat, "action": act})
-        if act == "rob":
-            rob_count += 1
-            last_bidder = seat
-
-    # Phase 3: Final rob-back chance for caller if anyone robbed
-    if rob_count > 0:
-        act = seat_policies[caller_seat](caller_seat, hands17[caller_seat], list(history))
-        act = "rob" if act == "rob" else "pass"
-        history.append({"seat": caller_seat, "action": act})
-        if act == "rob":
-            rob_count += 1
-            last_bidder = caller_seat
-
-    return last_bidder, (2 ** rob_count)
+    return classic_auction(ask)
 
 
 def score_seat_from_outcome(

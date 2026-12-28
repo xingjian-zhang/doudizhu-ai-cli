@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from doudizhu_ai.cards import FULL_DECK, is_bomb_or_rocket, legal_actions
 from doudizhu_ai.models import ModelRegistry
@@ -115,6 +115,20 @@ class MutableGame:
             self.last_move_pos = None
         self.pos = next_pos
         return None
+
+
+def classic_auction(ask: Callable[[int], str]) -> tuple[int | None, int]:
+    """Return landlord and base stake. The caller gets one final chance after a rob."""
+    caller = next((seat for seat in range(3) if ask(seat) == "call"), None)
+    if caller is None:
+        return None, 0
+    landlord, robs = caller, 0
+    for seat in range(caller + 1, 3):
+        if ask(seat) == "rob":
+            landlord, robs = seat, robs + 1
+    if robs and ask(caller) == "rob":
+        landlord, robs = caller, robs + 1
+    return landlord, 2**robs
 
 
 def random_deal(rng: random.Random) -> dict[str, list[int]]:

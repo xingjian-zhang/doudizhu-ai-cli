@@ -23,11 +23,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from research.shards import plan_shards, record_shard
+from research.shards import plan_shards, random_batch_deals, record_shard
 
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.rollout import SEATS, _Games, _is_bomb, _legal_moves, _score
-from research.gen_selfplay_data import _random_batch_deals
 
 _REG: ModelRegistry | None = None
 
@@ -65,7 +64,7 @@ def _run_shard(args: tuple[int, int, int, str, float, float]) -> dict[str, int]:
     while games_done < num_games:
         cur_b = min(batch_size, num_games - games_done)
         is_temp = rng.random() < temp_ratio
-        worlds, bottoms, _ = _random_batch_deals(cur_b, rng)
+        worlds, bottoms, _ = random_batch_deals(cur_b, rng)
         g = _Games(
             worlds=worlds,
             three_landlord_cards=bottoms,

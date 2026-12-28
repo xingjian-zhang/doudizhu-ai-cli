@@ -30,9 +30,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from research.shards import plan_shards, record_shard
+from research.shards import plan_shards, random_batch_deals, record_shard
 
-from doudizhu_ai.cards import FULL_DECK
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.rollout import (
     SEATS,
@@ -40,7 +39,6 @@ from doudizhu_ai.rollout import (
     _is_bomb,
     _legal_moves,
     _score,
-    to_counts,
 )
 
 _REG: ModelRegistry | None = None
@@ -58,31 +56,6 @@ def _init_worker() -> None:
     _REG = ModelRegistry()
     _REG.load_resnet()
     _REG.load_adp()
-
-
-def _random_batch_deals(batch_size: int, rng: np.random.Generator) -> tuple[list[dict[str, list[int]]], list[list[int]], np.ndarray]:
-    deck = np.array(FULL_DECK, dtype=np.int32)
-    worlds: list[dict[str, list[int]]] = []
-    bottoms: list[list[int]] = []
-    # Store initial 17-card hands + 3 bottom cards as (B, 4, 15) uint8
-    init_counts = np.zeros((batch_size, 4, 15), dtype=np.uint8)
-    for b in range(batch_size):
-        perm = rng.permutation(deck)
-        bot = sorted(perm[:3].tolist())
-        l17 = sorted(perm[3:20].tolist())
-        d17 = sorted(perm[20:37].tolist())
-        u17 = sorted(perm[37:54].tolist())
-        worlds.append({
-            "landlord": sorted(l17 + bot),
-            "landlord_down": d17,
-            "landlord_up": u17,
-        })
-        bottoms.append(bot)
-        init_counts[b, 0] = to_counts(l17)
-        init_counts[b, 1] = to_counts(d17)
-        init_counts[b, 2] = to_counts(u17)
-        init_counts[b, 3] = to_counts(bot)
-    return worlds, bottoms, init_counts
 
 
 @torch.inference_mode()
@@ -141,7 +114,7 @@ def _run_shard(args: tuple[int, int, int, str, float, float]) -> dict[str, int]:
             policy_mode = "temp_resnet"
             policy_id = 2
 
-        worlds, bottoms, init_counts = _random_batch_deals(cur_b, rng)
+        worlds, bottoms, init_counts = random_batch_deals(cur_b, rng)
         g = _Games(
             worlds=worlds,
             three_landlord_cards=bottoms,

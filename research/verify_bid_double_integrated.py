@@ -15,7 +15,10 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
-from research.eval_bid_double import cache_identity, deals_to_bid_deals, read_outcomes
+from research.eval_bid_double import (
+    cache_identity, deals_to_bid_deals, read_outcomes, run_classic_bidding_auction,
+    score_seat_from_outcome,
+)
 
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.search import search_bid, search_double
@@ -46,14 +49,6 @@ def _init_worker() -> None:
     _REG_OFF._bid_sl = _REG_ON._bid_sl
 
 
-def _extract_hands17(deal: dict[str, Any]) -> tuple[list[list[int]], list[int]]:
-    bot = list(deal["three_landlord_cards"])
-    h0 = list(deal["landlord"])
-    for c in bot:
-        h0.remove(c)
-    return [sorted(h0), sorted(deal["landlord_down"]), sorted(deal["landlord_up"])], bot
-
-
 def _run_classic_auction(
     hands17: list[list[int]],
     cand_seat: int,
@@ -64,66 +59,22 @@ def _run_classic_auction(
 ) -> tuple[int | None, int]:
     """Run exact Classic call/rob auction with `cand_reg` at `cand_seat` and `opp_reg` at other seats."""
     pos_names = ("first", "second", "third")
-    hist: list[dict[str, Any]] = []
-    caller: int | None = None
-    last_bidder: int | None = None
-    rob_count = 0
-    passed_before_call: set[int] = set()
-
-    def _ask(seat: int, step_id: int) -> str:
-        reg = cand_reg if seat == cand_seat else opp_reg
-        b = budget_sec if seat == cand_seat else 0.0
+    def ask(seat, hand, history):
+        candidate = seat == cand_seat
         res = search_bid(
-            hands17[seat],
-            pos_names[seat],
-            list(hist),
-            "classic",
-            reg,
-            budget_sec=b,
-            workers=1,
-            seed=seed_base + step_id,
+            hand, pos_names[seat], history, "classic", cand_reg if candidate else opp_reg,
+            budget_sec=budget_sec if candidate else 0.0, workers=1, seed=seed_base + len(history),
         )
         return str(res["best_action"])
 
-    step = 0
-    for seat in (0, 1, 2):
-        act = _ask(seat, step)
-        step += 1
-        hist.append({"pos": pos_names[seat], "action": act})
-        if act == "call":
-            caller = seat
-            last_bidder = seat
-            break
-        passed_before_call.add(seat)
-
-    if caller is None:
-        return None, 0
-
-    for seat in (0, 1, 2):
-        if seat == caller or seat in passed_before_call:
-            continue
-        act = _ask(seat, step)
-        step += 1
-        hist.append({"pos": pos_names[seat], "action": act})
-        if act == "rob":
-            rob_count += 1
-            last_bidder = seat
-
-    if rob_count > 0:
-        act = _ask(caller, step)
-        step += 1
-        hist.append({"pos": pos_names[caller], "action": act})
-        if act == "rob":
-            rob_count += 1
-            last_bidder = caller
-
-    return last_bidder, (2 ** rob_count)
+    return run_classic_bidding_auction(hands17, [ask] * 3)
 
 
 def _eval_deal_task(args: tuple[Any, ...]) -> dict[str, Any]:
     di, deal, cache_for_deal, budget_sec, run_bid, run_double = args
     assert _REG_ON is not None and _REG_OFF is not None
-    hands17, bot = _extract_hands17(deal)
+    bid_deal = deals_to_bid_deals([deal])[0]
+    hands17, bot = bid_deal["hands17"], bid_deal["bottom"]
 
     out: dict[str, Any] = {"di": di}
 
@@ -132,28 +83,16 @@ def _eval_deal_task(args: tuple[Any, ...]) -> dict[str, Any]:
         bid_on_ll, bid_off_ll = [], []
         bid_on_rd, bid_off_rd = [], []
         for cand_seat in (0, 1, 2):
-            for tag, reg, sc_list, ll_list, rd_list in [
-                ("on", _REG_ON, bid_on_scores, bid_on_ll, bid_on_rd),
-                ("off", _REG_OFF, bid_off_scores, bid_off_ll, bid_off_rd),
+            for reg, sc_list, ll_list, rd_list in [
+                (_REG_ON, bid_on_scores, bid_on_ll, bid_on_rd),
+                (_REG_OFF, bid_off_scores, bid_off_ll, bid_off_rd),
             ]:
                 l_seat, b_score = _run_classic_auction(
                     hands17, cand_seat, reg, _REG_OFF, budget_sec, seed_base=di * 100 + cand_seat * 10
                 )
-                if l_seat is None or b_score == 0:
-                    sc_list.append(0.0)
-                    ll_list.append(0.0)
-                    rd_list.append(1.0)
-                else:
-                    winner, bombs, lm, pm = cache_for_deal[l_seat]
-                    scores = classic_terminal_score(winner, bombs, lm, pm, base_score=b_score)
-                    role = (
-                        "landlord"
-                        if cand_seat == l_seat
-                        else ("landlord_down" if cand_seat == (l_seat + 1) % 3 else "landlord_up")
-                    )
-                    sc_list.append(float(scores[role]))
-                    ll_list.append(1.0 if cand_seat == l_seat else 0.0)
-                    rd_list.append(0.0)
+                sc_list.append(score_seat_from_outcome(cand_seat, l_seat, b_score, cache_for_deal.get(l_seat)))
+                ll_list.append(float(cand_seat == l_seat))
+                rd_list.append(float(l_seat is None))
         out["bid_on"] = bid_on_scores
         out["bid_off"] = bid_off_scores
         out["bid_on_ll"] = bid_on_ll

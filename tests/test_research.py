@@ -102,3 +102,19 @@ def test_training_split_rejects_overlap_and_drift(tmp_path):
     args.val_shards = 0
     with pytest.raises(ValueError, match="positive"):
         record_split(args, **groups)
+
+
+@pytest.mark.parametrize(("actions", "seats", "expected"), [
+    (["pass"] * 3, [0, 1, 2], (None, 0)),
+    (["pass", "pass", "call"], [0, 1, 2], (2, 1)),
+    (["pass", "call", "rob", "pass"], [0, 1, 2, 1], (2, 2)),
+    (["call", "rob", "rob", "rob"], [0, 1, 2, 0], (0, 8)),
+])
+def test_classic_auction(actions, seats, expected):
+    def policy(seat, hand, history):
+        assert seat == seats[len(history)]
+        assert hand == [seat]
+        assert [h["action"] for h in history] == actions[:len(history)]
+        return actions[len(history)]
+
+    assert bids.run_classic_bidding_auction([[0], [1], [2]], [policy] * 3) == expected
