@@ -564,3 +564,55 @@ def test_real_games_summary(tmp_path: Path) -> None:
     assert (summary["games"], summary["wins"]) == (2, 0)
     assert summary["mean_score"] == -3.0
     assert summary["score_se"] == 1.0
+
+
+def test_invalid_sync_and_budget_leave_session_unchanged(tmp_path):
+    session = _logging_session(tmp_path)
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    state = session._state
+    assert state is not None
+    for cmd in ("sync D=18", "sync L=2", "budget nan", "go inf", "rethink -1"):
+        assert session.handle_line(cmd)[0][0].startswith("ERR")
+        assert session._state is state
+        assert session.budget == 0.5
+
+
+def test_score_only_survives_reset(tmp_path):
+    session = _logging_session(tmp_path)
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    session.handle_line("result 12")
+    session.handle_line("reset")
+    record = _only_record(tmp_path)
+    assert record["table_result"]["score"] == 12
+    assert record["turns"] == []
+
+
+def test_replay_keeps_override_and_only_committed_events(tmp_path):
+    from research.real_games import game_budget
+
+    session = _logging_session(tmp_path)
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    session.handle_line("sync L=99")
+    session.handle_line("go 0")
+    session.handle_line("budget 3")
+    record = _only_record(tmp_path)
+    assert record["events"] == []
+    assert record["turns"][0]["budget_override_sec"] == 0
+    assert game_budget(record) == "0.0"
+    del record["turns"][0]["budget_sec"]
+    assert game_budget(record) == "unknown"
+
+
+def test_farmer_cannot_spend_the_landlords_locked_joker(tmp_path):
+    session = _logging_session(tmp_path)
+    session.handle_line("new up 334456789TJQKA222 XJ2")
+    before = session._state
+    assert before is not None
+    assert session.handle_line("3 X")[0][0].startswith("ERR")
+    assert session._state is before and not before.action_seq
+
+
+def test_full_landlord_resync_must_keep_unplayed_bottom(tmp_path):
+    session = _logging_session(tmp_path)
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    assert session.handle_line("sync 33445566778899TTQQ22")[0][0].startswith("ERR")

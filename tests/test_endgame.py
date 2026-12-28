@@ -9,6 +9,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
 
 from doudizhu_ai.cards import (
     FULL_DECK,
@@ -24,19 +26,11 @@ from doudizhu_ai.endgame import (
 
 # Optionally load upstream DouZero repo when present (e.g. dev/CI box) for ground-truth fuzzing;
 # falls back cleanly to doudizhu_ai.cards on standalone installs (e.g. MacBook).
-_DOUZERO_CANDIDATES = [
-    Path(os.environ["DOUZERO_ROOT"]) if os.environ.get("DOUZERO_ROOT") else None,
-    Path(__file__).resolve().parents[2] / "doudizhu-poc" / "DouZero",
-]
-_HAS_DOUZERO = False
-for _cand in _DOUZERO_CANDIDATES:
-    if _cand is not None and (_cand / "douzero" / "env" / "move_generator.py").is_file():
-        if str(_cand) not in sys.path:
-            sys.path.insert(0, str(_cand))
-        _HAS_DOUZERO = True
-        break
-
+_root = os.getenv("DOUZERO_ROOT")
+_HAS_DOUZERO = bool(_root and (Path(_root) / "douzero/env/move_generator.py").is_file())
 if _HAS_DOUZERO:
+    if _root not in sys.path:
+        sys.path.insert(0, _root)
     from douzero.env import move_detector as dz_md
     from douzero.env import move_selector as dz_ms
     from douzero.env.move_generator import MovesGener as DzMovesGener
@@ -629,6 +623,7 @@ def test_thread_safety_concurrent_solving():
     assert all(n >= 0 for n in results)
 
 
+@pytest.mark.performance
 def test_endgame_speed_15_to_20_cards():
     """Typical 15-20 card endgames must solve cleanly in < 50 ms on average."""
     rng = random.Random(777)
@@ -719,3 +714,19 @@ def test_is_endgame_eligible():
     assert is_endgame_eligible({"landlord": 12, "landlord_down": 12, "landlord_up": 5}) is False  # sum 29 > 28
     assert is_endgame_eligible({"landlord": 8, "landlord_down": 8, "landlord_up": 7}) is False  # sum 23, min 7
     assert is_endgame_eligible({}) is False
+
+
+def test_native_batch_rejects_mismatched_rows_and_narrowing_overflow():
+    import numpy as np
+    from doudizhu_ai.endgame import generate_legal_moves_batch, solve_endgame_value_batch
+
+    hands = np.zeros((2, 3, 15), dtype=np.int16)
+    lasts = np.zeros((2, 15), dtype=np.int16)
+    col = np.zeros(2, dtype=np.int32)
+    with pytest.raises(ValueError, match="bombs"):
+        solve_endgame_value_batch(hands, lasts, col, col[:1], col, col, 0)
+    with pytest.raises(ValueError, match="lasts"):
+        generate_legal_moves_batch(hands[:, 0], lasts[:, :-1])
+    lasts[0, 0] = 256
+    with pytest.raises(ValueError, match="lasts"):
+        generate_legal_moves_batch(hands[:, 0], lasts)

@@ -32,7 +32,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from doudizhu_ai.cards import FULL_DECK
+from research.shards import plan_shards, random_batch_deals, record_shard
+
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.rollout import (
     SEATS,
@@ -40,10 +41,13 @@ from doudizhu_ai.rollout import (
     _is_bomb,
     _legal_moves,
     _score,
-    to_counts,
 )
 
 _REG: ModelRegistry | None = None
+
+
+def _shard_seed(shard_id: int) -> int:
+    return 20260900 + shard_id * 104729
 
 
 def _init_worker() -> None:
@@ -56,35 +60,11 @@ def _init_worker() -> None:
     _REG.load_resnet()
 
 
-def _random_batch_deals(batch_size: int, rng: np.random.Generator):
-    deck = np.array(FULL_DECK, dtype=np.int32)
-    worlds = []
-    bottoms = []
-    init_counts = np.zeros((batch_size, 4, 15), dtype=np.uint8)
-    for b in range(batch_size):
-        perm = rng.permutation(deck)
-        bot = sorted(perm[:3].tolist())
-        l17 = sorted(perm[3:20].tolist())
-        d17 = sorted(perm[20:37].tolist())
-        u17 = sorted(perm[37:54].tolist())
-        worlds.append({
-            "landlord": sorted(l17 + bot),
-            "landlord_down": d17,
-            "landlord_up": u17,
-        })
-        bottoms.append(bot)
-        init_counts[b, 0] = to_counts(l17)
-        init_counts[b, 1] = to_counts(d17)
-        init_counts[b, 2] = to_counts(u17)
-        init_counts[b, 3] = to_counts(bot)
-    return worlds, bottoms, init_counts
-
-
 @torch.inference_mode()
 def _run_shard(args: tuple[int, int, int, str, float]) -> dict[str, int]:
     shard_id, num_games, batch_size, out_dir_str, distill_prob = args
     assert _REG is not None
-    rng = np.random.default_rng(20260900 + shard_id * 104729)
+    rng = np.random.default_rng(_shard_seed(shard_id))
     out_dir = Path(out_dir_str)
 
     bid_init: list[np.ndarray] = []
@@ -119,7 +99,7 @@ def _run_shard(args: tuple[int, int, int, str, float]) -> dict[str, int]:
             policy_mode = "resnet"
             policy_id = 0
 
-        worlds, bottoms, init_counts = _random_batch_deals(cur_b, rng)
+        worlds, bottoms, init_counts = random_batch_deals(cur_b, rng)
         g = _Games(
             worlds=worlds,
             three_landlord_cards=bottoms,
@@ -273,28 +253,32 @@ def main() -> int:
     parser.add_argument("--procs", type=int, default=36)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--distill-prob", type=float, default=0.50)
+    parser.add_argument("--shards", type=int, help="Logical shards, independent of --procs (default: one per worker)")
     parser.add_argument("--shard-offset", type=int, default=0)
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
-    per_worker = max(1, args.games // args.procs)
+    plan = plan_shards(args, args.games, ('distill', 'bid'))
+    targets = dict(plan)
     tasks = [
-        (args.shard_offset + i, per_worker, args.batch_size, str(out_dir), args.distill_prob)
-        for i in range(args.procs)
+        (index, size, args.batch_size, str(out_dir), args.distill_prob)
+        for index, size in plan
     ]
 
     ctx = mp.get_context("spawn")
-    with ctx.Pool(processes=args.procs, initializer=_init_worker) as pool:
+    with ctx.Pool(processes=min(args.procs, len(tasks)), initializer=_init_worker) as pool:
         tot_g = tot_d = 0
         for done_i, res in enumerate(pool.imap_unordered(_run_shard, tasks), 1):
+            index = res["shard"]
+            record_shard(args, __file__, res, targets[index], _shard_seed(index))
             tot_g += res["games"]
             tot_d += res["distill_states"]
             el = time.perf_counter() - t0
-            if done_i % 6 == 0 or done_i == args.procs:
+            if done_i % 6 == 0 or done_i == len(tasks):
                 print(
-                    f"[{done_i}/{args.procs}] shard {res['shard']}: "
+                    f"[{done_i}/{len(tasks)}] shard {res['shard']}: "
                     f"games={tot_g:,}, distill={tot_d:,} ({el:.1f}s)",
                     flush=True,
                 )

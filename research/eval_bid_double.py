@@ -21,6 +21,7 @@ Evaluates:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import multiprocessing as mp
@@ -45,6 +46,8 @@ if str(_REPO_ROOT) not in sys.path:
 
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.rollout import simulate_batch
+from doudizhu_ai.simulation import classic_auction
+from research.provenance import resnet_hashes, write_json
 from doudizhu_ai.search import (
     _legal_bid_actions,
     _parse_bid_history,
@@ -107,13 +110,42 @@ def _sim_resnet_batch(chunk: list[tuple[int, int, dict[str, list[int]], list[int
     return [(c[0], c[1], o) for c, o in zip(chunk, outcomes)]
 
 
+def cache_identity(bid_deals: list[dict[str, Any]]) -> dict[str, Any]:
+    ordered = json.dumps(bid_deals, sort_keys=True, separators=(",", ":")).encode()
+    return {
+        "schema": 1,
+        "deals_sha256": hashlib.sha256(ordered).hexdigest(),
+        "seats": list(POSITIONS),
+        "policy": "resnet",
+        "weights": resnet_hashes(ModelRegistry()),
+    }
+
+
+def read_outcomes(path: Path, identity: dict[str, Any], count: int) -> dict[tuple[int, int], tuple[str, int, int, int]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("identity") != identity:
+        raise ValueError(f"Legacy or mismatched outcome cache {path}. Choose a fresh --cache path.")
+    outcomes = {}
+    for deal, seat, winner, bombs, landlord, farmers in data["rows"]:
+        if type(deal) is not int or type(seat) is not int:
+            raise ValueError("Invalid outcome indices")
+        key = (deal, seat)
+        if key in outcomes or not (0 <= deal < count and 0 <= seat < 3):
+            raise ValueError(f"Duplicate or invalid outcome key {key}")
+        if winner not in POSITIONS or any(type(v) is not int or v < 0 for v in (bombs, landlord, farmers)):
+            raise ValueError(f"Invalid outcome for {key}")
+        outcomes[key] = (winner, bombs, landlord, farmers)
+    if len(outcomes) != 3 * count:
+        raise ValueError(f"Incomplete outcome cache {path}")
+    return outcomes
+
+
 def build_or_load_outcome_cache(
     bid_deals: list[dict[str, Any]], cache_path: Path, procs: int
 ) -> dict[tuple[int, int], tuple[str, int, int, int]]:
+    identity = cache_identity(bid_deals)
     if cache_path.is_file():
-        raw = json.loads(cache_path.read_text(encoding="utf-8"))
-        if len(raw) == len(bid_deals) * 3:
-            return {(int(r[0]), int(r[1])): (str(r[2]), int(r[3]), int(r[4]), int(r[5])) for r in raw}
+        return read_outcomes(cache_path, identity, len(bid_deals))
 
     print(f"Computing exact DouZero_ResNet outcomes for {len(bid_deals)*3} (deal, landlord_seat) games across {procs} CPUs...", flush=True)
     t0 = time.perf_counter()
@@ -140,7 +172,7 @@ def build_or_load_outcome_cache(
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     serial = [[k[0], k[1], v[0], v[1], v[2], v[3]] for k, v in sorted(out_map.items())]
-    cache_path.write_text(json.dumps(serial), encoding="utf-8")
+    write_json(cache_path, {"identity": identity, "rows": serial})
     print(f"Cached {len(out_map)} ResNet outcomes to {cache_path} in {time.perf_counter() - t0:.1f}s", flush=True)
     return out_map
 
@@ -151,47 +183,14 @@ def run_classic_bidding_auction(
 ) -> tuple[int | None, int]:
     """Run exact Classic-Mode call/rob auction among 3 seat policy callables `fn(seat, hand17, history)`."""
     history: list[dict[str, Any]] = []
-    caller_seat: int | None = None
-    last_bidder: int | None = None
-    rob_count = 0
-    passed_before_call: set[int] = set()
+    def ask(seat: int) -> str:
+        expected = "rob" if any(h["action"] == "call" for h in history) else "call"
+        decision = seat_policies[seat](seat, hands17[seat], list(history))
+        action = expected if decision == expected else "pass"
+        history.append({"seat": seat, "action": action})
+        return action
 
-    # Phase 1: Call
-    for seat in (0, 1, 2):
-        act = seat_policies[seat](seat, hands17[seat], list(history))
-        act = "call" if act == "call" else "pass"
-        history.append({"seat": seat, "action": act})
-        if act == "call":
-            caller_seat = seat
-            last_bidder = seat
-            break
-        passed_before_call.add(seat)
-
-    if caller_seat is None:
-        return None, 0
-
-    # Phase 2: Rob by remaining seats after caller_seat (in cyclic order)
-    for offset in (1, 2):
-        seat = (caller_seat + offset) % 3
-        if seat in passed_before_call:
-            continue
-        act = seat_policies[seat](seat, hands17[seat], list(history))
-        act = "rob" if act == "rob" else "pass"
-        history.append({"seat": seat, "action": act})
-        if act == "rob":
-            rob_count += 1
-            last_bidder = seat
-
-    # Phase 3: Final rob-back chance for caller if anyone robbed
-    if rob_count > 0:
-        act = seat_policies[caller_seat](caller_seat, hands17[caller_seat], list(history))
-        act = "rob" if act == "rob" else "pass"
-        history.append({"seat": caller_seat, "action": act})
-        if act == "rob":
-            rob_count += 1
-            last_bidder = caller_seat
-
-    return last_bidder, (2 ** rob_count)
+    return classic_auction(ask)
 
 
 def score_seat_from_outcome(
@@ -319,7 +318,7 @@ def eval_doubling_policy(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--deals", default=str(_REPO_ROOT / "research" / "deals_test200.json"))
-    parser.add_argument("--cache", default="/scratch/qmei_root/qmei0/jimmyzxj/doudizhu_research/benchmarks/bid_double_resnet_cache_200.json")
+    parser.add_argument("--cache", default="build/benchmarks/bid-outcomes.json")
     parser.add_argument("--bid-double-dir", default=None, help="Directory with bid17.ckpt and double20.ckpt")
     parser.add_argument("--procs", type=int, default=36)
     parser.add_argument("--json-out", default=None)

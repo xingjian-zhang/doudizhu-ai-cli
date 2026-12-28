@@ -75,10 +75,10 @@ PLAIN_COPY: dict[str, dict[str, str]] = {
         "stage_en": "Initial Baseline",
         "pain_zh": "大样本实测下几乎打平原版直觉模型；手工猜牌偏差大，且残局算到 24 个世界就提前停表。",
         "pain_en": "Broke even against raw ResNet at scale; rule-based card reading was noisy and endgame stopped early at 24 worlds.",
-        "fix_zh": "冻结原始搜索架构作为零退化起点，建立公平对称的独立留出测试集。",
-        "fix_en": "Froze the original search engine as a zero-regression baseline with locked symmetric held-out benchmarks.",
-        "gain_zh": "400 局留出测试 -0.005（胜率 49.5%），每秒推演 42 个世界",
-        "gain_en": "-0.005 Unit ADP (49.5% WP) on 400-game held-out test; 42 worlds/s",
+        "fix_zh": "冻结原始搜索架构作为零退化起点，建立公平对称的回归测试集。",
+        "fix_en": "Froze the original search engine as a zero-regression baseline with locked symmetric regression benchmarks.",
+        "gain_zh": "400 局回归测试 -0.005（胜率 49.5%），每秒推演 42 个世界",
+        "gain_en": "-0.005 Unit ADP (49.5% WP) on 400-game regression test; 42 worlds/s",
     },
     "v1.0": {
         "short_label_zh": "神经猜牌",
@@ -89,7 +89,7 @@ PLAIN_COPY: dict[str, dict[str, str]] = {
         "pain_en": "Hand-crafted pass rules missed subtle tempo and shape clues hidden in play history.",
         "fix_zh": "用 14.4 万局自博弈训练轻量级猜牌网络（1.8 MB，0.4 ms），改用精确动态规划采样，100% 满足底牌与张数硬约束。",
         "fix_en": "Trained a 1.8 MB neural belief model (0.4 ms CPU) on 144k self-play games with exact constraint-preserving DP sampling.",
-        "gain_zh": "留出测试跃升至 +0.138（胜率 53.8%），直接击败 v0.0（+0.130）",
+        "gain_zh": "回归测试跃升至 +0.138（胜率 53.8%），直接击败 v0.0（+0.130）",
         "gain_en": "Jumped to +0.138 Unit ADP (53.8% WP); beat v0.0 directly (+0.130)",
     },
     "v1.1-ar": {
@@ -161,8 +161,8 @@ PLAIN_COPY: dict[str, dict[str, str]] = {
         "pain_en": "Midgame rollout tails relied on weak, slower legacy ADP, injecting noise into candidate evaluations.",
         "fix_zh": "同时向 ResNet（学赢牌）与经典终局分（学炸弹翻倍）蒸馏轻量学生网络，并对地主主网络做精确残局微调。",
         "fix_en": "Distilled a 2x faster rollout student from both ResNet and Classic bomb scores, plus exact-endgame Landlord SFT.",
-        "gain_zh": "留出测试 +0.133（胜率 54.3%，17 胜 0 负），吞吐升至 58 世界/秒",
-        "gain_en": "+0.133 Unit ADP (54.3% WP, 17W-0L) held-out; throughput rose to 58 worlds/s",
+        "gain_zh": "回归测试 +0.133（胜率 54.3%，17 胜 0 负），吞吐升至 58 世界/秒",
+        "gain_en": "+0.133 Unit ADP (54.3% WP, 17W-0L) regression; throughput rose to 58 worlds/s",
     },
     "v2.3": {
         "short_label_zh": "C++残局v2",
@@ -173,8 +173,8 @@ PLAIN_COPY: dict[str, dict[str, str]] = {
         "pain_en": "Endgame solving was slow, and exact leaves during Farmer rollouts caused unrealistic Farmer 'telepathy'.",
         "fix_zh": "重写 C++17 残局核心提速 11 倍；仅在地主推演末端接入精确残局，农民保持纯神经推演；优化矩阵前向消除拷贝。",
         "fix_en": "Rewrote the C++17 solver for 11x speedup; enabled exact rollout leaves for Landlord only; removed inference copies.",
-        "gain_zh": "留出测试跳升至 +0.168，残局耗时缩短 3 倍，吞吐达 74 世界/秒",
-        "gain_en": "Held-out jumped to +0.168; endgame latency cut ~3x; 74 worlds/s",
+        "gain_zh": "回归测试跳升至 +0.168，残局耗时缩短 3 倍，吞吐达 74 世界/秒",
+        "gain_en": "Regression jumped to +0.168; endgame latency cut ~3x; 74 worlds/s",
     },
     "v2.4": {
         "short_label_zh": "贝叶斯叫牌",
@@ -197,8 +197,8 @@ PLAIN_COPY: dict[str, dict[str, str]] = {
         "pain_en": "Plain convolutions struggled to link long-range play history with cross-rank card constraints simultaneously.",
         "fix_zh": "改用双轴注意力 Transformer（历史自注意力 + 点数交叉注意力）与高牌优先采样，体积反而缩小 23% 至 2.0 MB。",
         "fix_en": "Replaced the belief net with a 2.0 MB Dual-Axis Transformer (history + rank attention) and high-card-first sampling.",
-        "gain_zh": "留出测试升至 +0.173，直面 v0.0 飙至 +0.305（12 胜 0 负）",
-        "gain_en": "Held-out rose to +0.173; beat v0.0 directly by +0.305 (12W-0L)",
+        "gain_zh": "回归测试升至 +0.173，直面 v0.0 飙至 +0.305（12 胜 0 负）",
+        "gain_en": "Regression rose to +0.173; beat v0.0 directly by +0.305 (12W-0L)",
     },
     "v2.6": {
         "short_label_zh": "搜索v3",
@@ -209,8 +209,8 @@ PLAIN_COPY: dict[str, dict[str, str]] = {
         "pain_en": "Evaluating every legal move with ResNet on high-branching leads wasted precious 1-second search budget.",
         "fix_zh": "高分支局面先由学生网络初筛前 8 步，叠加共享状态加速、批量 C++ 残局求解与 48 世界分层早停。",
         "fix_en": "Pre-filtered >8-move leads to Top-8 via the Student net, added shared-state ResNet, batched C++ leaves, and 48-world stratified endgame.",
-        "gain_zh": "留出测试破纪录 +0.190，吞吐大涨 42% 至 99 世界/秒",
-        "gain_en": "New held-out record +0.190; throughput surged +42% to 99 worlds/s",
+        "gain_zh": "回归测试破纪录 +0.190，吞吐大涨 42% 至 99 世界/秒",
+        "gain_en": "New regression record +0.190; throughput surged +42% to 99 worlds/s",
     },
     "v2.7": {
         "short_label_zh": "600万学生",
@@ -221,8 +221,8 @@ PLAIN_COPY: dict[str, dict[str, str]] = {
         "pain_en": "Rollout student accuracy became an even stronger lever once it also drove high-branching Top-8 pre-filtering.",
         "fix_zh": "在不增加任何体积和延迟的前提下，把训练数据翻倍至 594 万步并做两阶段经典炸弹分重校准。",
         "fix_en": "Doubled training data to 5.94M states with 2-stage Classic bomb recalibration at identical 6.2 MB size and zero latency cost.",
-        "gain_zh": "留出测试飙至 +0.218（胜率 55.8%，23 胜 0 负），地主首次突破 50% 胜率",
-        "gain_en": "Record +0.218 held-out (55.8% WP, 23W-0L); first >50% Landlord win rate",
+        "gain_zh": "回归测试飙至 +0.218（胜率 55.8%，23 胜 0 负），地主首次突破 50% 胜率",
+        "gain_en": "Record +0.218 regression (55.8% WP, 23W-0L); first >50% Landlord win rate",
     },
     "v2.8": {
         "short_label_zh": "搜索v4",
@@ -257,27 +257,30 @@ PLAIN_COPY: dict[str, dict[str, str]] = {
         "pain_en": "Exact endgame solving assumes all hands are visible, so Farmers sometimes chose moves that only work with telepathy.",
         "fix_zh": "在两者意见分歧的少数残局里，用约 0.2 秒的不完全信息推演复核：农民否决“透视妙手”，地主则需两种算法一致才改招。",
         "fix_en": "On the few endgames where exact search disagrees with intuition, a ~0.2s imperfect-information check vetoes Farmer 'telepathy' moves and confirms Landlord overrides.",
-        "gain_zh": "3,000 局直面 v2.8 五战全胜；400 局留出测试 +0.198（胜率 55.5%）",
-        "gain_en": "Won 5 of 5 head-to-head runs (3,000 games) vs v2.8; +0.198 held-out (55.5% WP)",
+        "gain_zh": "3,000 局直面 v2.8 五战全胜；400 局回归测试 +0.198（胜率 55.5%）",
+        "gain_en": "Won 5 of 5 head-to-head runs (3,000 games) vs v2.8; +0.198 regression (55.5% WP)",
     },
 }
 
 
-# Final champion headline: the ledger stores a single-seed run (+0.1575), but the
-# honest final number is the mean of two independent seeds (800 games): +0.1575 / +0.2250.
-HEADLINE_OVERRIDES: dict[str, dict[str, Any]] = {
-    "v2.10": {"overall_unit_adp": 0.19125, "overall_wp": 0.549, "sweeps_2_0": 43, "splits_1_1": 353, "losses_0_2": 4},
-}
-
-
-def _apply_headline_overrides(ledger: dict[str, Any]) -> None:
-    for e in ledger.get("experiments", []):
-        ov = HEADLINE_OVERRIDES.get(e.get("version", ""))
-        if ov and e.get("test200_vs_resnet"):
-            t = dict(e["test200_vs_resnet"])
-            t.update(ov)
-            t["deal_pairs"] = f"{ov['sweeps_2_0']}W / {ov['splits_1_1']}D / {ov['losses_0_2']}L"
-            e["test200_vs_resnet"] = t
+def _seed_summary(entry: dict[str, Any]) -> str:
+    """Describe repeat runs separately from the primary series and its paired SE."""
+    first, second = entry.get("test200_vs_resnet"), entry.get("test200_seed123")
+    if not first or not second:
+        return ""
+    runs = (first, second)
+    if (first["games"] != second["games"] or first["deals"] != second["deals"]
+            or any(first["meta"][k] != second["meta"][k]
+                   for k in ("suite", "mode", "cand", "opp", "budget_sec", "top_k"))):
+        raise ValueError("Cannot average incompatible runs")
+    stats = " · ".join(
+        f'seed {run["meta"]["seed"]} &nbsp; {run["overall_unit_adp"]:+.4f} '
+        f'± {run["paired_se"]:.4f} (SE), t={run["paired_t"]:+.3f}'
+        for run in runs
+    )
+    mean = sum(run["overall_unit_adp"] for run in runs) / len(runs)
+    label = _t("同一批牌的两次运行，描述性均值", "Two runs on the same deals, descriptive mean")
+    return f'<p class="callout">{stats}<br>{label} <b>{mean:+.5f}</b></p>'
 
 
 def _plain_for(entry: dict[str, Any]) -> dict[str, str]:
@@ -300,7 +303,7 @@ def _plain_for(entry: dict[str, Any]) -> dict[str, str]:
     if "gain_zh" not in base:
         if t200:
             base["gain_zh"] = (
-                f"400 局留出测试 {_fmt_signed(t200.get('overall_unit_adp'))}"
+                f"400 局回归测试 {_fmt_signed(t200.get('overall_unit_adp'))}"
                 f"（胜率 {_fmt_pct(t200.get('overall_wp'))}）"
             )
         else:
@@ -309,7 +312,7 @@ def _plain_for(entry: dict[str, Any]) -> dict[str, str]:
         if t200:
             base["gain_en"] = (
                 f"{_fmt_signed(t200.get('overall_unit_adp'))} Unit ADP "
-                f"({_fmt_pct(t200.get('overall_wp'))} WP) on 400-game held-out test"
+                f"({_fmt_pct(t200.get('overall_wp'))} WP) on 400-game regression test"
             )
         else:
             base["gain_en"] = "See full data appendix"
@@ -321,7 +324,7 @@ def _plain_for(entry: dict[str, Any]) -> dict[str, str]:
 
 def _build_curve_svg(entries: list[dict[str, Any]], lang: str) -> str:
     """Build a clean, uncluttered SVG improvement curve showing accepted card-play
-    milestones on the 400-game held-out test (200 unseen deals)."""
+    milestones on the 400-game regression test (200 reused deals)."""
     pts = [
         e
         for e in entries
@@ -330,7 +333,7 @@ def _build_curve_svg(entries: list[dict[str, Any]], lang: str) -> str:
         and e.get("test200_vs_resnet")
     ]
     if not pts:
-        return '<div class="callout">暂无留出评测数据 / No held-out benchmark data yet.</div>'
+        return '<div class="callout">暂无回归评测数据 / No regression benchmark data yet.</div>'
 
     W, H = 900, 356
     pad_l, pad_r, pad_t, pad_b = 64, 38, 56, 74
@@ -352,9 +355,9 @@ def _build_curve_svg(entries: list[dict[str, Any]], lang: str) -> str:
 
     grad_id = f"areaGrad-{lang}"
     title = (
-        "400 局独立留出测试演进曲线（每局平均净胜分 Unit ADP，越高越强）"
+        "400 局回归测试演进曲线（每局平均净胜分 Unit ADP，越高越强）"
         if lang == "zh"
-        else "400-Game Held-Out Test Progression (Unit ADP vs Raw ResNet — Higher is Better)"
+        else "400-Game Regression Test Progression (Unit ADP vs Raw ResNet — Higher is Better)"
     )
     baseline_lbl = (
         "原版 ResNet 水平线 (0.00)"
@@ -551,11 +554,10 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> tuple[str, str]:
     bd_fast_gain = bf_d.get("delta_vs_off")
     bd_ver = html.escape(bd_e["version"]) if bd_e else "v2.4"
 
-    # Best peak held-out record across accepted versions (useful context if latest trades tiny single-seed variance for H2H win)
+    # Best peak regression record across accepted versions (useful context if latest trades tiny single-seed variance for H2H win)
     t200_accepted = [e for e in accepted if (e.get("test200_vs_resnet") or {}).get("overall_unit_adp") is not None]
     peak_entry = max(t200_accepted, key=lambda x: x["test200_vs_resnet"]["overall_unit_adp"]) if t200_accepted else latest
     peak_t200 = peak_entry["test200_vs_resnet"]["overall_unit_adp"] if peak_entry else None
-    peak_wp = peak_entry["test200_vs_resnet"]["overall_wp"] if peak_entry else None
     peak_pairs_zh = _fmt_pairs_zh(peak_entry["test200_vs_resnet"]) if peak_entry else ""
     peak_pairs_en = _fmt_pairs_en(peak_entry["test200_vs_resnet"]) if peak_entry else ""
 
@@ -845,12 +847,12 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> tuple[str, str]:
         pc = _plain_for(e)
         t200 = e.get("test200_vs_resnet") or {}
         res_zh = (
-            f"400 局留出 {_fmt_signed(t200.get('overall_unit_adp'))}（{_fmt_pct(t200.get('overall_wp'))}）"
-            if t200 else "未通过留出检验"
+            f"400 局回归 {_fmt_signed(t200.get('overall_unit_adp'))}（{_fmt_pct(t200.get('overall_wp'))}）"
+            if t200 else "未通过回归检验"
         )
         res_en = (
-            f"400-game held-out {_fmt_signed(t200.get('overall_unit_adp'))} ({_fmt_pct(t200.get('overall_wp'))})"
-            if t200 else "Did not clear held-out check"
+            f"400-game regression {_fmt_signed(t200.get('overall_unit_adp'))} ({_fmt_pct(t200.get('overall_wp'))})"
+            if t200 else "Did not clear regression check"
         )
         rej_rows_zh.append(
             f"<tr><td><strong>{html.escape(pc['stage_zh'])}</strong></td>"
@@ -932,12 +934,12 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> tuple[str, str]:
     </span>
   </div>
 
-  <!-- Before vs After Hero Comparison Cards -->
+  {_seed_summary(latest)}
   <section class="compare-grid" aria-label="v0.0 vs Strongest Engine Comparison">
     <div class="compare-card good">
       <div class="compare-lbl">
-        <span class="lang-zh">独立留出测试（200 副未见过的牌 · 最新版为两次测试平均）</span>
-        <span class="lang-en">Held-Out Test (200 Unseen Deals · latest = 2-run average)</span>
+        <span class="lang-zh">回归评测（200 副牌，每副交换双方）</span>
+        <span class="lang-en">Regression suite (200 deals, both sides)</span>
       </div>
       <div class="compare-vals">
         <span class="old-val">{_fmt_signed(v0_t200)}</span>
@@ -1008,8 +1010,8 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> tuple[str, str]:
     <div class="lang-zh">{svg_zh}</div>
     <div class="lang-en">{svg_en}</div>
     <div class="figcaption">
-      <span class="lang-zh">图 5：自动研究版本演进曲线。所有版本均在未参与调参的 <strong>400 局独立留出测试（200 副未见过的牌）</strong> 上，以单核 1 秒/步对战原版 <code>DouZero_ResNet</code>。越高于 <code>0.00</code> 水平线，代表净胜分越高；最新版本为两个随机种子（共 800 局）的平均值，单次测试存在约 ±0.04 的波动{peak_note_zh}。</span>
-      <span class="lang-en">Figure 5: Auto-research progression on the untouched <strong>400-game held-out test (200 unseen deals)</strong> at 1.0s/move on a single CPU core against raw <code>DouZero_ResNet</code>. Higher above the <code>0.00</code> baseline means larger net score gains. The latest version is averaged over two random seeds (800 games); a single run fluctuates by about ±0.04{peak_note_en}.</span>
+      <span class="lang-zh">图 5　单核每步 1 秒对战原版 ResNet。200 副牌交换双方共 400 局，曾用于版本筛选。曲线和表格沿用每版的主运行，最新版为种子 42{peak_note_zh}。</span>
+      <span class="lang-en">Figure 5. Each primary run played raw ResNet at 1 s/move on one core, swapping sides on 200 deals used for model selection (400 games). The chart and tables use seed 42 for the latest version{peak_note_en}.</span>
     </div>
   </div>
   <!-- Clean 4-Column Human-Friendly Version Table -->
@@ -1062,8 +1064,8 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> tuple[str, str]:
           <thead>
             <tr>
               <th>版本 / Tag</th>
-              <th>400 局留出测试 vs ResNet（± SE, t 值）</th>
-              <th>留出副牌战绩</th>
+              <th>400 局回归测试 vs ResNet（± SE, t 值）</th>
+              <th>回归副牌战绩</th>
               <th>200 局开发测试 vs ResNet</th>
               <th>200 局直面 v0.0</th>
               <th>100 题残局测试（0.5s）</th>
@@ -1075,8 +1077,8 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> tuple[str, str]:
           <thead>
             <tr>
               <th>Version / Tag</th>
-              <th>400g Held-Out vs ResNet (± SE, t)</th>
-              <th>Held-Out Pairs</th>
+              <th>400g Regression vs ResNet (± SE, t)</th>
+              <th>Regression Pairs</th>
               <th>200g Dev vs ResNet</th>
               <th>200g H2H vs v0.0</th>
               <th>100-Deal Endgame (0.5s)</th>
@@ -1116,8 +1118,8 @@ def _build_autoresearch_section(ledger: dict[str, Any]) -> tuple[str, str]:
       </div>
 {bd_appendix_block}
       <h4>
-        <span class="lang-zh">D. 搜索运行遥测（400 局留出测试，单核 1.0 秒预算）</span>
-        <span class="lang-en">D. Search Runtime Telemetry (400-Game Held-Out Test, 1.0s Single-Core Budget)</span>
+        <span class="lang-zh">D. 搜索运行遥测（400 局回归测试，单核 1.0 秒预算）</span>
+        <span class="lang-en">D. Search Runtime Telemetry (400-Game Regression Test, 1.0s Single-Core Budget)</span>
       </h4>
       <div class="table-wrap" style="margin:8px 0 4px;">
         <table class="lang-zh">
@@ -2143,8 +2145,12 @@ def _kpi_strip(ledger: dict[str, Any]) -> str:
     latest = acc[-1]
     v0 = acc[0]
     t = latest.get("test200_vs_resnet") or {}
-    adp = _fmt_signed(t.get("overall_unit_adp"), 2)
-    wp = t.get("overall_wp")
+    runs = [t]
+    if second := latest.get("test200_seed123"):
+        runs.append(second)
+    games = sum(r["games"] for r in runs)
+    adp = _fmt_signed(sum(r["overall_unit_adp"] for r in runs) / len(runs), 2)
+    wp = sum(r["overall_wp"] for r in runs) / len(runs)
     wp_s = f"{round(100 * wp)}%" if wp is not None else "—"
     w_new = (t.get("telemetry") or {}).get("avg_pimc_worlds")
     w_old = ((v0.get("test200_vs_resnet") or {}).get("telemetry") or {}).get("avg_pimc_worlds")
@@ -2157,7 +2163,7 @@ def _kpi_strip(ledger: dict[str, Any]) -> str:
   <section class="kpi-grid" aria-label="KPIs">
     <div class="kpi good"><div class="val">{adp}</div>
       <div class="lbl">{_t("每局平均净胜分", "Average Net Score per Game")}</div>
-      <div class="sub">{_t(f"对战原版 ResNet，800 局（两次随机种子）胜率约 {wp_s}", f"vs raw ResNet, 800 games (two random seeds), about {wp_s} win rate")}</div></div>
+      <div class="sub">{_t(f"对战原版 ResNet，同一回归集共 {games} 局，胜率约 {wp_s}", f"vs raw ResNet, {games} games on the same regression suite, about {wp_s} win rate")}</div></div>
     <div class="kpi purple"><div class="val">{w_rng}</div>
       <div class="lbl">{_t("每秒推演世界数", "Worlds Simulated per Second")}</div>
       <div class="sub">{_t(f"单核 1 秒思考；初版仅 {_fmt_int(w_old)}", f"1 core, 1 s of thinking; the original managed {_fmt_int(w_old)}")}</div></div>
@@ -2172,7 +2178,6 @@ def _kpi_strip(ledger: dict[str, Any]) -> str:
 
 def render(ledger_path: Path, out_path: Path) -> None:
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-    _apply_headline_overrides(ledger)
     entries: list[dict[str, Any]] = ledger.get("experiments", [])
     accepted = [e for e in entries if e.get("status") in ("baseline", "accepted")]
     v0 = accepted[0]

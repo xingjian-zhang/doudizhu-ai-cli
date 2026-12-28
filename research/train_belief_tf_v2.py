@@ -24,6 +24,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from research.shards import record_split
+
 from doudizhu_ai.belief_transformer_v2 import BeliefNetTransformerV2, build_features_v3_batch_torch
 
 
@@ -158,7 +160,7 @@ def main() -> int:
     parser.add_argument("--dropout", type=float, default=0.08)
     parser.add_argument("--ema-decay", type=float, default=0.999)
     parser.add_argument("--aux-weight", type=float, default=0.06)
-    parser.add_argument("--resume", type=str, default="")
+    parser.add_argument("--resume", type=str, default="", help="Initialize weights only. Optimizer and step restart.")
     parser.add_argument("--seed", type=int, default=48)
     args = parser.parse_args()
 
@@ -179,6 +181,8 @@ def main() -> int:
                 train_files.append(p)
 
     t0 = time.perf_counter()
+    record_split(args, train=train_files, validation_mix=val_mix_files, validation_resnet=val_res_files,
+                 inputs={"belief": Path(args.resume)} if args.resume else None)
     val_mix = load_shards(val_mix_files)
     val_res = load_shards(val_res_files)
     tr_data = load_shards(train_files)

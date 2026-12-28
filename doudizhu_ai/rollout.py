@@ -69,9 +69,12 @@ def _is_bomb(moves: np.ndarray) -> np.ndarray:
 
 def _legal_moves(hands: np.ndarray, lasts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Legal moves of every game as (moves, offsets); game g owns moves[offsets[g]:offsets[g+1]]."""
-    from doudizhu_ai.endgame import generate_legal_moves_batch
+    from doudizhu_ai.endgame import _legal_moves_u8
 
-    batch = generate_legal_moves_batch(hands, lasts)
+    # Internal counts come from a deck and only decrease. Avoid two NumPy scans
+    # per matrix per ply. The native generator checks each rank as it reads.
+    batch = _legal_moves_u8(np.ascontiguousarray(hands, dtype=np.uint8),
+                            np.ascontiguousarray(lasts, dtype=np.uint8))
     if batch is not None:
         return batch
     rows: list[np.ndarray] = []

@@ -10,13 +10,18 @@ A self-contained, CPU-optimized **Classic Dou Dizhu (欢乐斗地主)** AI engin
 - **Classic bidding & doubling nets** (`weights/bid_double/`, 1.9 MB) with Bayesian Monte-Carlo bidding.
 - **Split Agent CLI + Human Live Rich HUD** (`interactive --plain` paired with `watch`).
 
-The original v0.0 algorithm is preserved at the `v0.0-baseline` tag; every accepted version is tagged `v1.0-…` … `v2.10-…`. Research history, benchmark numbers, and rejected experiments live in `research/ledger.json`, the offline report `docs/doudizhu_ai_sota_report.html`, and the published report: https://xingjianz.com/artifacts/doudizhu-ai-architecture/ . A slide deck explaining the final method is in `docs/doudizhu_ai_strongest_method.pptx`.
+The original algorithm is preserved at `v0.0-baseline`. The ledger lists the tags for accepted versions. Research history, benchmark numbers, and rejected experiments live in `research/ledger.json`, the offline report `docs/doudizhu_ai_sota_report.html`, and the published report: https://xingjianz.com/artifacts/doudizhu-ai-architecture/ . A slide deck explaining the final method is in `docs/doudizhu_ai_strongest_method.pptx`.
 
 All pretrained checkpoints are bundled under `weights/` and portable across **Linux** and **macOS (Apple Silicon arm64 & Intel)**.
 
 ---
 
 ## Quick Setup
+
+Use an editable install from a source checkout. Keep the repository in place because
+the Python package locates the bundled checkpoints and native library beside it.
+A standalone wheel does not contain those assets. For Linux binaries shared across
+CPU models, build with `make -B -C cpp ARCH_FLAGS=` on the target architecture.
 
 ### Linux
 ```bash
@@ -25,7 +30,7 @@ cd doudizhu-ai-cli
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python \
   --extra-index-url https://download.pytorch.org/whl/cpu \
-  --index-strategy unsafe-best-match torch numpy rich pytest
+  --index-strategy unsafe-best-match torch numpy rich pytest setuptools wheel
 uv pip install --python .venv/bin/python --no-build-isolation --no-deps -e .
 make -C cpp
 ```
@@ -38,7 +43,7 @@ git clone https://github.com/xingjian-zhang/doudizhu-ai-cli.git
 cd doudizhu-ai-cli
 # 1. Create virtualenv and install standard macOS PyTorch + numpy + rich + pytest
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python torch numpy rich pytest
+uv pip install --python .venv/bin/python torch numpy rich pytest setuptools wheel
 uv pip install --python .venv/bin/python --no-build-isolation --no-deps -e .
 
 # 2. Build the native macOS C++17 endgame solver & batched move generator (produces cpp/libendgame.dylib)
@@ -73,7 +78,13 @@ Accepted input examples: `"34567"`, `"10 J Q K A 2 BJ RJ"`, `"TJQKA2XD"`, `["3",
 
 ## CLI Usage
 
-All commands output **clean JSON on `stdout`** and send logs/errors strictly to `stderr`. Input can be provided via `--json '...'`, `--input file.json`, or `stdin`.
+The legal, play, bid and double commands write JSON to stdout. Logs go to stderr. Input can be provided via `--json '...'`, `--input file.json`, or `stdin`.
+
+A time budget must be finite and nonnegative. Zero selects instant evaluation.
+A partial hand is enough for legal moves or fast play. Sampling requires a
+consistent deck, including the cards played so far and opponents' remaining
+counts. A farmer cannot hold unplayed landlord bottom cards. Supply a recognized
+seat and action when entering bid history. Misspellings are rejected.
 
 ### 1. List legal moves (`legal`)
 ```bash
@@ -90,7 +101,7 @@ All commands output **clean JSON on `stdout`** and send logs/errors strictly to 
   "action_seq": []
 }'
 
-# Instant ~5 ms ResNet prior only
+# Instant ResNet prior only
 ./bin/doudizhu-ai play --mode fast --budget 0 --json '{
   "position": "landlord",
   "hand": "33445566778899TTJJ22",
@@ -125,7 +136,8 @@ All commands output **clean JSON on `stdout`** and send logs/errors strictly to 
 ```
 
 ### 5. Persistent NDJSON Server (`serve-stdio`)
-Recommended for AI agents to eliminate PyTorch cold-start overhead across turns:
+Run one process across turns. The preload flag warms the enabled play, rollout,
+bidding and doubling policies. Belief sampling loads on first use.
 
 ```bash
 ./bin/doudizhu-ai serve-stdio --preload
@@ -207,13 +219,17 @@ Keep the Agent's terminal ultra-minimal (`--plain`, 1-line `PLAY <cards>` only) 
 
 Options: `--live-file <path>` (custom sync path on both `interactive` and `watch`), `--no-live` (disable snapshot writes in `interactive`).
 
+If the table score is available before any moves have been entered, record it
+with `result` before resetting. The replay stores effective AI budgets per move.
+Changing the default budget later leaves previous moves unchanged.
+
 ### 8. Local Self-Play (`selfplay`) & Full-Game Simulation
 ```bash
 # Multi-game self-play benchmark
 ./bin/doudizhu-ai selfplay --games 10 --budget 0 --seed 42
 
 # Simulate a complete 3-player game with step-by-step trace
-.venv/bin/python scripts/simulate_game.py
+.venv/bin/python scripts/simulate_game.py --budget 0 --workers 1 --out build/replay.json
 ```
 
 ---
@@ -295,6 +311,20 @@ DOUDIZHU_ROOT_STUDENT_DIR=bundled .venv/bin/python research/eval_suite.py eval \
 
 ## Running Tests
 
+Run on a compute node. The complete suite includes throughput checks and optional
+comparisons against local DouZero and AlphaDou repositories. Set DOUZERO_ROOT and
+ALPHADOU_ROOT to their checkout paths to enable those comparisons.
+
 ```bash
 .venv/bin/pytest -v
 ```
+
+For routine correctness checks, use the same selection as CI.
+
+~~~bash
+.venv/bin/pytest -q -rs -m "not performance and not multicore and not upstream"
+.venv/bin/pytest -q -rs -m "performance or multicore"
+~~~
+
+See [Research and reproducibility](research/README.md) for frozen suites, cache
+migration, training splits and benchmarks.

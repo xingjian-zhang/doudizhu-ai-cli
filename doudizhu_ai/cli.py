@@ -21,8 +21,10 @@ from doudizhu_ai.cards import (
     parse_cards,
 )
 from doudizhu_ai.models import ModelRegistry
-from doudizhu_ai.root_blend import blend_root_scores, score_play_root
-from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
+from doudizhu_ai.root_blend import score_play_root
+from doudizhu_ai.search import search_bid, search_double, search_play
+from doudizhu_ai.simulation import game_from_deal
+from doudizhu_ai.state import GameState, classic_terminal_score, validate_budget
 
 logger = logging.getLogger("doudizhu_ai.cli")
 
@@ -98,98 +100,6 @@ def _handle_legal(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _fallback_play_resnet(
-    state: GameState,
-    registry: ModelRegistry,
-    top_k: int = 6,
-) -> dict[str, Any]:
-    t0 = time.perf_counter()
-    actions = legal_actions(state.hand, state.last_move)
-    if not actions:
-        raise ValueError("No legal actions available for given state")
-    root_blend = registry.root_student is not None
-    if len(actions) == 1:
-        best = actions[0]
-        combo, _ = classify_move(best)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return {
-            "best_action": {
-                "cards": list(best),
-                "cards_str": format_cards(best),
-                "compact": format_compact(best),
-                "combo_type": combo,
-                "is_pass": len(best) == 0,
-            },
-            "strategy_used": "forced_single_legal",
-            "candidates": [
-                {
-                    "cards": list(best),
-                    "compact": format_compact(best),
-                    "combo_type": combo,
-                    "base_score": 0.0,
-                    "resnet_score": None,
-                    "search_adp": 0.0,
-                    "search_wp": None,
-                    "rollouts": 0,
-                    "exact_solved": 0,
-                }
-            ],
-            "stats": {
-                "root_blend": root_blend,
-                "elapsed_ms": round(elapsed_ms, 2),
-                "simulations_run": 0,
-                "worlds_evaluated": 0,
-                "nodes_searched": 0,
-                "belief": {},
-            },
-        }
-
-    raw = registry.score_actions_resnet(state, actions)
-    resnet_scores = {tuple(a): round(float(q), 6) for a, q in raw}
-    scored = sorted(blend_root_scores(state, registry, raw), key=lambda pair: pair[1], reverse=True)
-    best_cards, _ = scored[0]
-    best_combo, _ = classify_move(best_cards)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-    candidates = []
-    for act, sc in scored[: max(1, top_k)]:
-        combo, _ = classify_move(act)
-        candidates.append(
-            {
-                "cards": list(act),
-                "compact": format_compact(act),
-                "combo_type": combo,
-                "base_score": round(float(sc), 6),
-                "resnet_score": resnet_scores[tuple(act)],
-                "search_adp": round(float(sc), 6),
-                "search_wp": None,
-                "rollouts": 0,
-                "exact_solved": 0,
-            }
-        )
-
-    return {
-        "best_action": {
-            "cards": list(best_cards),
-            "cards_str": format_cards(best_cards),
-            "compact": format_compact(best_cards),
-            "combo_type": best_combo,
-            "is_pass": len(best_cards) == 0,
-        },
-        "strategy_used": "base_resnet",
-        "candidates": candidates,
-        "stats": {
-            "root_blend": root_blend,
-            "resnet_best_action": sorted(max(raw, key=lambda pair: pair[1])[0]),
-            "elapsed_ms": round(elapsed_ms, 2),
-            "simulations_run": 0,
-            "worlds_evaluated": 0,
-            "nodes_searched": 0,
-            "belief": {},
-        },
-    }
-
-
 def _handle_play(
     params: dict[str, Any],
     registry: ModelRegistry,
@@ -204,19 +114,13 @@ def _handle_play(
     state_dict = params.get("state", params)
     state = GameState.from_dict(state_dict)
 
-    budget = float(params.get("budget", budget))
+    budget = validate_budget(params.get("budget", budget))
     mode = str(params.get("mode", mode))
     top_k = int(params.get("top_k", top_k))
     workers = int(params.get("workers", workers))
     rollout_policy = str(params.get("rollout_policy", rollout_policy))
     if "seed" in params and params["seed"] is not None:
         seed = int(params["seed"])
-
-    try:
-        from doudizhu_ai.search import search_play
-    except ImportError:
-        logger.warning("doudizhu_ai.search not available; falling back to base DouZero_ResNet")
-        return _fallback_play_resnet(state, registry, top_k=top_k)
 
     return search_play(
         state=state,
@@ -228,71 +132,6 @@ def _handle_play(
         rollout_policy=rollout_policy,
         seed=seed,
     )
-
-
-def _fallback_bid_sl(
-    hand17: list[int],
-    position: str,
-    bid_history: list[dict[str, Any]],
-    rule_mode: str,
-    registry: ModelRegistry,
-) -> dict[str, Any]:
-    t0 = time.perf_counter()
-    sl_score = registry.score_bid_sl(hand17)
-
-    if rule_mode == "classic":
-        has_called = any(
-            str(e.get("action", "")).lower() in ("call", "rob", "1", "2", "3")
-            for e in bid_history
-        )
-        if not has_called:
-            legal: list[Any] = ["call", "pass"]
-            decision: Any = "call" if sl_score >= 0.0 else "pass"
-        else:
-            legal = ["rob", "pass"]
-            decision = "rob" if sl_score >= 0.25 else "pass"
-    elif rule_mode == "score":
-        max_bid = 0
-        for e in bid_history:
-            act = e.get("action", 0)
-            try:
-                max_bid = max(max_bid, int(act))
-            except (TypeError, ValueError):
-                pass
-        legal = [0] + [b for b in (1, 2, 3) if b > max_bid]
-        if sl_score >= 0.45 and 3 in legal:
-            decision = 3
-        elif sl_score >= 0.15 and 2 in legal:
-            decision = 2
-        elif sl_score >= -0.10 and 1 in legal:
-            decision = 1
-        else:
-            decision = 0
-    else:
-        raise ValueError(f"Unsupported bid rule mode: {rule_mode!r} (expected 'classic' or 'score')")
-
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    return {
-        "best_action": decision,
-        "strategy_used": "sl_fast",
-        "sl_score": round(sl_score, 6),
-        "candidates": [
-            {
-                "action": act,
-                "expected_adp": round(sl_score if act == decision else -sl_score, 6),
-                "win_rate": None,
-                "landlord_rate": None,
-                "rollouts": 0,
-            }
-            for act in legal
-        ],
-        "stats": {
-            "elapsed_ms": round(elapsed_ms, 2),
-            "simulations_run": 0,
-            "worlds_evaluated": 0,
-            "rule_mode": rule_mode,
-        },
-    }
 
 
 def _handle_bid(
@@ -313,16 +152,10 @@ def _handle_bid(
     position = str(params.get("position", "first"))
     bid_history = list(params.get("bid_history") or [])
     rule_mode = str(params.get("rule", params.get("rule_mode", rule)))
-    budget = float(params.get("budget", budget))
+    budget = validate_budget(params.get("budget", budget))
     workers = int(params.get("workers", workers))
     if "seed" in params and params["seed"] is not None:
         seed = int(params["seed"])
-
-    try:
-        from doudizhu_ai.search import search_bid
-    except ImportError:
-        logger.warning("doudizhu_ai.search not available; falling back to SLModel")
-        return _fallback_bid_sl(hand17, position, bid_history, rule_mode, registry)
 
     return search_bid(
         hand17=hand17,
@@ -336,43 +169,6 @@ def _handle_bid(
     )
 
 
-def _fallback_double(state: GameState, registry: ModelRegistry) -> dict[str, Any]:
-    t0 = time.perf_counter()
-    if state.position == "landlord":
-        scored = registry.score_actions_resnet(state)
-        est = max(s for _, s in scored) if scored else 0.0
-    else:
-        sl = registry.score_bid_sl(state.hand) if len(state.hand) == 17 else 0.0
-        est = -sl
-    if est >= 0.75:
-        decision, mult = "super_double", 4
-    elif est >= 0.30:
-        decision, mult = "double", 2
-    else:
-        decision, mult = "no_double", 1
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    return {
-        "best_action": decision,
-        "multiplier": mult,
-        "strategy_used": "fast_heuristic",
-        "candidates": [
-            {
-                "action": act,
-                "multiplier": m,
-                "expected_adp": round(float(est * m), 6),
-                "win_rate": None,
-                "rollouts": 0,
-            }
-            for act, m in (("no_double", 1), ("double", 2), ("super_double", 4))
-        ],
-        "stats": {
-            "elapsed_ms": round(elapsed_ms, 2),
-            "simulations_run": 0,
-            "worlds_evaluated": 0,
-        },
-    }
-
-
 def _handle_double(
     params: dict[str, Any],
     registry: ModelRegistry,
@@ -383,16 +179,10 @@ def _handle_double(
 ) -> dict[str, Any]:
     state_dict = params.get("state", params)
     state = GameState.from_dict(state_dict)
-    budget = float(params.get("budget", budget))
+    budget = validate_budget(params.get("budget", budget))
     workers = int(params.get("workers", workers))
     if "seed" in params and params["seed"] is not None:
         seed = int(params["seed"])
-
-    try:
-        from doudizhu_ai.search import search_double
-    except ImportError:
-        logger.warning("doudizhu_ai.search not available; falling back to heuristic")
-        return _fallback_double(state, registry)
 
     return search_double(
         state=state,
@@ -415,14 +205,6 @@ def _run_selfplay(
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     rng = random.Random(seed)
-    search_play_fn = None
-    if budget > 0.0 and ("search" in (landlord_policy, farmer_policy)):
-        try:
-            from doudizhu_ai.search import search_play as _sp
-            search_play_fn = _sp
-        except ImportError:
-            search_play_fn = None
-
     landlord_wins = 0
     farmer_wins = 0
     total_landlord_score = 0.0
@@ -440,31 +222,10 @@ def _run_selfplay(
             "landlord_down": sorted(deck[20:37]),
             "landlord_up": sorted(deck[37:54]),
         }
-        three_landlord_cards = sorted(deck[17:20])
-        played_cards: dict[str, list[int]] = {p: [] for p in POSITIONS}
-        action_seq: list[tuple[str, list[int]]] = []
-        last_move: list[int] = []
-        last_move_pos: str | None = None
-        bomb_count = 0
-        landlord_moves = 0
-        peasant_moves = 0
-        pos = "landlord"
-        turns = 0
-
+        game = game_from_deal({**hands, "three_landlord_cards": deck[17:20]})
         while True:
-            state = GameState(
-                position=pos,
-                hand=list(hands[pos]),
-                three_landlord_cards=list(three_landlord_cards),
-                played_cards={p: list(played_cards[p]) for p in POSITIONS},
-                action_seq=list(action_seq),
-                cards_left={p: len(hands[p]) for p in POSITIONS},
-                last_move=list(last_move),
-                last_move_pos=last_move_pos,
-                bomb_count=bomb_count,
-                landlord_moves_count=landlord_moves,
-                peasant_moves_count=peasant_moves,
-            )
+            state = game.to_state()
+            pos = game.pos
             policy = landlord_policy if pos == "landlord" else farmer_policy
             actions = legal_actions(state.hand, state.last_move)
 
@@ -472,8 +233,8 @@ def _run_selfplay(
                 chosen = actions[0]
             elif policy == "adp":
                 chosen = registry.best_action_adp(state, actions)
-            elif policy == "search" and search_play_fn is not None and budget > 0.0:
-                res = search_play_fn(
+            elif policy == "search" and budget > 0.0:
+                res = search_play(
                     state=state,
                     registry=registry,
                     budget_sec=budget,
@@ -490,60 +251,39 @@ def _run_selfplay(
                 scored = score_play_root(state, registry, actions)
                 chosen = max(scored, key=lambda pair: pair[1])[0]
 
-            action_seq.append((pos, list(chosen)))
-            turns += 1
-
-            if chosen:
-                for c in chosen:
-                    hands[pos].remove(c)
-                played_cards[pos].extend(chosen)
-                played_cards[pos].sort()
-                if is_bomb_or_rocket(chosen):
-                    bomb_count += 1
-                if pos == "landlord":
-                    landlord_moves += 1
+            winner = game.step(chosen)
+            if winner is not None:
+                turns, bomb_count = game.turns, game.bomb_count
+                landlord_moves, peasant_moves = game.landlord_moves, game.peasant_moves
+                scores = classic_terminal_score(
+                    winner=winner,
+                    bomb_count=bomb_count,
+                    landlord_moves=landlord_moves,
+                    peasant_moves=peasant_moves,
+                )
+                is_spring = winner == "landlord" and peasant_moves == 0
+                is_anti_spring = winner != "landlord" and landlord_moves <= 1
+                if winner == "landlord":
+                    landlord_wins += 1
                 else:
-                    peasant_moves += 1
-                last_move = list(chosen)
-                last_move_pos = pos
-
-                if len(hands[pos]) == 0:
-                    winner = "landlord" if pos == "landlord" else "peasants"
-                    scores = classic_terminal_score(
-                        winner=winner,
-                        bomb_count=bomb_count,
-                        landlord_moves=landlord_moves,
-                        peasant_moves=peasant_moves,
-                    )
-                    is_spring = winner == "landlord" and peasant_moves == 0
-                    is_anti_spring = winner != "landlord" and landlord_moves <= 1
-                    if winner == "landlord":
-                        landlord_wins += 1
-                    else:
-                        farmer_wins += 1
-                    total_landlord_score += scores["landlord"]
-                    total_bombs += bomb_count
-                    spring_count += int(is_spring)
-                    anti_spring_count += int(is_anti_spring)
-                    total_turns += turns
-                    game_logs.append(
-                        {
-                            "game": g_idx + 1,
-                            "winner": winner,
-                            "turns": turns,
-                            "bombs": bomb_count,
-                            "spring": is_spring,
-                            "anti_spring": is_anti_spring,
-                            "scores": scores,
-                        }
-                    )
-                    break
-
-            next_pos = NEXT_POS[pos]
-            if last_move_pos == next_pos:
-                last_move = []
-                last_move_pos = None
-            pos = next_pos
+                    farmer_wins += 1
+                total_landlord_score += scores["landlord"]
+                total_bombs += bomb_count
+                spring_count += int(is_spring)
+                anti_spring_count += int(is_anti_spring)
+                total_turns += turns
+                game_logs.append(
+                    {
+                        "game": g_idx + 1,
+                        "winner": winner,
+                        "turns": turns,
+                        "bombs": bomb_count,
+                        "spring": is_spring,
+                        "anti_spring": is_anti_spring,
+                        "scores": scores,
+                    }
+                )
+                break
 
     elapsed_sec = time.perf_counter() - t0
     return {
@@ -567,10 +307,7 @@ def _run_selfplay(
 
 def _serve_stdio(registry: ModelRegistry, preload: bool = False) -> int:
     if preload:
-        registry.load_resnet()
-        registry.preload_root_student()
-        registry.load_adp()
-        registry.load_bid_sl()
+        registry.preload()
 
     for raw_line in sys.stdin:
         line = raw_line.strip()
@@ -636,7 +373,7 @@ def build_parser() -> argparse.ArgumentParser:
     # play
     p_play = sub.add_parser("play", help="Choose the strongest legal move under a time budget")
     _add_io_flags(p_play)
-    p_play.add_argument("--budget", type=float, default=10.0, help="Search time budget in seconds (0 = fast ResNet)")
+    p_play.add_argument("--budget", type=validate_budget, default=10.0, help="Search time budget in seconds (0 = fast ResNet)")
     p_play.add_argument("--mode", choices=["auto", "fast", "search"], default="auto")
     p_play.add_argument("--top-k", type=int, default=6, help="Top-K ResNet candidates to search")
     p_play.add_argument("--workers", type=int, default=4, help="Parallel worker count")
@@ -647,20 +384,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_bid = sub.add_parser("bid", help="Decide Classic call/rob or Score 0-3 bidding action")
     _add_io_flags(p_bid)
     p_bid.add_argument("--rule", choices=["classic", "score"], default="classic")
-    p_bid.add_argument("--budget", type=float, default=0.0, help="Search time budget in seconds (0 = instant Bid17Net)")
+    p_bid.add_argument("--budget", type=validate_budget, default=0.0, help="Search time budget in seconds (0 = instant Bid17Net)")
     p_bid.add_argument("--workers", type=int, default=4)
     p_bid.add_argument("--seed", type=int, default=None)
 
     # double
     p_double = sub.add_parser("double", help="Decide no_double (1x) / double (2x) / super_double (4x)")
     _add_io_flags(p_double)
-    p_double.add_argument("--budget", type=float, default=0.0, help="Search time budget in seconds (0 = instant Double20Net)")
+    p_double.add_argument("--budget", type=validate_budget, default=0.0, help="Search time budget in seconds (0 = instant Double20Net)")
     p_double.add_argument("--workers", type=int, default=4)
     p_double.add_argument("--seed", type=int, default=None)
 
     # serve-stdio
     p_serve = sub.add_parser("serve-stdio", help="Persistent NDJSON server over stdin/stdout")
-    p_serve.add_argument("--preload", action="store_true", help="Preload all models at startup")
+    p_serve.add_argument("--preload", action="store_true", help="Preload enabled play, rollout, bidding and doubling models")
 
     # interactive
     p_inter = sub.add_parser(
@@ -669,7 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_inter.add_argument(
         "--budget",
-        type=float,
+        type=validate_budget,
         default=1.0,
         help="Per-move search budget in seconds (default: 1.0s for snappy interactive play)",
     )
@@ -760,7 +497,7 @@ def build_parser() -> argparse.ArgumentParser:
     # selfplay
     p_sp = sub.add_parser("selfplay", help="Run local self-play games and print summary JSON")
     p_sp.add_argument("--games", type=int, default=5, help="Number of games to simulate")
-    p_sp.add_argument("--budget", type=float, default=0.0, help="Per-move search budget in seconds")
+    p_sp.add_argument("--budget", type=validate_budget, default=0.0, help="Per-move search budget in seconds")
     p_sp.add_argument("--mode", choices=["auto", "fast", "search"], default="auto")
     p_sp.add_argument("--workers", type=int, default=4)
     p_sp.add_argument("--landlord-policy", choices=["resnet", "adp", "search"], default=None)

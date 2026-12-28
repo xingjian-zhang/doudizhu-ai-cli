@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,6 +15,22 @@ from doudizhu_ai.cards import (
     is_bomb_or_rocket,
     parse_cards,
 )
+
+
+def validate_budget(value: float | str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("budget must be finite and >= 0")
+    return seconds
+
+
+def locked_bottom_cards(bottom: list[int], played: list[int], unseen: list[int], slots: int) -> list[int]:
+    """Minimum cards still held by the landlord, from a farmer's perspective."""
+    locked = collections.Counter(bottom) - collections.Counter(played)
+    if locked.total() > slots or locked - collections.Counter(unseen):
+        raise ValueError("three_landlord_cards conflict with known cards or landlord's remaining count")
+    return sorted(locked.elements())
+
 
 POSITIONS: tuple[str, str, str] = ("landlord", "landlord_down", "landlord_up")
 
@@ -34,6 +51,32 @@ INITIAL_HAND_SIZES: dict[str, int] = {
     "landlord_down": 17,
     "landlord_up": 17,
 }
+
+
+def validate_visible_cards(
+    position: str, hand: list[int], bottom: list[int],
+    played: dict[str, list[int]], left: dict[str, int],
+) -> None:
+    """Check known cards, allowing missing plays in a partial view or resync."""
+    if left[position] != len(hand):
+        raise ValueError(f"cards_left[{position!r}]={left[position]} does not match len(hand)={len(hand)}")
+    for pos in POSITIONS:
+        if left[pos] < 0 or left[pos] + len(played[pos]) > INITIAL_HAND_SIZES[pos]:
+            raise ValueError(f"Invalid cards_left[{pos!r}]={left[pos]} given played cards")
+    unseen = compute_unseen_cards(hand, played)
+    if not bottom:
+        return
+    if any(n > FULL_DECK_COUNTS[c] for c, n in collections.Counter(bottom).items()):
+        raise ValueError("three_landlord_cards exceeds deck count")
+    landlord_played = played["landlord"]
+    # Plays absent from a partial history can account for missing bottom cards.
+    slots = INITIAL_HAND_SIZES["landlord"] - len(landlord_played)
+    if position == "landlord":
+        missing = collections.Counter(bottom) - collections.Counter(landlord_played + hand)
+        if missing.total() > slots - len(hand):
+            raise ValueError("three_landlord_cards conflict with landlord hand and played cards")
+    else:
+        locked_bottom_cards(bottom, landlord_played, unseen, slots)
 
 
 def _default_played_cards() -> dict[str, list[int]]:
@@ -162,12 +205,8 @@ class GameState:
         hand = parse_cards(data["hand"])
 
         three_landlord_cards = parse_cards(data.get("three_landlord_cards", []))
-        if len(three_landlord_cards) not in (0, 3):
-            # Allow <=3 if caller explicitly passed remaining bottom cards, reject >3
-            if len(three_landlord_cards) > 3:
-                raise ValueError(
-                    f"three_landlord_cards cannot have more than 3 cards, got {len(three_landlord_cards)}"
-                )
+        if len(three_landlord_cards) > 3:
+            raise ValueError("three_landlord_cards cannot have more than 3 cards")
 
         action_seq = _parse_action_seq(data.get("action_seq", []))
 
@@ -187,27 +226,6 @@ class GameState:
             for pos in POSITIONS:
                 played_cards[pos].sort()
 
-        # Validate deck consistency (no card exceeds 54-card deck counts)
-        unseen = compute_unseen_cards(hand, played_cards)
-
-        # Validate three_landlord_cards against full deck and landlord's known cards
-        if three_landlord_cards:
-            tlc_counts = collections.Counter(three_landlord_cards)
-            for c, cnt in tlc_counts.items():
-                if cnt > FULL_DECK_COUNTS[c]:
-                    raise ValueError(f"three_landlord_cards exceeds deck count for card {c}")
-            # If acting player is landlord and full landlord cards are visible, verify containment
-            if position == "landlord" and (
-                len(hand) + len(played_cards["landlord"]) == INITIAL_HAND_SIZES["landlord"]
-            ):
-                ll_total = collections.Counter(hand) + collections.Counter(played_cards["landlord"])
-                for c, cnt in tlc_counts.items():
-                    if ll_total[c] < cnt:
-                        raise ValueError(
-                            f"three_landlord_cards contains card {c} not present in "
-                            f"landlord's hand + played_cards"
-                        )
-
         # Compute or validate cards_left
         if "cards_left" in data and data["cards_left"] is not None:
             raw_left = data["cards_left"]
@@ -224,38 +242,11 @@ class GameState:
                 )
                 for pos in POSITIONS
             }
-            if cards_left[position] != len(hand):
-                raise ValueError(
-                    f"cards_left[{position!r}]={cards_left[position]} does not match "
-                    f"len(hand)={len(hand)}"
-                )
         else:
-            cards_left = {}
-            for pos in POSITIONS:
-                if pos == position:
-                    cards_left[pos] = len(hand)
-                else:
-                    rem = INITIAL_HAND_SIZES[pos] - len(played_cards[pos])
-                    if rem < 0:
-                        raise ValueError(
-                            f"played_cards[{pos!r}] has {len(played_cards[pos])} cards, "
-                            f"exceeding initial hand size {INITIAL_HAND_SIZES[pos]}"
-                        )
-                    cards_left[pos] = rem
+            cards_left = {p: INITIAL_HAND_SIZES[p] - len(played_cards[p]) for p in POSITIONS}
+            cards_left[position] = len(hand)
 
-        for pos in POSITIONS:
-            if cards_left[pos] < 0 or cards_left[pos] > INITIAL_HAND_SIZES[pos]:
-                raise ValueError(
-                    f"Invalid cards_left[{pos!r}]={cards_left[pos]} "
-                    f"(expected 0..{INITIAL_HAND_SIZES[pos]})"
-                )
-
-        other_cards_left = sum(cards_left[p] for p in POSITIONS if p != position)
-        if other_cards_left > len(unseen):
-            raise ValueError(
-                f"Inconsistent deck: opponents have {other_cards_left} cards_left, "
-                f"but only {len(unseen)} unseen cards remain"
-            )
+        validate_visible_cards(position, hand, three_landlord_cards, played_cards, cards_left)
 
         # Infer or parse last_move & last_move_pos
         if "last_move" in data and data["last_move"] is not None:

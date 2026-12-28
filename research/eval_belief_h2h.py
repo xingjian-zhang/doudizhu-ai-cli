@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Direct symmetric Head-to-Head benchmark between two Neural Belief checkpoints (A vs B).
 
-Both agents run the exact same `search_play` engine, differing ONLY in `DOUDIZHU_BELIEF_PATH`
-(and optional temperature). Supports running across `deals_dev100.json`, `deals_test200.json`,
+Both agents run the exact same `search_play` engine, with separate belief checkpoints,
+temperatures and stratification settings. Supports running across `deals_dev100.json`, `deals_test200.json`,
 or both combined (300 deals = 600 games) in parallel across 36 CPUs.
 """
 
@@ -12,7 +12,6 @@ import argparse
 import json
 import multiprocessing as mp
 import os
-import random
 import sys
 import time
 from pathlib import Path
@@ -31,159 +30,35 @@ if str(_REPO_ROOT) not in sys.path:
 from doudizhu_ai import belief_net as bn_mod
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.search import search_play
-from doudizhu_ai.state import classic_terminal_score
-from research.eval_suite import game_from_deal, summarize
+from doudizhu_ai.belief import BeliefConfig
+from doudizhu_ai.state import GameState, validate_budget
+from research.eval_suite import play_pair, summarize
+from research.provenance import digest, resnet_hashes, write_json
 
 _REG: ModelRegistry | None = None
-_NET_A: Any = None
-_NET_B: Any = None
-_TEMP_A: float | None = None
-_TEMP_B: float | None = None
-_STRAT_A: bool = False
-_STRAT_B: bool = False
+_CONFIGS: dict[str, BeliefConfig] = {}
 
 
-def _init_h2h(
-    path_a: str,
-    path_b: str,
-    temp_a: float | None,
-    temp_b: float | None,
-    strat_a: bool = False,
-    strat_b: bool = False,
-) -> None:
-    os.environ["OMP_NUM_THREADS"] = "1"
-    os.environ["MKL_NUM_THREADS"] = "1"
-    os.environ["OPENBLAS_NUM_THREADS"] = "1"
-    global _REG, _NET_A, _NET_B, _TEMP_A, _TEMP_B, _STRAT_A, _STRAT_B
+def _init_h2h(path_a, path_b, temp_a, temp_b, strat_a, strat_b) -> None:
+    global _REG
     _REG = ModelRegistry()
     _REG.load_resnet()
     _REG.load_adp()
-    _NET_A = bn_mod.load_fast_belief_net(path_a)
-    _NET_B = bn_mod.load_fast_belief_net(path_b)
-    _TEMP_A = temp_a
-    _TEMP_B = temp_b
-    _STRAT_A = strat_a
-    _STRAT_B = strat_b
+    _CONFIGS["a"] = BeliefConfig(bn_mod.load_fast_belief_net(path_a), temp_a, strat_a)
+    _CONFIGS["b"] = BeliefConfig(bn_mod.load_fast_belief_net(path_b), temp_b, strat_b)
 
 
-def _set_active_net(net: Any, temp: float | None, strat: bool = False) -> None:
-    bn_mod._DEFAULT_BELIEF_NET = net
-    bn_mod._DEFAULT_BELIEF_NET_PATH = "__h2h_injected__"
-    os.environ["DOUDIZHU_BELIEF_PATH"] = "__h2h_injected__"
-    os.environ["DOUDIZHU_BELIEF_STRATIFIED"] = "1" if strat else "0"
-    if temp is not None:
-        os.environ["DOUDIZHU_BELIEF_TEMP"] = str(temp)
-    else:
-        os.environ.pop("DOUDIZHU_BELIEF_TEMP", None)
+def _move(agent: str, state: GameState, budget_sec: float, top_k: int, seed: int):
+    assert _REG is not None
+    result = search_play(
+        state, _REG, budget_sec=budget_sec, top_k=top_k, seed=seed,
+        workers=1, belief_config=_CONFIGS[agent],
+    )
+    return list(result["best_action"]["cards"]), result
 
 
 def _play_pair(task: dict[str, Any]) -> dict[str, Any]:
-    assert _REG is not None
-    idx = task["idx"]
-    base_game = game_from_deal(task["deal"])
-    budget_sec = task["budget_sec"]
-    top_k = task["top_k"]
-    base_seed = task["seed"]
-
-    # Monkeypatch get_default_belief_net to return _DEFAULT_BELIEF_NET directly
-    bn_mod.get_default_belief_net = lambda: bn_mod._DEFAULT_BELIEF_NET  # type: ignore[assignment]
-    from doudizhu_ai import rollout as _rmod
-    if not getattr(_rmod, "_h2h_fallback_wrapped", False):
-        _orig_lm = _rmod._legal_moves
-
-        def _safe_lm(hands, lasts):
-            try:
-                return _orig_lm(hands, lasts)
-            except ValueError:
-                import numpy as _np
-                from doudizhu_ai.cards import legal_actions as _py_legal_actions
-
-                rows = []
-                offsets = [0]
-                for hand, last in zip(hands, lasts):
-                    moves = _py_legal_actions(
-                        _np.repeat(_rmod._CODES, hand).tolist(),
-                        _np.repeat(_rmod._CODES, last).tolist(),
-                    )
-                    rows.extend(_rmod.to_counts(m) for m in moves)
-                    offsets.append(len(rows))
-                return _np.array(rows, dtype=_np.int16).reshape(-1, 15), _np.array(offsets)
-
-        _rmod._legal_moves = _safe_lm
-        _rmod._h2h_fallback_wrapped = True
-
-    pair_out: dict[str, Any] = {"idx": idx}
-    for side_idx, cand_side in enumerate(("landlord", "peasants")):
-        g = base_game.clone()
-        rng = random.Random(base_seed * 100003 + idx * 17 + side_idx)
-        telemetry = {
-            "total_turns": 0, "forced": 0, "base_resnet": 0, "pimc": 0,
-            "endgame_exact": 0, "pimc_worlds": 0, "endgame_worlds": 0,
-            "endgame_nodes": 0, "pimc_ms": 0.0, "endgame_ms": 0.0,
-            "overrides": 0, "non_forced": 0,
-        }
-        while True:
-            state = g.to_state()
-            is_a = (
-                (cand_side == "landlord" and g.pos == "landlord")
-                or (cand_side == "peasants" and g.pos != "landlord")
-            )
-            if is_a:
-                _set_active_net(_NET_A, _TEMP_A, _STRAT_A)
-            else:
-                _set_active_net(_NET_B, _TEMP_B, _STRAT_B)
-            move_seed = rng.randint(0, 2**31 - 1)
-            res = search_play(
-                state=state, registry=_REG, budget_sec=budget_sec, top_k=top_k,
-                workers=1, mode="auto", rollout_policy="adp", seed=move_seed,
-            )
-            chosen = list(res["best_action"]["cards"])
-            if is_a:
-                telemetry["total_turns"] += 1
-                strat = res.get("strategy_used", "")
-                st = res.get("stats", {})
-                if strat == "forced_single_legal":
-                    telemetry["forced"] += 1
-                else:
-                    telemetry["non_forced"] += 1
-                    cands = res.get("candidates", [])
-                    if cands:
-                        best_prior = max(cands, key=lambda c: c.get("base_score", -1e9))
-                        if cands[0].get("cards") != best_prior.get("cards"):
-                            telemetry["overrides"] += 1
-                    if strat == "endgame_exact":
-                        telemetry["endgame_exact"] += 1
-                        telemetry["endgame_worlds"] += int(st.get("worlds_evaluated", 0))
-                        telemetry["endgame_ms"] += float(st.get("elapsed_ms", 0.0))
-                    elif strat in ("pimc_rollout", "pimc_search"):
-                        telemetry["pimc"] += 1
-                        telemetry["pimc_worlds"] += int(st.get("worlds_evaluated", 0))
-                        telemetry["pimc_ms"] += float(st.get("elapsed_ms", 0.0))
-                    else:
-                        telemetry["base_resnet"] += 1
-
-            winner = g.step(chosen)
-            if winner is not None:
-                scores = classic_terminal_score(
-                    winner=winner, bomb_count=g.bomb_count,
-                    landlord_moves=g.landlord_moves, peasant_moves=g.peasant_moves,
-                )
-                cand_won = winner == cand_side
-                table_score = (
-                    scores["landlord"]
-                    if cand_side == "landlord"
-                    else (scores["landlord_down"] + scores["landlord_up"])
-                )
-                pair_out[cand_side] = {
-                    "won": cand_won,
-                    "unit_score": float(table_score) / 2.0,
-                    "table_score": float(table_score),
-                    "bombs": g.bomb_count,
-                    "turns": g.turns,
-                    "telemetry": telemetry,
-                }
-                break
-    return pair_out
+    return play_pair(task, _move)
 
 
 def main() -> int:
@@ -196,7 +71,7 @@ def main() -> int:
     parser.add_argument("--strat-a", action="store_true")
     parser.add_argument("--strat-b", action="store_true")
     parser.add_argument("--suites", nargs="+", required=True)
-    parser.add_argument("--budget", type=float, default=1.0)
+    parser.add_argument("--budget", type=validate_budget, default=1.0)
     parser.add_argument("--top-k", type=int, default=6)
     parser.add_argument("--procs", type=int, default=36)
     parser.add_argument("--seed", type=int, default=42)
@@ -208,7 +83,8 @@ def main() -> int:
         deals.extend(json.loads(Path(sp).read_text(encoding="utf-8")))
 
     tasks = [
-        {"idx": i, "deal": d, "budget_sec": args.budget, "top_k": args.top_k, "seed": args.seed}
+        {"idx": i, "item": d, "is_endgame": False, "cand_agent": "a", "opp_agent": "b",
+          "budget_sec": args.budget, "top_k": args.top_k, "seed": args.seed}
         for i, d in enumerate(deals)
     ]
     t0 = time.perf_counter()
@@ -227,14 +103,18 @@ def main() -> int:
                 adp = sum(x["landlord"]["unit_score"] + x["peasants"]["unit_score"] for x in results) / (2 * len(results))
                 print(f"[{args.label}] {done_i}/{len(tasks)} deals ({el:.1f}s): WP={100*w/(2*len(results)):.1f}%, ADP={adp:+.4f}", flush=True)
     results.sort(key=lambda r: r["idx"])
+    registry = ModelRegistry()
     summary = summarize(
         results, label=args.label, elapsed_sec=time.perf_counter() - t0,
-        meta={"path_a": args.path_a, "path_b": args.path_b, "suites": args.suites, "budget": args.budget},
+        meta={
+            **vars(args),
+            "root_blend": registry.root_student is not None,
+            "resnet_sha256": resnet_hashes(registry),
+            "inputs_sha256": {p: digest(Path(p)) for p in [args.path_a, args.path_b, *args.suites]},
+        },
     )
     print(json.dumps(summary, indent=2), flush=True)
-    out_p = Path(args.json_out)
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-    out_p.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    write_json(Path(args.json_out), {**summary, "pairs": results})
     return 0
 
 

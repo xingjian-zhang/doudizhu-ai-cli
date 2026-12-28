@@ -11,6 +11,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import multiprocessing as mp
@@ -19,7 +20,6 @@ import random
 import statistics
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -34,151 +34,12 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from doudizhu_ai.cards import FULL_DECK, is_bomb_or_rocket, legal_actions
+from doudizhu_ai.cards import legal_actions
+from doudizhu_ai.simulation import MutableGame, choose_resnet_action, game_from_deal, random_deal
 from doudizhu_ai.models import ModelRegistry
+from research.provenance import digest, resnet_hashes, write_json
 from doudizhu_ai.search import search_play
-from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
-
-
-@dataclass
-class MutableGame:
-    hands: dict[str, list[int]]
-    three_landlord_cards: list[int]
-    played_cards: dict[str, list[int]]
-    action_seq: list[tuple[str, list[int]]]
-    last_move: list[int]
-    last_move_pos: str | None
-    bomb_count: int
-    landlord_moves: int
-    peasant_moves: int
-    pos: str
-    turns: int = 0
-
-    def clone(self) -> MutableGame:
-        return MutableGame(
-            hands={p: list(self.hands[p]) for p in POSITIONS},
-            three_landlord_cards=list(self.three_landlord_cards),
-            played_cards={p: list(self.played_cards[p]) for p in POSITIONS},
-            action_seq=[(p, list(a)) for p, a in self.action_seq],
-            last_move=list(self.last_move),
-            last_move_pos=self.last_move_pos,
-            bomb_count=self.bomb_count,
-            landlord_moves=self.landlord_moves,
-            peasant_moves=self.peasant_moves,
-            pos=self.pos,
-            turns=self.turns,
-        )
-
-    def to_state(self) -> GameState:
-        return GameState(
-            position=self.pos,
-            hand=list(self.hands[self.pos]),
-            three_landlord_cards=list(self.three_landlord_cards),
-            played_cards={p: list(self.played_cards[p]) for p in POSITIONS},
-            action_seq=list(self.action_seq),
-            cards_left={p: len(self.hands[p]) for p in POSITIONS},
-            last_move=list(self.last_move),
-            last_move_pos=self.last_move_pos,
-            bomb_count=self.bomb_count,
-            landlord_moves_count=self.landlord_moves,
-            peasant_moves_count=self.peasant_moves,
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "hands": {p: list(self.hands[p]) for p in POSITIONS},
-            "three_landlord_cards": list(self.three_landlord_cards),
-            "played_cards": {p: list(self.played_cards[p]) for p in POSITIONS},
-            "action_seq": [[p, list(a)] for p, a in self.action_seq],
-            "last_move": list(self.last_move),
-            "last_move_pos": self.last_move_pos,
-            "bomb_count": self.bomb_count,
-            "landlord_moves": self.landlord_moves,
-            "peasant_moves": self.peasant_moves,
-            "pos": self.pos,
-            "turns": self.turns,
-        }
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> MutableGame:
-        return cls(
-            hands={p: [int(c) for c in d["hands"][p]] for p in POSITIONS},
-            three_landlord_cards=[int(c) for c in d["three_landlord_cards"]],
-            played_cards={p: [int(c) for c in d["played_cards"][p]] for p in POSITIONS},
-            action_seq=[(p, [int(c) for c in a]) for p, a in d["action_seq"]],
-            last_move=[int(c) for c in d["last_move"]],
-            last_move_pos=d["last_move_pos"],
-            bomb_count=int(d["bomb_count"]),
-            landlord_moves=int(d["landlord_moves"]),
-            peasant_moves=int(d["peasant_moves"]),
-            pos=str(d["pos"]),
-            turns=int(d.get("turns", 0)),
-        )
-
-    def step(self, action: list[int]) -> str | None:
-        pos = self.pos
-        self.action_seq.append((pos, list(action)))
-        self.turns += 1
-
-        if action:
-            for c in action:
-                self.hands[pos].remove(c)
-            self.played_cards[pos].extend(action)
-            self.played_cards[pos].sort()
-            if is_bomb_or_rocket(action):
-                self.bomb_count += 1
-            if pos == "landlord":
-                self.landlord_moves += 1
-            else:
-                self.peasant_moves += 1
-            self.last_move = list(action)
-            self.last_move_pos = pos
-
-            if len(self.hands[pos]) == 0:
-                return "landlord" if pos == "landlord" else "peasants"
-
-        next_pos = NEXT_POS[pos]
-        if self.last_move_pos == next_pos:
-            self.last_move = []
-            self.last_move_pos = None
-        self.pos = next_pos
-        return None
-
-
-def random_deal(rng: random.Random) -> dict[str, list[int]]:
-    deck = list(FULL_DECK)
-    rng.shuffle(deck)
-    bottom = sorted(deck[:3])
-    return {
-        "landlord": sorted(deck[3:20] + bottom),
-        "landlord_down": sorted(deck[20:37]),
-        "landlord_up": sorted(deck[37:54]),
-        "three_landlord_cards": bottom,
-    }
-
-
-def game_from_deal(deal: dict[str, list[int]]) -> MutableGame:
-    return MutableGame(
-        hands={p: sorted(int(c) for c in deal[p]) for p in POSITIONS},
-        three_landlord_cards=sorted(int(c) for c in deal["three_landlord_cards"]),
-        played_cards={p: [] for p in POSITIONS},
-        action_seq=[],
-        last_move=[],
-        last_move_pos=None,
-        bomb_count=0,
-        landlord_moves=0,
-        peasant_moves=0,
-        pos="landlord",
-        turns=0,
-    )
-
-
-def choose_resnet_action(state: GameState, registry: ModelRegistry) -> list[int]:
-    actions = legal_actions(state.hand, state.last_move)
-    if len(actions) == 1:
-        return list(actions[0])
-    scored = registry.score_actions_resnet(state, actions)
-    return list(max(scored, key=lambda x: x[1])[0])
+from doudizhu_ai.state import POSITIONS, GameState, classic_terminal_score
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +93,11 @@ def _run_agent_move(
 
 
 def _play_pair_task(task: dict[str, Any]) -> dict[str, Any]:
+    return play_pair(task, _run_agent_move)
+
+
+def play_pair(task: dict[str, Any], run_move) -> dict[str, Any]:
+    """Swap sides, replay the same deal and record changes from the raw ResNet leader."""
     idx = task["idx"]
     is_endgame = task["is_endgame"]
     base_game = (
@@ -271,7 +137,7 @@ def _play_pair_task(task: dict[str, Any]) -> dict[str, Any]:
             )
             agent = cand_agent if is_cand_turn else opp_agent
             move_seed = rng.randint(0, 2**31 - 1)
-            chosen, res = _run_agent_move(agent, state, budget_sec, top_k, move_seed)
+            chosen, res = run_move(agent, state, budget_sec, top_k, move_seed)
             if is_cand_turn and res is not None:
                 telemetry["total_turns"] += 1
                 strat = res.get("strategy_used", "")
@@ -403,6 +269,13 @@ def summarize(
     }
 
 
+def _write_suite(path: Path, records: list[dict[str, Any]]) -> None:
+    frozen = json.loads((_REPO_ROOT / "research/frozen.json").read_text())
+    if hashlib.sha256(json.dumps(records).encode()).hexdigest() != frozen[f"research/{path.name}"]:
+        raise ValueError(f"Generated {path.name} differs from the frozen suite. Refusing to overwrite.")
+    write_json(path, records)
+
+
 def cmd_generate(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -411,20 +284,24 @@ def cmd_generate(args: argparse.Namespace) -> int:
     if not dev_path.exists() or args.force:
         rng = random.Random(20260101)
         deals = [random_deal(rng) for _ in range(100)]
-        dev_path.write_text(json.dumps(deals), encoding="utf-8")
+        _write_suite(dev_path, deals)
         print(f"Wrote {dev_path} ({len(deals)} deals)")
 
     test_path = out_dir / "deals_test200.json"
     if not test_path.exists() or args.force:
         rng = random.Random(20260202)
         deals = [random_deal(rng) for _ in range(200)]
-        test_path.write_text(json.dumps(deals), encoding="utf-8")
+        _write_suite(test_path, deals)
         print(f"Wrote {test_path} ({len(deals)} deals)")
 
     eg_path = out_dir / "endgame_dev100.json"
     if not eg_path.exists() or args.force:
         rng = random.Random(20260303)
-        reg = ModelRegistry()
+        reg = ModelRegistry(resnet_dir=_REPO_ROOT / "weights/resnet", root_student_dir="off")
+        frozen = json.loads((_REPO_ROOT / "research/frozen.json").read_text())
+        for seat, actual in resnet_hashes(reg).items():
+            if actual != frozen[f"weights/resnet/{seat}.ckpt"]:
+                raise ValueError(f"Unexpected frozen ResNet weights for {seat}")
         reg.load_resnet()
         puzzles: list[dict[str, Any]] = []
         tried = 0
@@ -443,7 +320,9 @@ def cmd_generate(args: argparse.Namespace) -> int:
                 chosen = choose_resnet_action(g.to_state(), reg)
                 if g.step(chosen) is not None:
                     break
-        eg_path.write_text(json.dumps(puzzles), encoding="utf-8")
+        if len(puzzles) != 100:
+            raise RuntimeError("Could not generate 100 endgame puzzles")
+        _write_suite(eg_path, puzzles)
         print(f"Wrote {eg_path} ({len(puzzles)} puzzles from {tried} deals)")
 
     return 0
@@ -504,6 +383,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
         elapsed_sec=elapsed,
         meta={
             "suite": str(args.suite),
+            "suite_sha256": digest(Path(args.suite)),
+            "current_resnet_sha256": resnet_hashes(registry),
+            "original_resnet_sha256": resnet_hashes(ModelRegistry(resnet_sft_dir="off", root_student_dir="off")),
             "mode": args.mode,
             "cand": args.cand,
             "opp": args.opp,
@@ -513,10 +395,11 @@ def cmd_eval(args: argparse.Namespace) -> int:
             "seed": args.seed,
         },
     )
+    summary["pairs"] = results
     if registry.root_student is not None:
         summary["meta"]["root_student_dir"] = str(registry.root_student.student_dir)
     print("\n=== SUMMARY ===", flush=True)
-    print(json.dumps(summary, indent=2), flush=True)
+    print(json.dumps({k: v for k, v in summary.items() if k != "pairs"}, indent=2), flush=True)
 
     if args.json_out:
         out_p = Path(args.json_out)

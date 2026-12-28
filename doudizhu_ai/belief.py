@@ -14,6 +14,7 @@ Implements:
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 import math
 import os
 import random
@@ -23,7 +24,7 @@ from typing import Any
 import numpy as np
 
 from doudizhu_ai.cards import FULL_DECK, VALID_CARD_CODES, classify_move, compute_unseen_cards
-from doudizhu_ai.state import POSITIONS, GameState
+from doudizhu_ai.state import POSITIONS, GameState, locked_bottom_cards
 
 _BID_HIGH_BONUS: tuple[tuple[int, float], ...] = (
     (14, 0.40),  # RJ (30)
@@ -62,25 +63,10 @@ def _extract_locked_landlord_cards(state: GameState, unseen: list[int]) -> list[
     if state.position == "landlord" or not state.three_landlord_cards:
         return []
 
-    bottom_counts = Counter(state.three_landlord_cards)
-    landlord_played = Counter(state.played_cards.get("landlord", []))
-    unseen_counts = Counter(unseen)
-    landlord_limit = max(0, int(state.cards_left.get("landlord", 0)))
-
-    locked: list[int] = []
-    for rank in sorted(bottom_counts):
-        must_hold = bottom_counts[rank] - landlord_played.get(rank, 0)
-        if must_hold <= 0:
-            continue
-        take = min(must_hold, unseen_counts.get(rank, 0), landlord_limit - len(locked))
-        if take > 0:
-            locked.extend([rank] * take)
-            unseen_counts[rank] -= take
-        if len(locked) >= landlord_limit:
-            break
-
-    locked.sort()
-    return locked
+    return locked_bottom_cards(
+        state.three_landlord_cards, state.played_cards.get("landlord", []),
+        unseen, state.cards_left["landlord"],
+    )
 
 
 def _extract_pass_constraints(
@@ -349,11 +335,134 @@ def _systematic_resample_indices(
     return indices, ess_ratio
 
 
+@dataclass(frozen=True)
+class BeliefConfig:
+    """An explicit sampler for paired evaluations. Never changes process defaults."""
+
+    net: Any
+    temperature: float | None = None
+    stratified: bool = False
+
+
+def _temperature(net: Any, config: BeliefConfig | None) -> float:
+    if config is not None:
+        return float(net.temperature if config.temperature is None else config.temperature)
+    raw = os.environ.get("DOUDIZHU_BELIEF_TEMP")
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            print(f"Invalid DOUDIZHU_BELIEF_TEMP={raw!r}, using checkpoint default.", file=sys.stderr)
+    return float(net.temperature)
+
+
+def _sampling_pool(state: GameState, p0: str, p1: str) -> tuple[list[int], list[int], int, int]:
+    """Separate guaranteed landlord cards before assigning free cards to opponents."""
+    unseen = compute_unseen_cards(state.hand, state.played_cards)
+    expected_unseen = int(state.cards_left[p0]) + int(state.cards_left[p1])
+    if len(unseen) != expected_unseen:
+        raise ValueError(
+            f"Inconsistent card counts: unseen has {len(unseen)} cards, "
+            f"but cards_left[{p0}]={state.cards_left[p0]} + "
+            f"cards_left[{p1}]={state.cards_left[p1]} = {expected_unseen}."
+        )
+
+    locked_landlord = _extract_locked_landlord_cards(state, unseen)
+
+    pool = list(unseen)
+    for card in locked_landlord:
+        pool.remove(card)
+
+    need0 = int(state.cards_left[p0]) - (len(locked_landlord) if p0 == "landlord" else 0)
+    need1 = int(state.cards_left[p1]) - (len(locked_landlord) if p1 == "landlord" else 0)
+    if need0 < 0 or need1 < 0 or need0 + need1 != len(pool):
+        raise ValueError(
+            f"Inconsistent locked bottom cards: need0={need0}, need1={need1}, pool={len(pool)}."
+        )
+
+    return pool, locked_landlord, need0, need1
+
+
+def _neural_worlds(
+    state: GameState, pool: list[int], locked_landlord: list[int], bid_prior_strength: float,
+    has_soft_constraints: bool, n: int, rng: random.Random, stratified: bool | None,
+    config: BeliefConfig | None,
+) -> tuple[list[dict[str, list[int]]], float] | None:
+    """Sample in cyclic seat order, or decline when the temporal features are incomplete."""
+    from doudizhu_ai.belief_net import (
+        _CODE_TO_RANK,
+        _counts_from_cards,
+        extract_canonical_state_np,
+        get_default_belief_net,
+    )
+
+    neural_net = config.net if config is not None else get_default_belief_net()
+    if config is not None and stratified is None:
+        stratified = config.stratified
+    if neural_net is None:
+        return None
+
+    canon = extract_canonical_state_np(state)
+    if has_soft_constraints and len(state.action_seq) < 32 and canon["seq32"].sum() < canon["played"].sum():
+        return None
+    my_pos, my_hand = state.position, sorted(state.hand)
+    my_seat = canon["seat"]
+    cyc_p0 = POSITIONS[(my_seat + 1) % 3]
+    cyc_p1 = POSITIONS[(my_seat + 2) % 3]
+    free_pool_np = _counts_from_cards(pool)
+    if int(free_pool_np.sum()) != len(pool):
+        return None
+    temp = _temperature(neural_net, config)
+
+    # Optional Landlord bid prior as additive (15, 5) log-potential
+    bid_bias: np.ndarray | None = None
+    if bid_prior_strength > 0.0:
+        bid_bias = np.zeros((15, 5), dtype=np.float64)
+        s = float(bid_prior_strength)
+        for rk, bonus in _BID_HIGH_BONUS:
+            u_r = int(free_pool_np[rk])
+            if u_r <= 0:
+                continue
+            if cyc_p0 == "landlord":
+                for k_c in range(u_r + 1):
+                    bid_bias[rk, k_c] = k_c * bonus * s
+            elif cyc_p1 == "landlord":
+                for k_c in range(u_r + 1):
+                    bid_bias[rk, k_c] = (u_r - k_c) * bonus * s
+
+    locked_cnt = np.zeros(15, dtype=np.int32)
+    for c in locked_landlord:
+        locked_cnt[_CODE_TO_RANK[c]] += 1
+    lock0_cnt = locked_cnt if cyc_p0 == "landlord" else np.zeros(15, dtype=np.int32)
+    lock1_cnt = locked_cnt if cyc_p1 == "landlord" else np.zeros(15, dtype=np.int32)
+
+    # Autoregressive joint sampler (high-to-low rank order, exact hard constraints).
+    samples_k0, ess_ratio = neural_net.sample_worlds_v2_np(
+        canon=canon,
+        n_samples=n,
+        rng=rng,
+        temperature=temp,
+        extra_rank_bias=bid_bias,
+        stratified=stratified,
+    )
+
+    worlds = []
+    for i_w in range(n):
+        k0 = samples_k0[i_w]
+        k1 = free_pool_np - k0
+        h0 = _counts_row_to_sorted_cards(k0 + lock0_cnt)
+        h1 = _counts_row_to_sorted_cards(k1 + lock1_cnt)
+        worlds.append({my_pos: list(my_hand), cyc_p0: h0, cyc_p1: h1})
+
+    return worlds, ess_ratio
+
+
 def sample_determinizations(
     state: GameState,
     n: int,
     rng: random.Random | None = None,
     stratified: bool | None = None,
+    config: BeliefConfig | None = None,
 ) -> tuple[list[dict[str, list[int]]], dict[str, Any]]:
     """Sample `n` valid full-information worlds consistent with `state`.
 
@@ -387,39 +496,22 @@ def sample_determinizations(
     other_positions = [p for p in POSITIONS if p != my_pos]
     p0, p1 = other_positions[0], other_positions[1]
 
-    unseen = compute_unseen_cards(my_hand, state.played_cards)
-    expected_unseen = int(state.cards_left[p0]) + int(state.cards_left[p1])
-    if len(unseen) != expected_unseen:
-        raise ValueError(
-            f"Inconsistent card counts: unseen has {len(unseen)} cards, "
-            f"but cards_left[{p0}]={state.cards_left[p0]} + "
-            f"cards_left[{p1}]={state.cards_left[p1]} = {expected_unseen}."
-        )
-
-    locked_landlord = _extract_locked_landlord_cards(state, unseen)
-
-    # Remove locked_landlord cards from unseen to build the free sampling pool.
-    pool: list[int] = []
-    if locked_landlord:
-        locked_rem = Counter(locked_landlord)
-        for card in unseen:
-            if locked_rem.get(card, 0) > 0:
-                locked_rem[card] -= 1
-            else:
-                pool.append(card)
-    else:
-        pool = list(unseen)
-
-    need0 = int(state.cards_left[p0]) - (len(locked_landlord) if p0 == "landlord" else 0)
-    need1 = int(state.cards_left[p1]) - (len(locked_landlord) if p1 == "landlord" else 0)
-    if need0 < 0 or need1 < 0 or need0 + need1 != len(pool):
-        raise ValueError(
-            f"Inconsistent locked bottom cards: need0={need0}, need1={need1}, pool={len(pool)}."
-        )
-
+    pool, locked_landlord, need0, need1 = _sampling_pool(state, p0, p1)
     pass_constraints = _extract_pass_constraints(state, other_positions)
     bid_prior_strength = _extract_bid_prior_strength(state.bid_history, other_positions)
     has_soft_constraints = bool(pass_constraints) or (bid_prior_strength > 0.0)
+
+    def info(backend: str, acceptance: float = 1.0, proposals: int = n) -> dict[str, Any]:
+        return {
+            "locked_landlord_cards": locked_landlord,
+            "pass_constraints_count": len(pass_constraints),
+            "bid_prior_strength": round(bid_prior_strength, 3),
+            "effective_sample_acceptance": round(acceptance, 4),
+            "unseen_count": len(pool) + len(locked_landlord),
+            "pool_count": len(pool),
+            "proposals_evaluated": proposals,
+            "belief_backend": backend,
+        }
 
     # Trivial split: one unseen player has 0 free slots left -> deterministic assignment.
     if need0 == 0 or need1 == 0:
@@ -431,115 +523,13 @@ def sample_determinizations(
         for _ in range(n):
             worlds.append({my_pos: list(my_hand), p0: list(h0), p1: list(h1)})
 
-        belief_info = {
-            "locked_landlord_cards": locked_landlord,
-            "pass_constraints_count": len(pass_constraints),
-            "bid_prior_strength": round(bid_prior_strength, 3),
-            "effective_sample_acceptance": 1.0,
-            "unseen_count": len(unseen),
-            "pool_count": len(pool),
-            "proposals_evaluated": n,
-            "belief_backend": "deterministic",
-        }
-        return worlds, belief_info
+        return worlds, info("deterministic")
 
-    # Neural Belief Network path (when weights are loaded and enabled)
-    from doudizhu_ai.belief_net import (
-        _CODE_TO_RANK,
-        _counts_from_cards,
-        extract_canonical_state_np,
-        get_default_belief_net,
-    )
-
-    neural_net = get_default_belief_net()
-    if neural_net is not None:
-        canon = extract_canonical_state_np(state)
-        # If caller supplied a truncated synthetic action_seq snippet (<32 entries yet missing
-        # cards from played_cards), temporal sequence features are out-of-distribution; fall back
-        # cleanly to explicit rule-based pass/bid constraints when soft constraints are present.
-        is_partial_seq = (
-            len(state.action_seq) < 32
-            and int(canon["seq32"].sum()) < int(canon["played"].sum())
-        )
-        if is_partial_seq and has_soft_constraints:
-            neural_net = None
-
-    if neural_net is not None:
-        my_seat = canon["seat"]
-        cyc_p0 = POSITIONS[(my_seat + 1) % 3]
-        cyc_p1 = POSITIONS[(my_seat + 2) % 3]
-
-        free_pool_np = _counts_from_cards(pool)
-        cyc_need0 = need0 if cyc_p0 == p0 else need1
-        cyc_need1 = need1 if cyc_p1 == p1 else need0
-        # Ensure exact alignment with the locked_landlord calculation above
-        if int(free_pool_np.sum()) == len(pool) and cyc_need0 > 0 and cyc_need1 > 0:
-            temp_env = os.environ.get("DOUDIZHU_BELIEF_TEMP")
-            if temp_env:
-                try:
-                    temp = float(temp_env)
-                except ValueError:
-                    print(
-                        f"Warning: invalid DOUDIZHU_BELIEF_TEMP={temp_env!r}; using checkpoint default.",
-                        file=sys.stderr,
-                    )
-                    temp = float(neural_net.temperature)
-            else:
-                temp = float(neural_net.temperature)
-
-            # Optional Landlord bid prior as additive (15, 5) log-potential
-            bid_bias: np.ndarray | None = None
-            if bid_prior_strength > 0.0:
-                bid_bias = np.zeros((15, 5), dtype=np.float64)
-                s = float(bid_prior_strength)
-                for rk, bonus in _BID_HIGH_BONUS:
-                    u_r = int(free_pool_np[rk])
-                    if u_r <= 0:
-                        continue
-                    if cyc_p0 == "landlord":
-                        for k_c in range(u_r + 1):
-                            bid_bias[rk, k_c] = k_c * bonus * s
-                    elif cyc_p1 == "landlord":
-                        for k_c in range(u_r + 1):
-                            bid_bias[rk, k_c] = (u_r - k_c) * bonus * s
-
-            locked_cnt = np.zeros(15, dtype=np.int32)
-            for c in locked_landlord:
-                locked_cnt[_CODE_TO_RANK[c]] += 1
-            lock0_cnt = locked_cnt if cyc_p0 == "landlord" else np.zeros(15, dtype=np.int32)
-            lock1_cnt = locked_cnt if cyc_p1 == "landlord" else np.zeros(15, dtype=np.int32)
-
-            # Autoregressive joint sampler (high-to-low rank order, exact hard constraints).
-            samples_k0, ess_ratio = neural_net.sample_worlds_v2_np(
-                canon=canon,
-                n_samples=n,
-                rng=rng,
-                temperature=temp,
-                extra_rank_bias=bid_bias,
-                stratified=stratified,
-            )
-            props_eval = n
-            backend_name = "neural_transformer_ar"
-
-            worlds = []
-            for i_w in range(n):
-                k0 = samples_k0[i_w]
-                k1 = free_pool_np - k0
-                h0 = _counts_row_to_sorted_cards(k0 + lock0_cnt)
-                h1 = _counts_row_to_sorted_cards(k1 + lock1_cnt)
-                worlds.append({my_pos: list(my_hand), cyc_p0: h0, cyc_p1: h1})
-
-            belief_info = {
-                "locked_landlord_cards": locked_landlord,
-                "pass_constraints_count": len(pass_constraints),
-                "bid_prior_strength": round(bid_prior_strength, 3),
-                "effective_sample_acceptance": round(ess_ratio, 4),
-                "unseen_count": len(unseen),
-                "pool_count": len(pool),
-                "proposals_evaluated": props_eval,
-                "belief_backend": backend_name,
-            }
-            return worlds, belief_info
+    neural = _neural_worlds(state, pool, locked_landlord, bid_prior_strength, has_soft_constraints,
+                            n, rng, stratified, config)
+    if neural is not None:
+        worlds, ess_ratio = neural
+        return worlds, info("neural_transformer_ar", ess_ratio)
 
     # Rule-based fallback fast path: no soft constraints.
     if not has_soft_constraints:
@@ -553,17 +543,7 @@ def sample_determinizations(
             h1 = sorted(free1 + (locked_landlord if p1 == "landlord" else []))
             worlds.append({my_pos: list(my_hand), p0: h0, p1: h1})
 
-        belief_info = {
-            "locked_landlord_cards": locked_landlord,
-            "pass_constraints_count": len(pass_constraints),
-            "bid_prior_strength": round(bid_prior_strength, 3),
-            "effective_sample_acceptance": 1.0,
-            "unseen_count": len(unseen),
-            "pool_count": len(pool),
-            "proposals_evaluated": n,
-            "belief_backend": "rule_v0_uniform",
-        }
-        return worlds, belief_info
+        return worlds, info("rule_v0_uniform")
 
     # Oversample proposals and apply Systematic Importance Resampling (SIR).
     num_proposals = max(n * 6, 128) if n <= 200 else n * 4
@@ -596,17 +576,7 @@ def sample_determinizations(
         h0, h1 = proposals[idx]
         worlds.append({my_pos: list(my_hand), p0: sorted(h0), p1: sorted(h1)})
 
-    belief_info = {
-        "locked_landlord_cards": locked_landlord,
-        "pass_constraints_count": len(pass_constraints),
-        "bid_prior_strength": round(bid_prior_strength, 3),
-        "effective_sample_acceptance": round(ess_ratio, 4),
-        "unseen_count": len(unseen),
-        "pool_count": len(pool),
-        "proposals_evaluated": num_proposals,
-        "belief_backend": "rule_v0_sir",
-    }
-    return worlds, belief_info
+    return worlds, info("rule_v0_sir", ess_ratio, num_proposals)
 
 
 def _hand_high_card_score(hand: list[int]) -> float:

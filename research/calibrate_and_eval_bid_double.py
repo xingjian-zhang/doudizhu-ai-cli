@@ -48,14 +48,16 @@ from research.eval_bid_double import (
     eval_bidding_policy,
     eval_doubling_policy,
 )
-from research.eval_suite import random_deal
+from doudizhu_ai.simulation import random_deal
 
 
 def load_or_gen_deals(path: Path, n: int, seed: int) -> list[dict[str, list[int]]]:
-    if path.is_file():
-        return json.loads(path.read_text(encoding="utf-8"))
     rng = random.Random(seed)
     deals = [random_deal(rng) for _ in range(n)]
+    if path.is_file():
+        if json.loads(path.read_text(encoding="utf-8")) != deals:
+            raise ValueError(f"Unexpected calibration suite {path}")
+        return deals
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(deals), encoding="utf-8")
     print(f"Generated {len(deals)} locked deals -> {path}", flush=True)
@@ -73,7 +75,7 @@ def paired_delta(cand: list[float], base: list[float]) -> dict[str, float]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bid-double-dir", required=True)
-    parser.add_argument("--bench-dir", default="/scratch/qmei_root/qmei0/jimmyzxj/doudizhu_research/benchmarks")
+    parser.add_argument("--bench-dir", default="build/benchmarks")
     parser.add_argument("--procs", type=int, default=36)
     parser.add_argument("--json-out", required=True)
     args = parser.parse_args()

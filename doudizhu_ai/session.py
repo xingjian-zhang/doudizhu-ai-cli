@@ -17,7 +17,6 @@ from typing import Any, Callable, TextIO
 
 from doudizhu_ai.cards import (
     CARD_TO_STR,
-    FULL_DECK_COUNTS,
     TYPE_15_WRONG,
     compute_unseen_cards,
     format_cards,
@@ -35,6 +34,8 @@ from doudizhu_ai.state import (
     GameState,
     _infer_last_move,
     classic_terminal_score,
+    validate_budget,
+    validate_visible_cards,
 )
 
 PASS_TOKENS: frozenset[str] = frozenset(
@@ -167,8 +168,6 @@ def _remove_cards(hand: list[int], move: list[int]) -> list[int]:
         out.extend([c] * rem[c])
     return out
 
-
-import math
 
 _SPARK_CHARS = "▁▂▃▄▅▆▇█"
 
@@ -319,6 +318,21 @@ class _SessionSnapshot:
     initial_hand: list[int] = field(default_factory=list)
     ai_turn_details: dict[int, dict[str, Any]] = field(default_factory=dict)
 
+    def terminal_result(self) -> tuple[float, str]:
+        """Use the same seat score and spring tag in the HUD, terminal and replay."""
+        assert self.winner is not None
+        scores = classic_terminal_score(
+            winner=self.winner, bomb_count=self.bomb_count, landlord_moves=self.landlord_moves_count,
+            peasant_moves=self.peasant_moves_count, base_score=self.base_score,
+            multipliers=self.multipliers, max_multiplier=self.max_multiplier,
+        )
+        tag = ""
+        if self.winner == "landlord" and self.peasant_moves_count == 0:
+            tag = "SPRING"
+        elif self.winner == "peasants" and self.landlord_moves_count == 1:
+            tag = "ANTI-SPRING"
+        return scores[self.my_pos], tag
+
 
 _ENGINE_VERSION: str | None = None
 
@@ -371,7 +385,7 @@ class InteractiveSession:
         from pathlib import Path as _Path
 
         self.registry = registry
-        self.budget = float(budget)
+        self.budget = validate_budget(budget)
         self.workers = int(workers)
         self.top_k = int(top_k)
         self.mode = str(mode)
@@ -452,22 +466,7 @@ class InteractiveSession:
                 }
             )
             if s.game_over and s.winner is not None:
-                scores = classic_terminal_score(
-                    winner=s.winner,
-                    bomb_count=s.bomb_count,
-                    landlord_moves=s.landlord_moves_count,
-                    peasant_moves=s.peasant_moves_count,
-                    base_score=s.base_score,
-                    multipliers=s.multipliers,
-                    max_multiplier=s.max_multiplier,
-                )
-                spring_tag = ""
-                if s.winner == "landlord" and s.peasant_moves_count == 0:
-                    spring_tag = "SPRING"
-                elif s.winner == "peasants" and s.landlord_moves_count == 1:
-                    spring_tag = "ANTI-SPRING"
-                payload["my_score"] = scores[s.my_pos]
-                payload["spring_tag"] = spring_tag
+                payload["my_score"], payload["spring_tag"] = s.terminal_result()
         return payload
 
     def _publish_live(self) -> None:
@@ -489,7 +488,7 @@ class InteractiveSession:
         if self.games_dir is None or self._state is None:
             return None
         s = self._state
-        if end_reason != "completed" and not s.action_seq and self._game_path is None:
+        if not s.action_seq and self._game_path is None and self._game_result is None and end_reason != "completed":
             return None
         try:
             import datetime as _dt
@@ -502,21 +501,8 @@ class InteractiveSession:
             we_won: bool | None = None
             spring_tag = ""
             if s.game_over and s.winner is not None:
-                scores = classic_terminal_score(
-                    winner=s.winner,
-                    bomb_count=s.bomb_count,
-                    landlord_moves=s.landlord_moves_count,
-                    peasant_moves=s.peasant_moves_count,
-                    base_score=s.base_score,
-                    multipliers=s.multipliers,
-                    max_multiplier=s.max_multiplier,
-                )
-                my_score = float(scores[s.my_pos])
+                my_score, spring_tag = s.terminal_result()
                 we_won = my_score > 0.0
-                if s.winner == "landlord" and s.peasant_moves_count == 0:
-                    spring_tag = "SPRING"
-                elif s.winner == "peasants" and s.landlord_moves_count == 1:
-                    spring_tag = "ANTI-SPRING"
                 outcome_tag = "win" if we_won else "loss"
             else:
                 outcome_tag = "in_progress" if end_reason == "in_progress" else "aborted"
@@ -713,6 +699,9 @@ class InteractiveSession:
             else:
                 snap.peasant_moves_count += 1
 
+        if sorted_move and pos != snap.my_pos and "landlord" not in (pos, snap.my_pos):
+            validate_visible_cards(snap.my_pos, snap.hand, snap.three_landlord_cards,
+                                   snap.played_cards, snap.cards_left)
         snap.action_seq.append((pos, sorted_move))
 
         # Check terminal
@@ -725,18 +714,9 @@ class InteractiveSession:
     def _run_ai_play(self, snap: _SessionSnapshot, budget_override: float | None = None) -> dict[str, Any]:
         state = self._build_game_state(snap)
         budget = self.budget if budget_override is None else float(budget_override)
-        if self._play_fn is not None:
-            return self._play_fn(
-                state=state,
-                registry=self.registry,
-                budget_sec=budget,
-                top_k=self.top_k,
-                workers=self.workers,
-                mode=self.mode,
-                rollout_policy=self.rollout_policy,
-                seed=self.seed,
-            )
-        from doudizhu_ai.search import search_play
+        search_play = self._play_fn
+        if search_play is None:
+            from doudizhu_ai.search import search_play
 
         return search_play(
             state=state,
@@ -749,6 +729,14 @@ class InteractiveSession:
             seed=self.seed,
         )
 
+    def _bid_double_budget(self, override: float | None) -> float:
+        """Prefer instant Bid17Net and Double20Net decisions unless a budget was specified."""
+        if override is not None:
+            return float(override)
+        if hasattr(self.registry, "has_bid_double") and self.registry.has_bid_double():
+            return 0.0
+        return self.budget
+
     def _run_ai_bid(
         self,
         hand17: list[int],
@@ -757,24 +745,10 @@ class InteractiveSession:
         rule_mode: str,
         budget_override: float | None = None,
     ) -> dict[str, Any]:
-        if budget_override is not None:
-            budget = float(budget_override)
-        elif hasattr(self.registry, "has_bid_double") and self.registry.has_bid_double():
-            budget = 0.0  # Instant <1ms Bid17Net (faster and stronger than slow MC bidding)
-        else:
-            budget = self.budget
-        if self._bid_fn is not None:
-            return self._bid_fn(
-                hand17=hand17,
-                position=seat,
-                bid_history=bid_history,
-                rule_mode=rule_mode,
-                registry=self.registry,
-                budget_sec=budget,
-                workers=self.workers,
-                seed=self.seed,
-            )
-        from doudizhu_ai.search import search_bid
+        budget = self._bid_double_budget(budget_override)
+        search_bid = self._bid_fn
+        if search_bid is None:
+            from doudizhu_ai.search import search_bid
 
         return search_bid(
             hand17=hand17,
@@ -788,21 +762,10 @@ class InteractiveSession:
         )
 
     def _run_ai_double(self, state: GameState, budget_override: float | None = None) -> dict[str, Any]:
-        if budget_override is not None:
-            budget = float(budget_override)
-        elif hasattr(self.registry, "has_bid_double") and self.registry.has_bid_double():
-            budget = 0.0  # Instant <1ms Double20Net (hits Happy Dou Dizhu's <3s double window)
-        else:
-            budget = self.budget
-        if self._double_fn is not None:
-            return self._double_fn(
-                state=state,
-                registry=self.registry,
-                budget_sec=budget,
-                workers=self.workers,
-                seed=self.seed,
-            )
-        from doudizhu_ai.search import search_double
+        budget = self._bid_double_budget(budget_override)
+        search_double = self._double_fn
+        if search_double is None:
+            from doudizhu_ai.search import search_double
 
         return search_double(
             state=state,
@@ -835,22 +798,8 @@ class InteractiveSession:
         return _style(line, _ANSI_DIM, self.use_color)
 
     def _format_game_over(self, snap: _SessionSnapshot) -> str:
-        assert snap.winner is not None
-        scores = classic_terminal_score(
-            winner=snap.winner,
-            bomb_count=snap.bomb_count,
-            landlord_moves=snap.landlord_moves_count,
-            peasant_moves=snap.peasant_moves_count,
-            base_score=snap.base_score,
-            multipliers=snap.multipliers,
-            max_multiplier=snap.max_multiplier,
-        )
-        my_score = scores[snap.my_pos]
-        spring_tag = ""
-        if snap.winner == "landlord" and snap.peasant_moves_count == 0:
-            spring_tag = " SPRING"
-        elif snap.winner == "peasants" and snap.landlord_moves_count == 1:
-            spring_tag = " ANTI-SPRING"
+        my_score, tag = snap.terminal_result()
+        spring_tag = f" {tag}" if tag else ""
         color = _ANSI_BOLD_GREEN if my_score > 0 else _ANSI_BOLD_RED
         text = (
             f"GAME OVER {snap.winner} win{spring_tag} "
@@ -888,6 +837,8 @@ class InteractiveSession:
             for c in (result.get("candidates") or [])[:4]
         ]
         snap.ai_turn_details[ply_idx] = {
+            "budget_sec": self.budget if budget_override is None else budget_override,
+            "budget_override_sec": budget_override,
             "strategy": result.get("strategy_used", ""),
             "wp": wp,
             "wp_source": wp_src,
@@ -954,31 +905,9 @@ class InteractiveSession:
                 f"ERR {SHORT_POS_NAME[pos]} hand must have {expected_n} cards, got {len(hand)}"
             ]
 
-        # Validate deck consistency
-        hand_counts = collections.Counter(hand)
-        for c, cnt in hand_counts.items():
-            if cnt > FULL_DECK_COUNTS[c]:
-                return [f"ERR deck overflow for card {CARD_TO_STR[c]} in hand"]
-
-        if bottom3:
-            if len(bottom3) != 3:
-                return [f"ERR bottom3 must have 3 cards, got {len(bottom3)}"]
-            b_counts = collections.Counter(bottom3)
-            for c, cnt in b_counts.items():
-                if cnt > FULL_DECK_COUNTS[c]:
-                    return [f"ERR deck overflow for card {CARD_TO_STR[c]} in bottom3"]
-            if pos == "landlord":
-                for c, cnt in b_counts.items():
-                    if hand_counts[c] < cnt:
-                        return [
-                            f"ERR landlord hand must contain bottom3 card {CARD_TO_STR[c]}"
-                        ]
-            else:
-                for c, cnt in b_counts.items():
-                    if hand_counts[c] + cnt > FULL_DECK_COUNTS[c]:
-                        return [
-                            f"ERR hand + bottom3 exceeds deck count for {CARD_TO_STR[c]}"
-                        ]
+        if bottom3 and len(bottom3) != 3:
+            return [f"ERR bottom3 must have 3 cards, got {len(bottom3)}"]
+        validate_visible_cards(pos, hand, bottom3, {p: [] for p in POSITIONS}, INITIAL_HAND_SIZES)
 
         if self._state is not None and not self._game_saved:
             self._save_current_game("aborted")
@@ -1069,7 +998,7 @@ class InteractiveSession:
             return ["ERR no active game."]
         if self._state.game_over:
             return [f"ERR game over ({self._state.winner} won)."]
-        budget_override = float(tokens[0]) if tokens else None
+        budget_override = validate_budget(tokens[0]) if tokens else None
         if self._state.current_turn != self._state.my_pos:
             waiting = " ".join(SHORT_POS_NAME[s] for s in self._seats_until_my_turn(self._state))
             return [f"ERR not your turn (waiting for: {waiting}). Use 'rethink' to recompute last move."]
@@ -1079,7 +1008,7 @@ class InteractiveSession:
     def _cmd_rethink(self, tokens: list[str]) -> list[str]:
         if not self.active or self._state is None:
             return ["ERR no active game."]
-        budget_override = float(tokens[0]) if tokens else None
+        budget_override = validate_budget(tokens[0]) if tokens else None
 
         # If it's currently our turn, just compute.
         if self._state.current_turn == self._state.my_pos and not self._state.game_over:
@@ -1188,41 +1117,23 @@ class InteractiveSession:
         for tok in tokens:
             low = tok.lower()
             if low == "lead":
-                # Reset trick by recording two logical passes if needed so current turn leads freely.
+                if not self._current_rival_move(candidate)[0]:
+                    continue
                 candidate.action_seq.append((NEXT_POS[candidate.current_turn], []))
                 candidate.action_seq.append((NEXT_POS[NEXT_POS[candidate.current_turn]], []))
             elif "=" in tok:
                 k, v = tok.split("=", 1)
                 pos = parse_position(k)
                 cnt = int(v)
-                if cnt < 0 or cnt > 20:
+                if cnt < 0 or cnt > INITIAL_HAND_SIZES[pos]:
                     return [f"ERR invalid card count {k}={v}"]
                 candidate.cards_left[pos] = cnt
             else:
-                new_hand = parse_cards(tok)
-                # Ensure no card exceeds deck counts
-                hc = collections.Counter(new_hand)
-                for c, cnt in hc.items():
-                    if cnt > FULL_DECK_COUNTS[c]:
-                        return [f"ERR deck overflow for {CARD_TO_STR[c]}"]
-                candidate.hand = new_hand
-                candidate.cards_left[candidate.my_pos] = len(new_hand)
+                candidate.hand = parse_cards(tok)
+                candidate.cards_left[candidate.my_pos] = len(candidate.hand)
 
-        # Verify total remaining unseen cards is non-negative against played_cards;
-        # if deck overflows due to earlier misread, trim conflicting played_cards safely.
-        try:
-            compute_unseen_cards(candidate.hand, candidate.played_cards)
-        except ValueError:
-            # Drop only conflicting entries from opponent played_cards so engine remains usable.
-            hc = collections.Counter(candidate.hand)
-            for p in POSITIONS:
-                kept: list[int] = []
-                for c in candidate.played_cards[p]:
-                    if hc[c] + 1 <= FULL_DECK_COUNTS[c]:
-                        hc[c] += 1
-                        kept.append(c)
-                candidate.played_cards[p] = kept
-
+        validate_visible_cards(candidate.my_pos, candidate.hand, candidate.three_landlord_cards,
+                               candidate.played_cards, candidate.cards_left)
         candidate.game_over = any(candidate.cards_left[p] == 0 for p in POSITIONS)
         if not candidate.game_over:
             candidate.winner = None
@@ -1357,6 +1268,7 @@ class InteractiveSession:
         }
         self._pending_bids.append({
             "rule": rule_mode,
+            "budget_sec": self._bid_double_budget(None),
             "seat": seat,
             "hand": format_compact(hand17),
             "decision": label,
@@ -1415,6 +1327,7 @@ class InteractiveSession:
             "result": result,
         }
         dbl_rec = {
+            "budget_sec": self._bid_double_budget(None),
             "pos": SHORT_POS_NAME[state.position],
             "decision": label,
             "multiplier": result.get("multiplier", 1),
@@ -1447,10 +1360,7 @@ class InteractiveSession:
     def _cmd_budget(self, tokens: list[str]) -> list[str]:
         if not tokens:
             return [f"BUDGET {self.budget:g}s"]
-        val = float(tokens[0])
-        if val < 0:
-            return ["ERR budget must be >= 0"]
-        self.budget = val
+        self.budget = validate_budget(tokens[0])
         return [f"OK budget={self.budget:g}s"]
 
     def _cmd_verbose(self, tokens: list[str]) -> list[str]:
@@ -1533,15 +1443,13 @@ class InteractiveSession:
                 out_lines = self._cmd_go(rest)
             elif cmd == "rethink":
                 out_lines = self._cmd_rethink(rest)
-            elif cmd in ("me", "override"):
-                self._game_events.append({"cmd": "me", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
-                out_lines = self._cmd_me(rest)
-            elif cmd == "undo":
-                self._game_events.append({"cmd": "undo", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
-                out_lines = self._cmd_undo(rest)
-            elif cmd == "sync":
-                self._game_events.append({"cmd": "sync", "args": " ".join(rest), "ply": len(self._state.action_seq) if self._state else 0})
-                out_lines = self._cmd_sync(rest)
+            elif cmd in ("me", "override", "undo", "sync"):
+                event = "me" if cmd == "override" else cmd
+                ply = len(self._state.action_seq) if self._state else 0
+                handlers = {"me": self._cmd_me, "undo": self._cmd_undo, "sync": self._cmd_sync}
+                out_lines = handlers[event](rest)
+                if not any(line.startswith("ERR") for line in out_lines):
+                    self._game_events.append({"cmd": event, "args": " ".join(rest), "ply": ply})
             elif cmd in ("status", "st"):
                 out_lines = self._cmd_status()
             elif cmd in ("wp", "trend"):
@@ -1595,15 +1503,7 @@ def run_interactive_repl(
         session.use_color = is_tty
 
     if preload:
-        session.registry.load_resnet()
-        session.registry.preload_root_student()
-        session.registry.load_adp()
-        session.registry.load_bid_sl()
-        if session.registry.has_bid_double():
-            session.registry.load_bid17()
-            session.registry.load_double20()
-        if session.registry.has_student():
-            session.registry.load_student()
+        session.registry.preload()
 
     session._publish_live()
 

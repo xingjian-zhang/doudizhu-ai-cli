@@ -19,6 +19,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from research.shards import record_split
+
 from doudizhu_ai.bid_double_net import (
     Bid17Net,
     Double20Net,
@@ -27,7 +29,8 @@ from doudizhu_ai.bid_double_net import (
 )
 
 
-def load_bid_shards(data_dirs: list[str], val_shards: int, resnet_only: bool = True):
+def load_bid_shards(args: argparse.Namespace, resnet_only: bool = True):
+    data_dirs, val_shards = args.data_dirs, args.val_shards
     shards: list[str] = []
     for d in data_dirs:
         shards.extend(sorted(glob.glob(os.path.join(d, "bid_shard_*.npz"))))
@@ -37,6 +40,7 @@ def load_bid_shards(data_dirs: list[str], val_shards: int, resnet_only: bool = T
     # Hold out last val_shards from pool_v1 (or overall sorted list)
     train_sh = shards[:-val_shards]
     val_sh = shards[-val_shards:]
+    record_split(args, train=train_sh, validation=val_sh)
 
     def _read(paths: list[str]):
         inits, wins, bombs, springs, pids = [], [], [], [], []
@@ -66,7 +70,7 @@ def load_bid_shards(data_dirs: list[str], val_shards: int, resnet_only: bool = T
     return _read(train_sh), _read(val_sh), len(train_sh), len(val_sh)
 
 
-def train_bid17(train_data, val_data, out_dir: Path, device: torch.device, epochs: int, bs: int, lr: float, dropout: float = 0.25, wd: float = 1e-3, c_hid: int = 64, c_out: int = 32, mlp_hid: int = 256):
+def train_bid17(train_data, val_data, out_dir: Path, device: torch.device, epochs: int, bs: int, lr: float, dropout: float = 0.25, wd: float = 1e-3, c_hid: int = 64, c_out: int = 32, mlp_hid: int = 256, seed: int = 42):
     print("\n=== Training Bid17Net ===", flush=True)
     init_tr, won_tr, u_tr, _, w_tr = train_data
     init_va, won_va, u_va, _, w_va = val_data
@@ -91,7 +95,7 @@ def train_bid17(train_data, val_data, out_dir: Path, device: torch.device, epoch
     model = Bid17Net(c_hid=c_hid, c_out=c_out, mlp_hid=mlp_hid, dropout=dropout).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
-    rng = np.random.default_rng(42)
+    rng = np.random.default_rng(seed)
 
     best_loss = float("inf")
     best_m = {}
@@ -175,7 +179,7 @@ def train_bid17(train_data, val_data, out_dir: Path, device: torch.device, epoch
     return best_m
 
 
-def train_double20(train_data, val_data, out_dir: Path, device: torch.device, epochs: int, bs: int, lr: float, dropout: float = 0.25, wd: float = 1e-3, c_hid: int = 64, c_out: int = 32, mlp_hid: int = 256):
+def train_double20(train_data, val_data, out_dir: Path, device: torch.device, epochs: int, bs: int, lr: float, dropout: float = 0.25, wd: float = 1e-3, c_hid: int = 64, c_out: int = 32, mlp_hid: int = 256, seed: int = 42):
     print("\n=== Training Double20Net ===", flush=True)
     init_tr, won_tr, u_tr, lm_tr, w_tr = train_data
     init_va, won_va, u_va, lm_va, w_va = val_data
@@ -207,7 +211,7 @@ def train_double20(train_data, val_data, out_dir: Path, device: torch.device, ep
     model = Double20Net(c_hid=c_hid, c_out=c_out, mlp_hid=mlp_hid, dropout=dropout).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
-    rng = np.random.default_rng(142)
+    rng = np.random.default_rng(seed + 100)
 
     best_loss = float("inf")
     best_m = {}
@@ -294,18 +298,28 @@ def main() -> int:
     parser.add_argument("--c-hid", type=int, default=64)
     parser.add_argument("--c-out", type=int, default=32)
     parser.add_argument("--mlp-hid", type=int, default=256)
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    if args.batch_size < 8 or args.epochs < 1:
+        parser.error("Training requires --batch-size >= 8 and --epochs >= 1")
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}", flush=True)
     t0 = time.perf_counter()
-    tr, va, n_tr, n_va = load_bid_shards(args.data_dirs, args.val_shards)
+    tr, va, n_tr, n_va = load_bid_shards(args)
+    if len(tr[1]) * 3 < 8 or not len(va[1]):
+        parser.error("Need at least eight seat samples for training and a non-empty validation split")
     print(f"Loaded {n_tr} train shards ({len(tr[1]):,} games), {n_va} val shards ({len(va[1]):,} games) in {time.perf_counter()-t0:.1f}s", flush=True)
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    b17_m = train_bid17(tr, va, out_dir, device, args.epochs, args.batch_size, args.lr, dropout=args.dropout, wd=args.weight_decay, c_hid=args.c_hid, c_out=args.c_out, mlp_hid=args.mlp_hid)
-    d20_m = train_double20(tr, va, out_dir, device, args.epochs, args.batch_size, args.lr, dropout=args.dropout, wd=args.weight_decay, c_hid=args.c_hid, c_out=args.c_out, mlp_hid=args.mlp_hid)
+    config = dict(epochs=args.epochs, bs=args.batch_size, lr=args.lr, dropout=args.dropout,
+                  wd=args.weight_decay, c_hid=args.c_hid, c_out=args.c_out, mlp_hid=args.mlp_hid,
+                  seed=args.seed)
+    b17_m = train_bid17(tr, va, out_dir, device, **config)
+    d20_m = train_double20(tr, va, out_dir, device, **config)
 
     summary = {"bid17": b17_m, "double20": d20_m, "train_games": int(len(tr[1])), "val_games": int(len(va[1]))}
     (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
