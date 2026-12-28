@@ -76,11 +76,19 @@ def latex_row(name: str, s: dict[str, Any]) -> str:
     return f"{name} & {s['games']} & {wp} & {score} \\\\"
 
 
+def root_blend_mode(game: dict[str, Any]) -> str:
+    enabled = (game.get("search") or {}).get("root_blend")
+    if enabled is None:
+        return "unknown"
+    return "on" if enabled else "off"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--games-dir", default="~/.doudizhu_ai/games")
     ap.add_argument("--source", default=None, help="only games saved with this --source label")
     ap.add_argument("--mode", default=None, help="only games played in this search mode, e.g. fast")
+    ap.add_argument("--root-blend", choices=("on", "off", "unknown"), help="filter by recorded root policy")
     ap.add_argument("--latex", action="store_true", help="print table rows instead of JSON")
     args = ap.parse_args()
 
@@ -90,6 +98,8 @@ def main() -> int:
         games = [g for g in games if g.get("source") == args.source]
     if args.mode is not None:
         games = [g for g in games if (g.get("search") or {}).get("mode") == args.mode]
+    if args.root_blend:
+        games = [g for g in games if root_blend_mode(g) == args.root_blend]
     done = [g for g in games if won(g) is not None]
     groups = {
         "landlord": [g for g in done if g["position"] == "landlord"],
@@ -114,6 +124,7 @@ def main() -> int:
         "games_with_sync": sum(any(e["cmd"] == "sync" for e in g["events"]) for g in done),
         "by_source": tally(lambda g: g.get("source")),
         "by_engine": tally(lambda g: g.get("engine")),
+        "by_root_blend": tally(root_blend_mode),
         "by_mode": tally(lambda g: (g.get("search") or {}).get("mode")),
         "by_budget_sec": tally(lambda g: g.get("budget_sec")),
     }, indent=2, ensure_ascii=False))

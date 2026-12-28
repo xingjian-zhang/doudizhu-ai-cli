@@ -197,7 +197,8 @@ def _init_worker() -> None:
     _CUR_REG = ModelRegistry()
     _CUR_REG.load_resnet()
     _CUR_REG.load_adp()
-    _ORIG_REG = ModelRegistry(resnet_sft_dir="off", student_dir="off")
+    _CUR_REG.preload_root_student()
+    _ORIG_REG = ModelRegistry(resnet_sft_dir="off", student_dir="off", root_student_dir="off")
     _ORIG_REG.load_resnet()
 
 
@@ -212,6 +213,9 @@ def _run_agent_move(
     if agent == "resnet":
         assert _ORIG_REG is not None
         return choose_resnet_action(state, _ORIG_REG), None
+    if agent == "sft":
+        # Same base weights as the candidate, bypassing the optional root blend.
+        return choose_resnet_action(state, _CUR_REG), None
     if agent == "current":
         res = search_play(
             state=state,
@@ -276,12 +280,9 @@ def _play_pair_task(task: dict[str, Any]) -> dict[str, Any]:
                     telemetry["forced"] += 1
                 else:
                     telemetry["non_forced"] += 1
-                    cands = res.get("candidates", [])
-                    if cands:
-                        # Check if chosen move differs from ResNet #1 (highest base_score)
-                        best_prior = max(cands, key=lambda c: c.get("base_score", -1e9))
-                        if cands[0].get("cards") != best_prior.get("cards"):
-                            telemetry["overrides"] += 1
+                    # Count changes from the unblended leader, including changes by the blend.
+                    if chosen != st["resnet_best_action"]:
+                        telemetry["overrides"] += 1
                     if strat == "endgame_exact":
                         telemetry["endgame_exact"] += 1
                         telemetry["endgame_worlds"] += int(st.get("worlds_evaluated", 0))
@@ -449,6 +450,12 @@ def cmd_generate(args: argparse.Namespace) -> int:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
+    # Validate in the parent so bad paths cannot cause repeated worker restarts.
+    registry = ModelRegistry()
+    if args.opp == "sft":
+        sft = registry.resnet_sft_dir
+        if sft is None or not (sft / "landlord.ckpt").is_file():
+            raise ValueError("--opp sft requires the Landlord SFT checkpoint")
     items = json.loads(Path(args.suite).read_text(encoding="utf-8"))
     if args.limit and args.limit < len(items):
         items = items[: args.limit]
@@ -506,6 +513,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
             "seed": args.seed,
         },
     )
+    if registry.root_student is not None:
+        summary["meta"]["root_student_dir"] = str(registry.root_student.student_dir)
     print("\n=== SUMMARY ===", flush=True)
     print(json.dumps(summary, indent=2), flush=True)
 
@@ -531,7 +540,7 @@ def main() -> int:
     p_ev.add_argument("--suite", required=True)
     p_ev.add_argument("--mode", choices=("full", "endgame"), default="full")
     p_ev.add_argument("--cand", choices=("current", "resnet"), default="current")
-    p_ev.add_argument("--opp", choices=("resnet",), default="resnet")
+    p_ev.add_argument("--opp", choices=("resnet", "sft"), default="resnet")
     p_ev.add_argument("--budget", type=float, default=1.0)
     p_ev.add_argument("--top-k", type=int, default=6)
     p_ev.add_argument("--procs", type=int, default=32)

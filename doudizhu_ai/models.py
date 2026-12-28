@@ -8,6 +8,7 @@ Forces single-threaded CPU execution (`OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
 from __future__ import annotations
 
 import collections
+import logging
 import os
 from pathlib import Path
 from typing import Sequence
@@ -568,6 +569,7 @@ class ModelRegistry:
         bid_sl_path: str | Path | None = None,
         bid_double_dir: str | Path | None = None,
         student_dir: str | Path | None = None,
+        root_student_dir: str | Path | None = None,
     ) -> None:
         self.resnet_dir = (
             Path(resnet_dir)
@@ -628,6 +630,25 @@ class ModelRegistry:
         self._has_student: bool = self.student_dir is not None and all(
             (self.student_dir / f"{pos}.ckpt").is_file() for pos in POSITIONS
         )
+
+        # Reuse the strict student loader and fast scorer with an independent
+        # lazy cache. Rollout workers continue to use student_dir exclusively.
+        root = (
+            str(root_student_dir) if root_student_dir is not None
+            else os.environ.get("DOUDIZHU_ROOT_STUDENT_DIR", "").strip()
+        )
+        self.root_student: ModelRegistry | None = None
+        if root.lower() not in ("", "off", "none", "disabled"):
+            path = _LOCAL_WEIGHTS_DIR / "root_student" if root.lower() == "bundled" else Path(root)
+            self.root_student = ModelRegistry(student_dir=path, root_student_dir="off")
+            if not self.root_student.has_student():
+                raise FileNotFoundError(f"Missing root student seat checkpoints in {path}")
+            if path.resolve() != (_LOCAL_WEIGHTS_DIR / "root_student").resolve():
+                logging.getLogger(__name__).warning(
+                    "Custom root student %s uses the bundled 100M seat RMS calibration. "
+                    "Verify the score scale before use.", path,
+                )
+
         self._has_bid_double: bool = self.bid_double_dir is not None and (
             (self.bid_double_dir / "bid17.ckpt").is_file()
             and (self.bid_double_dir / "double20.ckpt").is_file()
@@ -702,6 +723,12 @@ class ModelRegistry:
         if position not in self._fast_adp:
             self._fast_adp[position] = FastAdp(self.load_adp()[position])
         return self._fast_adp[position]
+
+    def preload_root_student(self) -> None:
+        """Build the optional folded models outside the first play budget."""
+        if self.root_student is not None:
+            for pos in POSITIONS:
+                self.root_student.fast_student(pos)
 
     def has_student(self) -> bool:
         """Return True when all three seat checkpoints for the Rollout Student exist."""
