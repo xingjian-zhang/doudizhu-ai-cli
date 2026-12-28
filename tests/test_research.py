@@ -50,3 +50,18 @@ def test_report_keeps_paired_errors_with_their_own_runs(tmp_path):
     assert "+0.2250 ± 0.0447" in html
     assert "+0.19125" in html
     assert "+0.191 ± 0.041" not in html
+
+
+def test_frozen_endgames_replay_exactly():
+    from doudizhu_ai.cards import legal_actions
+    from doudizhu_ai.simulation import MutableGame, game_from_deal
+
+    for puzzle in json.loads(Path("research/endgame_dev100.json").read_text()):
+        final = MutableGame.from_dict(puzzle)
+        deal = {p: final.hands[p] + played for p, played in final.played_cards.items()}
+        game = game_from_deal({**deal, "three_landlord_cards": final.three_landlord_cards})
+        for pos, cards in final.action_seq:
+            assert game.pos == pos
+            assert cards in legal_actions(game.hands[pos], game.last_move)
+            assert game.step(cards) is None
+        assert game == final

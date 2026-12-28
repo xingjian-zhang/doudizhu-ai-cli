@@ -6,7 +6,7 @@ Multi-Core Constraint-Filtered PIMC Rollouts) against Raw DouZero_ResNet (budget
 under exact Classic Mode scoring (bombs 2^n + Spring/Anti-Spring 2x):
 
   1. Full-Game Symmetric Benchmark: N deals (2N symmetric games, swapping Landlord/Farmers)
-     using PerfectDou's eval_200.pkl deals.
+     using the bundled regression deals or a trusted PerfectDou pickle.
   2. Focused Endgame Puzzle Benchmark: N realistic endgame states (<=20 cards left,
      non-trivial decision point extracted from ResNet self-play on fresh deals;
      2N symmetric continuations) comparing C++ Endgame Solver + Belief vs Raw ResNet.
@@ -30,105 +30,15 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from doudizhu_ai.cards import is_bomb_or_rocket, legal_actions
+from doudizhu_ai.cards import legal_actions
+from doudizhu_ai.simulation import MutableGame, choose_resnet_action, game_from_deal
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.search import (
     _get_or_create_pool,
     search_play,
     shutdown_worker_pool,
 )
-from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
-
-
-@dataclass
-class MutableGame:
-    hands: dict[str, list[int]]
-    three_landlord_cards: list[int]
-    played_cards: dict[str, list[int]]
-    action_seq: list[tuple[str, list[int]]]
-    last_move: list[int]
-    last_move_pos: str | None
-    bomb_count: int
-    landlord_moves: int
-    peasant_moves: int
-    pos: str
-    turns: int = 0
-
-    def clone(self) -> MutableGame:
-        return MutableGame(
-            hands={p: list(self.hands[p]) for p in POSITIONS},
-            three_landlord_cards=list(self.three_landlord_cards),
-            played_cards={p: list(self.played_cards[p]) for p in POSITIONS},
-            action_seq=[(p, list(a)) for p, a in self.action_seq],
-            last_move=list(self.last_move),
-            last_move_pos=self.last_move_pos,
-            bomb_count=self.bomb_count,
-            landlord_moves=self.landlord_moves,
-            peasant_moves=self.peasant_moves,
-            pos=self.pos,
-            turns=self.turns,
-        )
-
-    def to_state(self) -> GameState:
-        return GameState(
-            position=self.pos,
-            hand=list(self.hands[self.pos]),
-            three_landlord_cards=list(self.three_landlord_cards),
-            played_cards={p: list(self.played_cards[p]) for p in POSITIONS},
-            action_seq=list(self.action_seq),
-            cards_left={p: len(self.hands[p]) for p in POSITIONS},
-            last_move=list(self.last_move),
-            last_move_pos=self.last_move_pos,
-            bomb_count=self.bomb_count,
-            landlord_moves_count=self.landlord_moves,
-            peasant_moves_count=self.peasant_moves,
-        )
-
-    def step(self, action: list[int]) -> str | None:
-        """Apply action and return winner ('landlord' | 'peasants') if terminal, else None."""
-        pos = self.pos
-        self.action_seq.append((pos, list(action)))
-        self.turns += 1
-
-        if action:
-            for c in action:
-                self.hands[pos].remove(c)
-            self.played_cards[pos].extend(action)
-            self.played_cards[pos].sort()
-            if is_bomb_or_rocket(action):
-                self.bomb_count += 1
-            if pos == "landlord":
-                self.landlord_moves += 1
-            else:
-                self.peasant_moves += 1
-            self.last_move = list(action)
-            self.last_move_pos = pos
-
-            if len(self.hands[pos]) == 0:
-                return "landlord" if pos == "landlord" else "peasants"
-
-        next_pos = NEXT_POS[pos]
-        if self.last_move_pos == next_pos:
-            self.last_move = []
-            self.last_move_pos = None
-        self.pos = next_pos
-        return None
-
-
-def game_from_deal(deal: dict[str, list[int]]) -> MutableGame:
-    return MutableGame(
-        hands={p: sorted(int(c) for c in deal[p]) for p in POSITIONS},
-        three_landlord_cards=sorted(int(c) for c in deal["three_landlord_cards"]),
-        played_cards={p: [] for p in POSITIONS},
-        action_seq=[],
-        last_move=[],
-        last_move_pos=None,
-        bomb_count=0,
-        landlord_moves=0,
-        peasant_moves=0,
-        pos="landlord",
-        turns=0,
-    )
+from doudizhu_ai.state import POSITIONS, classic_terminal_score
 
 
 @dataclass
@@ -214,14 +124,6 @@ class SearchTelemetry:
                 else 0.0
             ),
         }
-
-
-def choose_resnet_action(state: GameState, registry: ModelRegistry) -> list[int]:
-    actions = legal_actions(state.hand, state.last_move)
-    if len(actions) == 1:
-        return list(actions[0])
-    scored = registry.score_actions_resnet(state, actions)
-    return list(max(scored, key=lambda x: x[1])[0])
 
 
 def play_from_state(
@@ -405,11 +307,12 @@ def warmup_pool(registry: ModelRegistry, workers: int, sample_deal: dict[str, li
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="doudizhu-ai empirical test-time scaling benchmark")
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--suite", type=Path, default=_REPO_ROOT / "research/deals_test200.json")
+    source.add_argument(
         "--eval-pkl",
         type=str,
-        default="/home/antigravity/doudizhu-poc/PerfectDou/eval_200.pkl",
-        help="Path to PerfectDou eval_200.pkl",
+        help="Trusted legacy PerfectDou eval_200.pkl",
     )
     parser.add_argument("--deals", type=int, default=20, help="Number of deals per benchmark (2x symmetric games)")
     parser.add_argument("--budget", type=float, default=1.0, help="Search budget/move (s) for full-game benchmark")
@@ -421,11 +324,14 @@ def main() -> int:
     parser.add_argument("--json-out", type=str, default=None, help="Optional path to save full JSON summary")
     args = parser.parse_args()
 
-    with open(args.eval_pkl, "rb") as f:
-        deals: list[dict[str, list[int]]] = pickle.load(f)
+    if args.eval_pkl:
+        with open(args.eval_pkl, "rb") as f:
+            deals = pickle.load(f)
+    else:
+        deals = json.loads(args.suite.read_text())
 
     if len(deals) < args.deals:
-        raise ValueError(f"eval_pkl only has {len(deals)} deals, requested {args.deals}")
+        raise ValueError(f"Suite only has {len(deals)} deals, requested {args.deals}")
 
     rng = random.Random(args.seed)
     registry = ModelRegistry()
@@ -543,6 +449,7 @@ def main() -> int:
         combined = {
             "config": {
                 "eval_pkl": args.eval_pkl,
+                "suite": None if args.eval_pkl else str(args.suite),
                 "deals": args.deals,
                 "full_budget_sec": args.budget,
                 "endgame_budget_sec": args.endgame_budget,

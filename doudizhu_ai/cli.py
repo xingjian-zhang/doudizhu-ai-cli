@@ -22,7 +22,8 @@ from doudizhu_ai.cards import (
 )
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.root_blend import blend_root_scores, score_play_root
-from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score, validate_budget
+from doudizhu_ai.simulation import game_from_deal
+from doudizhu_ai.state import GameState, classic_terminal_score, validate_budget
 
 logger = logging.getLogger("doudizhu_ai.cli")
 
@@ -440,31 +441,10 @@ def _run_selfplay(
             "landlord_down": sorted(deck[20:37]),
             "landlord_up": sorted(deck[37:54]),
         }
-        three_landlord_cards = sorted(deck[17:20])
-        played_cards: dict[str, list[int]] = {p: [] for p in POSITIONS}
-        action_seq: list[tuple[str, list[int]]] = []
-        last_move: list[int] = []
-        last_move_pos: str | None = None
-        bomb_count = 0
-        landlord_moves = 0
-        peasant_moves = 0
-        pos = "landlord"
-        turns = 0
-
+        game = game_from_deal({**hands, "three_landlord_cards": deck[17:20]})
         while True:
-            state = GameState(
-                position=pos,
-                hand=list(hands[pos]),
-                three_landlord_cards=list(three_landlord_cards),
-                played_cards={p: list(played_cards[p]) for p in POSITIONS},
-                action_seq=list(action_seq),
-                cards_left={p: len(hands[p]) for p in POSITIONS},
-                last_move=list(last_move),
-                last_move_pos=last_move_pos,
-                bomb_count=bomb_count,
-                landlord_moves_count=landlord_moves,
-                peasant_moves_count=peasant_moves,
-            )
+            state = game.to_state()
+            pos = game.pos
             policy = landlord_policy if pos == "landlord" else farmer_policy
             actions = legal_actions(state.hand, state.last_move)
 
@@ -490,60 +470,39 @@ def _run_selfplay(
                 scored = score_play_root(state, registry, actions)
                 chosen = max(scored, key=lambda pair: pair[1])[0]
 
-            action_seq.append((pos, list(chosen)))
-            turns += 1
-
-            if chosen:
-                for c in chosen:
-                    hands[pos].remove(c)
-                played_cards[pos].extend(chosen)
-                played_cards[pos].sort()
-                if is_bomb_or_rocket(chosen):
-                    bomb_count += 1
-                if pos == "landlord":
-                    landlord_moves += 1
+            winner = game.step(chosen)
+            if winner is not None:
+                turns, bomb_count = game.turns, game.bomb_count
+                landlord_moves, peasant_moves = game.landlord_moves, game.peasant_moves
+                scores = classic_terminal_score(
+                    winner=winner,
+                    bomb_count=bomb_count,
+                    landlord_moves=landlord_moves,
+                    peasant_moves=peasant_moves,
+                )
+                is_spring = winner == "landlord" and peasant_moves == 0
+                is_anti_spring = winner != "landlord" and landlord_moves <= 1
+                if winner == "landlord":
+                    landlord_wins += 1
                 else:
-                    peasant_moves += 1
-                last_move = list(chosen)
-                last_move_pos = pos
-
-                if len(hands[pos]) == 0:
-                    winner = "landlord" if pos == "landlord" else "peasants"
-                    scores = classic_terminal_score(
-                        winner=winner,
-                        bomb_count=bomb_count,
-                        landlord_moves=landlord_moves,
-                        peasant_moves=peasant_moves,
-                    )
-                    is_spring = winner == "landlord" and peasant_moves == 0
-                    is_anti_spring = winner != "landlord" and landlord_moves <= 1
-                    if winner == "landlord":
-                        landlord_wins += 1
-                    else:
-                        farmer_wins += 1
-                    total_landlord_score += scores["landlord"]
-                    total_bombs += bomb_count
-                    spring_count += int(is_spring)
-                    anti_spring_count += int(is_anti_spring)
-                    total_turns += turns
-                    game_logs.append(
-                        {
-                            "game": g_idx + 1,
-                            "winner": winner,
-                            "turns": turns,
-                            "bombs": bomb_count,
-                            "spring": is_spring,
-                            "anti_spring": is_anti_spring,
-                            "scores": scores,
-                        }
-                    )
-                    break
-
-            next_pos = NEXT_POS[pos]
-            if last_move_pos == next_pos:
-                last_move = []
-                last_move_pos = None
-            pos = next_pos
+                    farmer_wins += 1
+                total_landlord_score += scores["landlord"]
+                total_bombs += bomb_count
+                spring_count += int(is_spring)
+                anti_spring_count += int(is_anti_spring)
+                total_turns += turns
+                game_logs.append(
+                    {
+                        "game": g_idx + 1,
+                        "winner": winner,
+                        "turns": turns,
+                        "bombs": bomb_count,
+                        "spring": is_spring,
+                        "anti_spring": is_anti_spring,
+                        "scores": scores,
+                    }
+                )
+                break
 
     elapsed_sec = time.perf_counter() - t0
     return {

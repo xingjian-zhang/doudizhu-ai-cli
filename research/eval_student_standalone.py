@@ -51,7 +51,7 @@ from doudizhu_ai.rollout_student import (
     encode_student_state_counts,
 )
 from doudizhu_ai.state import POSITIONS, classic_terminal_score
-from research.eval_suite import game_from_deal
+from doudizhu_ai.simulation import game_from_deal
 
 _REG: ModelRegistry | None = None
 

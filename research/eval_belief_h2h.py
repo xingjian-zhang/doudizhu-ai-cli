@@ -32,7 +32,8 @@ from doudizhu_ai import belief_net as bn_mod
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.search import search_play
 from doudizhu_ai.state import classic_terminal_score
-from research.eval_suite import game_from_deal, summarize
+from doudizhu_ai.simulation import game_from_deal
+from research.eval_suite import summarize
 
 _REG: ModelRegistry | None = None
 _NET_A: Any = None

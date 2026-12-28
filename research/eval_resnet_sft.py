@@ -29,7 +29,7 @@ if str(_REPO_ROOT) not in sys.path:
 from doudizhu_ai.cards import legal_actions
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.state import classic_terminal_score
-from research.eval_suite import MutableGame, game_from_deal
+from doudizhu_ai.simulation import MutableGame, game_from_deal
 
 _CAND_REG: ModelRegistry | None = None
 _BASE_REG: ModelRegistry | None = None

@@ -39,7 +39,7 @@ from doudizhu_ai.endgame import solve_perfect_endgame
 from doudizhu_ai.models import ModelRegistry, encode_obs_resnet
 from doudizhu_ai.search import _endgame_landlord_score_to_player_score, _select_top_k_candidates
 from doudizhu_ai.state import POSITIONS
-from research.eval_suite import choose_resnet_action, game_from_deal, random_deal
+from doudizhu_ai.simulation import choose_resnet_action, game_from_deal, random_deal
 
 _REG: ModelRegistry | None = None
 

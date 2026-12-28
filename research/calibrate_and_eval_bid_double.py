@@ -48,7 +48,7 @@ from research.eval_bid_double import (
     eval_bidding_policy,
     eval_doubling_policy,
 )
-from research.eval_suite import random_deal
+from doudizhu_ai.simulation import random_deal
 
 
 def load_or_gen_deals(path: Path, n: int, seed: int) -> list[dict[str, list[int]]]:
