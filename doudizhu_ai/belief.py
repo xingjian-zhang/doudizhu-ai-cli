@@ -23,7 +23,7 @@ from typing import Any
 import numpy as np
 
 from doudizhu_ai.cards import FULL_DECK, VALID_CARD_CODES, classify_move, compute_unseen_cards
-from doudizhu_ai.state import POSITIONS, GameState
+from doudizhu_ai.state import POSITIONS, GameState, locked_bottom_cards
 
 _BID_HIGH_BONUS: tuple[tuple[int, float], ...] = (
     (14, 0.40),  # RJ (30)
@@ -62,25 +62,10 @@ def _extract_locked_landlord_cards(state: GameState, unseen: list[int]) -> list[
     if state.position == "landlord" or not state.three_landlord_cards:
         return []
 
-    bottom_counts = Counter(state.three_landlord_cards)
-    landlord_played = Counter(state.played_cards.get("landlord", []))
-    unseen_counts = Counter(unseen)
-    landlord_limit = max(0, int(state.cards_left.get("landlord", 0)))
-
-    locked: list[int] = []
-    for rank in sorted(bottom_counts):
-        must_hold = bottom_counts[rank] - landlord_played.get(rank, 0)
-        if must_hold <= 0:
-            continue
-        take = min(must_hold, unseen_counts.get(rank, 0), landlord_limit - len(locked))
-        if take > 0:
-            locked.extend([rank] * take)
-            unseen_counts[rank] -= take
-        if len(locked) >= landlord_limit:
-            break
-
-    locked.sort()
-    return locked
+    return locked_bottom_cards(
+        state.three_landlord_cards, state.played_cards.get("landlord", []),
+        unseen, state.cards_left["landlord"],
+    )
 
 
 def _extract_pass_constraints(

@@ -30,6 +30,8 @@ from doudizhu_ai.cards import (
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.state import (
     INITIAL_HAND_SIZES,
+    locked_bottom_cards,
+    validate_budget,
     NEXT_POS,
     POSITIONS,
     GameState,
@@ -369,7 +371,7 @@ class InteractiveSession:
         from pathlib import Path as _Path
 
         self.registry = registry
-        self.budget = float(budget)
+        self.budget = validate_budget(budget)
         self.workers = int(workers)
         self.top_k = int(top_k)
         self.mode = str(mode)
@@ -1041,7 +1043,7 @@ class InteractiveSession:
             return ["ERR no active game."]
         if self._state.game_over:
             return [f"ERR game over ({self._state.winner} won)."]
-        budget_override = float(tokens[0]) if tokens else None
+        budget_override = validate_budget(tokens[0]) if tokens else None
         if self._state.current_turn != self._state.my_pos:
             waiting = " ".join(SHORT_POS_NAME[s] for s in self._seats_until_my_turn(self._state))
             return [f"ERR not your turn (waiting for: {waiting}). Use 'rethink' to recompute last move."]
@@ -1051,7 +1053,7 @@ class InteractiveSession:
     def _cmd_rethink(self, tokens: list[str]) -> list[str]:
         if not self.active or self._state is None:
             return ["ERR no active game."]
-        budget_override = float(tokens[0]) if tokens else None
+        budget_override = validate_budget(tokens[0]) if tokens else None
 
         # If it's currently our turn, just compute.
         if self._state.current_turn == self._state.my_pos and not self._state.game_over:
@@ -1160,14 +1162,15 @@ class InteractiveSession:
         for tok in tokens:
             low = tok.lower()
             if low == "lead":
-                # Reset trick by recording two logical passes if needed so current turn leads freely.
+                if not self._current_rival_move(candidate)[0]:
+                    continue
                 candidate.action_seq.append((NEXT_POS[candidate.current_turn], []))
                 candidate.action_seq.append((NEXT_POS[NEXT_POS[candidate.current_turn]], []))
             elif "=" in tok:
                 k, v = tok.split("=", 1)
                 pos = parse_position(k)
                 cnt = int(v)
-                if cnt < 0 or cnt > 20:
+                if cnt < 0 or cnt > INITIAL_HAND_SIZES[pos]:
                     return [f"ERR invalid card count {k}={v}"]
                 candidate.cards_left[pos] = cnt
             else:
@@ -1180,20 +1183,18 @@ class InteractiveSession:
                 candidate.hand = new_hand
                 candidate.cards_left[candidate.my_pos] = len(new_hand)
 
-        # Verify total remaining unseen cards is non-negative against played_cards;
-        # if deck overflows due to earlier misread, trim conflicting played_cards safely.
-        try:
-            compute_unseen_cards(candidate.hand, candidate.played_cards)
-        except ValueError:
-            # Drop only conflicting entries from opponent played_cards so engine remains usable.
-            hc = collections.Counter(candidate.hand)
-            for p in POSITIONS:
-                kept: list[int] = []
-                for c in candidate.played_cards[p]:
-                    if hc[c] + 1 <= FULL_DECK_COUNTS[c]:
-                        hc[c] += 1
-                        kept.append(c)
-                candidate.played_cards[p] = kept
+        # A resync may omit history, but cannot invent cards or rewrite previous plays.
+        if candidate.cards_left[candidate.my_pos] != len(candidate.hand):
+            raise ValueError("Remaining count does not match hand")
+        for pos in POSITIONS:
+            if candidate.cards_left[pos] + len(candidate.played_cards[pos]) > INITIAL_HAND_SIZES[pos]:
+                raise ValueError(f"Too many cards for {pos}")
+        unseen = compute_unseen_cards(candidate.hand, candidate.played_cards)
+        if candidate.my_pos != "landlord":
+            # Missing history can include bottom cards already played.
+            known = candidate.played_cards["landlord"]
+            locked_bottom_cards(candidate.three_landlord_cards, known, unseen,
+                                INITIAL_HAND_SIZES["landlord"] - len(known))
 
         candidate.game_over = any(candidate.cards_left[p] == 0 for p in POSITIONS)
         if not candidate.game_over:
@@ -1419,10 +1420,7 @@ class InteractiveSession:
     def _cmd_budget(self, tokens: list[str]) -> list[str]:
         if not tokens:
             return [f"BUDGET {self.budget:g}s"]
-        val = float(tokens[0])
-        if val < 0:
-            return ["ERR budget must be >= 0"]
-        self.budget = val
+        self.budget = validate_budget(tokens[0])
         return [f"OK budget={self.budget:g}s"]
 
     def _cmd_verbose(self, tokens: list[str]) -> list[str]:

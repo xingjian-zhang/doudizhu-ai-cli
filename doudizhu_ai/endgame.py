@@ -247,6 +247,19 @@ def generate_legal_moves_cpp(
 _BATCH_WARNED = False
 
 
+_RANK_LIMITS = np.array([4] * 13 + [1, 1], dtype=np.uint8)
+
+
+def _checked_batch(name, values, shape, low, high, dtype) -> np.ndarray:
+    """Validate before narrowing. The native ABI only receives a pointer and row count."""
+    arr = np.asarray(values)
+    if arr.shape != shape or arr.dtype.kind not in "iu":
+        raise ValueError(f"{name} must be an integer array of shape {shape}")
+    if (arr < low).any() or (arr > high).any():
+        raise ValueError(f"{name} out of range")
+    return np.ascontiguousarray(arr, dtype=dtype)
+
+
 def generate_legal_moves_batch(
     hands: np.ndarray, lasts: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray] | None:
@@ -257,6 +270,9 @@ def generate_legal_moves_batch(
     when the C++ library is missing or too old, so the caller can use the Python generator.
     """
     global _BATCH_WARNED
+    shape = (len(hands), 15)
+    hands_u8 = _checked_batch("hands", hands, shape, 0, _RANK_LIMITS, np.uint8)
+    lasts_u8 = _checked_batch("lasts", lasts, shape, 0, _RANK_LIMITS, np.uint8)
     try:
         fn = _load_library().generate_legal_moves_batch_c
     except (OSError, AttributeError):
@@ -266,8 +282,6 @@ def generate_legal_moves_batch(
                 "C++ batch move generator unavailable; using Python. Run `make -C cpp` to build it."
             )
         return None
-    hands_u8 = np.ascontiguousarray(hands, dtype=np.uint8)
-    lasts_u8 = np.ascontiguousarray(lasts, dtype=np.uint8)
     offsets = np.empty(len(hands_u8) + 1, dtype=np.int32)
     cap = 64 * len(hands_u8) + 1024
     while True:
@@ -299,19 +313,21 @@ def solve_endgame_value_batch(
     Accepts `(G, 3, 15)` hand counts and `(G, 15)` last-move counts directly from `_Games`.
     Returns `(scores_i64, solved_bool)` or None if the compiled C++ library lacks the symbol.
     """
+    n = len(hands)
+    if current_pos not in (0, 1, 2):
+        raise ValueError("Invalid current_pos")
+    hands_u8 = _checked_batch("hands", hands, (n, 3, 15), 0, _RANK_LIMITS, np.uint8)
+    lasts_u8 = _checked_batch("lasts", lasts, (n, 15), 0, _RANK_LIMITS, np.uint8)
+    lseats_i32 = _checked_batch("last_seats", last_seats, (n,), -1, 2, np.int32)
+    bombs_i32 = _checked_batch("bombs", bombs, (n,), 0, 14, np.int32)
+    lmoves_i32 = _checked_batch("landlord_moves", landlord_moves, (n,), 0, 20, np.int32)
+    pmoves_i32 = _checked_batch("peasant_moves", peasant_moves, (n,), 0, 34, np.int32)
     try:
         fn = _load_library().solve_endgame_value_batch_c
     except (OSError, AttributeError):
         return None
-    n = len(hands)
     if n == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=bool)
-    hands_u8 = np.ascontiguousarray(hands, dtype=np.uint8)
-    lasts_u8 = np.ascontiguousarray(lasts, dtype=np.uint8)
-    lseats_i32 = np.ascontiguousarray(last_seats, dtype=np.int32)
-    bombs_i32 = np.ascontiguousarray(bombs, dtype=np.int32)
-    lmoves_i32 = np.ascontiguousarray(landlord_moves, dtype=np.int32)
-    pmoves_i32 = np.ascontiguousarray(peasant_moves, dtype=np.int32)
     out_scores = np.empty(n, dtype=np.int64)
     out_solved = np.empty(n, dtype=np.int8)
     rc = fn(

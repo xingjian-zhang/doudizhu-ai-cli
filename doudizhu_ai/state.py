@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,6 +15,21 @@ from doudizhu_ai.cards import (
     is_bomb_or_rocket,
     parse_cards,
 )
+
+def validate_budget(value: float | str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("budget must be finite and >= 0")
+    return seconds
+
+
+def locked_bottom_cards(bottom: list[int], played: list[int], unseen: list[int], slots: int) -> list[int]:
+    """Minimum cards still held by the landlord, from a farmer's perspective."""
+    locked = collections.Counter(bottom) - collections.Counter(played)
+    if locked.total() > slots or locked - collections.Counter(unseen):
+        raise ValueError("three_landlord_cards conflict with known cards or landlord's remaining count")
+    return sorted(locked.elements())
+
 
 POSITIONS: tuple[str, str, str] = ("landlord", "landlord_down", "landlord_up")
 
@@ -249,6 +265,9 @@ class GameState:
                     f"Invalid cards_left[{pos!r}]={cards_left[pos]} "
                     f"(expected 0..{INITIAL_HAND_SIZES[pos]})"
                 )
+
+        if position != "landlord" and three_landlord_cards:
+            locked_bottom_cards(three_landlord_cards, played_cards["landlord"], unseen, cards_left["landlord"])
 
         other_cards_left = sum(cards_left[p] for p in POSITIONS if p != position)
         if other_cards_left > len(unseen):

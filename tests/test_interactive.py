@@ -564,3 +564,14 @@ def test_real_games_summary(tmp_path: Path) -> None:
     assert (summary["games"], summary["wins"]) == (2, 0)
     assert summary["mean_score"] == -3.0
     assert summary["score_se"] == 1.0
+
+
+def test_invalid_sync_and_budget_leave_session_unchanged(tmp_path):
+    session = _logging_session(tmp_path)
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2 --wait")
+    state = session._state
+    assert state is not None
+    for cmd in ("sync D=18", "sync L=2", "budget nan", "go inf", "rethink -1"):
+        assert session.handle_line(cmd)[0][0].startswith("ERR")
+        assert session._state is state
+        assert session.budget == 0.5

@@ -22,7 +22,7 @@ from doudizhu_ai.cards import (
 )
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.root_blend import blend_root_scores, score_play_root
-from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
+from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score, validate_budget
 
 logger = logging.getLogger("doudizhu_ai.cli")
 
@@ -204,7 +204,7 @@ def _handle_play(
     state_dict = params.get("state", params)
     state = GameState.from_dict(state_dict)
 
-    budget = float(params.get("budget", budget))
+    budget = validate_budget(params.get("budget", budget))
     mode = str(params.get("mode", mode))
     top_k = int(params.get("top_k", top_k))
     workers = int(params.get("workers", workers))
@@ -313,7 +313,7 @@ def _handle_bid(
     position = str(params.get("position", "first"))
     bid_history = list(params.get("bid_history") or [])
     rule_mode = str(params.get("rule", params.get("rule_mode", rule)))
-    budget = float(params.get("budget", budget))
+    budget = validate_budget(params.get("budget", budget))
     workers = int(params.get("workers", workers))
     if "seed" in params and params["seed"] is not None:
         seed = int(params["seed"])
@@ -383,7 +383,7 @@ def _handle_double(
 ) -> dict[str, Any]:
     state_dict = params.get("state", params)
     state = GameState.from_dict(state_dict)
-    budget = float(params.get("budget", budget))
+    budget = validate_budget(params.get("budget", budget))
     workers = int(params.get("workers", workers))
     if "seed" in params and params["seed"] is not None:
         seed = int(params["seed"])
@@ -636,7 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
     # play
     p_play = sub.add_parser("play", help="Choose the strongest legal move under a time budget")
     _add_io_flags(p_play)
-    p_play.add_argument("--budget", type=float, default=10.0, help="Search time budget in seconds (0 = fast ResNet)")
+    p_play.add_argument("--budget", type=validate_budget, default=10.0, help="Search time budget in seconds (0 = fast ResNet)")
     p_play.add_argument("--mode", choices=["auto", "fast", "search"], default="auto")
     p_play.add_argument("--top-k", type=int, default=6, help="Top-K ResNet candidates to search")
     p_play.add_argument("--workers", type=int, default=4, help="Parallel worker count")
@@ -647,14 +647,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_bid = sub.add_parser("bid", help="Decide Classic call/rob or Score 0-3 bidding action")
     _add_io_flags(p_bid)
     p_bid.add_argument("--rule", choices=["classic", "score"], default="classic")
-    p_bid.add_argument("--budget", type=float, default=0.0, help="Search time budget in seconds (0 = instant Bid17Net)")
+    p_bid.add_argument("--budget", type=validate_budget, default=0.0, help="Search time budget in seconds (0 = instant Bid17Net)")
     p_bid.add_argument("--workers", type=int, default=4)
     p_bid.add_argument("--seed", type=int, default=None)
 
     # double
     p_double = sub.add_parser("double", help="Decide no_double (1x) / double (2x) / super_double (4x)")
     _add_io_flags(p_double)
-    p_double.add_argument("--budget", type=float, default=0.0, help="Search time budget in seconds (0 = instant Double20Net)")
+    p_double.add_argument("--budget", type=validate_budget, default=0.0, help="Search time budget in seconds (0 = instant Double20Net)")
     p_double.add_argument("--workers", type=int, default=4)
     p_double.add_argument("--seed", type=int, default=None)
 
@@ -669,7 +669,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_inter.add_argument(
         "--budget",
-        type=float,
+        type=validate_budget,
         default=1.0,
         help="Per-move search budget in seconds (default: 1.0s for snappy interactive play)",
     )
@@ -760,7 +760,7 @@ def build_parser() -> argparse.ArgumentParser:
     # selfplay
     p_sp = sub.add_parser("selfplay", help="Run local self-play games and print summary JSON")
     p_sp.add_argument("--games", type=int, default=5, help="Number of games to simulate")
-    p_sp.add_argument("--budget", type=float, default=0.0, help="Per-move search budget in seconds")
+    p_sp.add_argument("--budget", type=validate_budget, default=0.0, help="Per-move search budget in seconds")
     p_sp.add_argument("--mode", choices=["auto", "fast", "search"], default="auto")
     p_sp.add_argument("--workers", type=int, default=4)
     p_sp.add_argument("--landlord-policy", choices=["resnet", "adp", "search"], default=None)

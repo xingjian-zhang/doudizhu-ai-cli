@@ -492,3 +492,31 @@ def test_cli_serve_stdio():
     assert lines[3]["ok"] is True and lines[3]["result"]["best_action"] == "call"
     assert lines[4]["ok"] is False and "Unknown cmd" in lines[4]["error"]
     assert lines[5] == {"id": 6, "ok": True, "result": {"status": "bye"}}
+
+
+def test_farmer_cannot_hold_unplayed_bottom_cards():
+    state = dict(position="landlord_down", hand="3456789TJQKA222XD", three_landlord_cards="2DX")
+    with pytest.raises(ValueError, match="three_landlord_cards"):
+        GameState.from_dict(state)
+    # One of the two bottom threes was played. The remaining copy can still be held.
+    state.update(hand="333456789TJQKA2XD", three_landlord_cards="334", played_cards={"landlord": "3"})
+    with pytest.raises(ValueError, match="three_landlord_cards"):
+        GameState.from_dict(state)
+    state.update(hand="334456789TJQKA2XD")
+    GameState.from_dict(state)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", -1])
+def test_invalid_budget(value):
+    from doudizhu_ai.state import validate_budget
+
+    with pytest.raises(ValueError, match="budget"):
+        validate_budget(value)
+
+
+def test_malformed_bid_does_not_become_pass():
+    from doudizhu_ai.search import _parse_bid_history
+
+    for entry in ({"seat": "frist", "action": "pass"}, {"action": "cal"}):
+        with pytest.raises(ValueError):
+            _parse_bid_history([entry], "classic")

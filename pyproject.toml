@@ -28,3 +28,4 @@ include = ["doudizhu_ai*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

@@ -719,3 +719,20 @@ def test_is_endgame_eligible():
     assert is_endgame_eligible({"landlord": 12, "landlord_down": 12, "landlord_up": 5}) is False  # sum 29 > 28
     assert is_endgame_eligible({"landlord": 8, "landlord_down": 8, "landlord_up": 7}) is False  # sum 23, min 7
     assert is_endgame_eligible({}) is False
+
+
+def test_native_batch_rejects_mismatched_rows_and_narrowing_overflow():
+    import numpy as np
+    import pytest
+    from doudizhu_ai.endgame import generate_legal_moves_batch, solve_endgame_value_batch
+
+    hands = np.zeros((2, 3, 15), dtype=np.int16)
+    lasts = np.zeros((2, 15), dtype=np.int16)
+    col = np.zeros(2, dtype=np.int32)
+    with pytest.raises(ValueError, match="bombs"):
+        solve_endgame_value_batch(hands, lasts, col, col[:1], col, col, 0)
+    with pytest.raises(ValueError, match="lasts"):
+        generate_legal_moves_batch(hands[:, 0], lasts[:, :-1])
+    lasts[0, 0] = 256
+    with pytest.raises(ValueError, match="lasts"):
+        generate_legal_moves_batch(hands[:, 0], lasts)

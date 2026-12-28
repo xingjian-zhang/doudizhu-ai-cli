@@ -43,7 +43,7 @@ from doudizhu_ai.cards import (
 from doudizhu_ai.models import ModelRegistry
 from doudizhu_ai.root_blend import blend_root_scores
 from doudizhu_ai.rollout import _resolve_step_policy, simulate_batch
-from doudizhu_ai.state import NEXT_POS, GameState, classic_terminal_score
+from doudizhu_ai.state import NEXT_POS, GameState, classic_terminal_score, validate_budget
 
 logger = logging.getLogger("doudizhu_ai.search")
 
@@ -1331,7 +1331,7 @@ def search_play(
     t0 = time.perf_counter()
     rng = random.Random(seed)
     workers = max(1, int(workers))
-    budget_sec = max(0.0, float(budget_sec))
+    budget_sec = validate_budget(budget_sec)
     deadline = t0 + budget_sec
 
     actions = legal_actions(state.hand, state.last_move)
@@ -1415,12 +1415,13 @@ _SEAT_ALIASES: dict[Any, int] = {
 }
 
 
-def _normalize_seat(position: Any, bid_history: list[dict[str, Any]]) -> int:
-    if position in _SEAT_ALIASES:
-        return _SEAT_ALIASES[position]
-    if isinstance(position, str) and position.strip().lower() in _SEAT_ALIASES:
-        return _SEAT_ALIASES[position.strip().lower()]
-    return len(bid_history) % 3
+def _bid_seat(position: Any, default: int) -> int:
+    if position is None:
+        return default
+    key = position.strip().lower() if isinstance(position, str) else position
+    if key not in _SEAT_ALIASES:
+        raise ValueError(f"Unknown bidding seat {position!r}")
+    return _SEAT_ALIASES[key]
 
 
 def _parse_bid_history(
@@ -1430,12 +1431,9 @@ def _parse_bid_history(
     parsed: list[tuple[int, Any]] = []
     for idx, entry in enumerate(bid_history):
         if not isinstance(entry, dict):
-            continue
+            raise ValueError(f"Invalid bid history entry {idx}")
         raw_seat = entry.get("seat", entry.get("pos", entry.get("position", idx % 3)))
-        seat = _SEAT_ALIASES.get(
-            raw_seat.strip().lower() if isinstance(raw_seat, str) else raw_seat,
-            idx % 3,
-        )
+        seat = _bid_seat(raw_seat, idx % 3)
         raw_act = entry.get("action", entry.get("bid", 0 if rule_mode == "score" else "pass"))
         if rule_mode == "score":
             if isinstance(raw_act, str):
@@ -1443,14 +1441,18 @@ def _parse_bid_history(
                 act: Any = 0 if s in ("pass", "0", "") else int(s)
             else:
                 act = int(raw_act)
+            if act not in range(4):
+                raise ValueError(f"Invalid score bid {raw_act!r}")
         else:
             s = str(raw_act).strip().lower()
             if s in ("call", "1", "叫", "叫地主"):
                 act = "call"
             elif s in ("rob", "2", "3", "抢", "抢地主"):
                 act = "rob"
-            else:
+            elif s in ("pass", "0", "", "不叫", "不抢", "过"):
                 act = "pass"
+            else:
+                raise ValueError(f"Invalid classic bid {raw_act!r}")
         parsed.append((seat, act))
     return parsed
 
@@ -1946,7 +1948,7 @@ def search_bid(
     t0 = time.perf_counter()
     rng = random.Random(seed)
     workers = max(1, int(workers))
-    budget_sec = max(0.0, float(budget_sec))
+    budget_sec = validate_budget(budget_sec)
     deadline = t0 + budget_sec
 
     rule_norm = rule_mode.strip().lower()
@@ -1954,7 +1956,7 @@ def search_bid(
         raise ValueError(f"Unsupported rule_mode={rule_mode!r}; expected 'classic' or 'score'.")
 
     my_hand = sorted(hand17)
-    my_seat = _normalize_seat(position, bid_history)
+    my_seat = _bid_seat(position, len(bid_history) % 3)
     parsed_history = _parse_bid_history(bid_history, rule_norm)
     legal_acts, bid_ctx = _legal_bid_actions(parsed_history, rule_norm)
 
@@ -2157,7 +2159,7 @@ def search_double(
     t0 = time.perf_counter()
     rng = random.Random(seed)
     workers = max(1, int(workers))
-    budget_sec = max(0.0, float(budget_sec))
+    budget_sec = validate_budget(budget_sec)
     deadline = t0 + budget_sec
 
     my_pos = state.position
