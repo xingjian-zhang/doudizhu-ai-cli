@@ -21,7 +21,7 @@ from doudizhu_ai.cards import (
     parse_cards,
 )
 from doudizhu_ai.models import ModelRegistry
-from doudizhu_ai.root_blend import score_play_root
+from doudizhu_ai.root_blend import blend_root_scores, score_play_root
 from doudizhu_ai.state import NEXT_POS, POSITIONS, GameState, classic_terminal_score
 
 logger = logging.getLogger("doudizhu_ai.cli")
@@ -107,6 +107,7 @@ def _fallback_play_resnet(
     actions = legal_actions(state.hand, state.last_move)
     if not actions:
         raise ValueError("No legal actions available for given state")
+    root_blend = registry.root_student is not None
     if len(actions) == 1:
         best = actions[0]
         combo, _ = classify_move(best)
@@ -126,6 +127,7 @@ def _fallback_play_resnet(
                     "compact": format_compact(best),
                     "combo_type": combo,
                     "base_score": 0.0,
+                    "resnet_score": None,
                     "search_adp": 0.0,
                     "search_wp": None,
                     "rollouts": 0,
@@ -133,6 +135,7 @@ def _fallback_play_resnet(
                 }
             ],
             "stats": {
+                "root_blend": root_blend,
                 "elapsed_ms": round(elapsed_ms, 2),
                 "simulations_run": 0,
                 "worlds_evaluated": 0,
@@ -141,8 +144,9 @@ def _fallback_play_resnet(
             },
         }
 
-    scored = score_play_root(state, registry, actions)
-    scored.sort(key=lambda pair: pair[1], reverse=True)
+    raw = registry.score_actions_resnet(state, actions)
+    resnet_scores = {tuple(a): round(float(q), 6) for a, q in raw}
+    scored = sorted(blend_root_scores(state, registry, raw), key=lambda pair: pair[1], reverse=True)
     best_cards, _ = scored[0]
     best_combo, _ = classify_move(best_cards)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -156,6 +160,7 @@ def _fallback_play_resnet(
                 "compact": format_compact(act),
                 "combo_type": combo,
                 "base_score": round(float(sc), 6),
+                "resnet_score": resnet_scores[tuple(act)],
                 "search_adp": round(float(sc), 6),
                 "search_wp": None,
                 "rollouts": 0,
@@ -174,6 +179,8 @@ def _fallback_play_resnet(
         "strategy_used": "base_resnet",
         "candidates": candidates,
         "stats": {
+            "root_blend": root_blend,
+            "resnet_best_action": sorted(max(raw, key=lambda pair: pair[1])[0]),
             "elapsed_ms": round(elapsed_ms, 2),
             "simulations_run": 0,
             "worlds_evaluated": 0,
@@ -476,10 +483,12 @@ def _run_selfplay(
                 )
                 best_obj = res["best_action"]
                 chosen = parse_cards(best_obj.get("codes", best_obj.get("cards", [])))
+            elif policy == "resnet":
+                scored = registry.score_actions_resnet(state, actions)
+                chosen = max(scored, key=lambda pair: pair[1])[0]
             else:
                 scored = score_play_root(state, registry, actions)
-                scored.sort(key=lambda pair: pair[1], reverse=True)
-                chosen = scored[0][0]
+                chosen = max(scored, key=lambda pair: pair[1])[0]
 
             action_seq.append((pos, list(chosen)))
             turns += 1
@@ -539,6 +548,7 @@ def _run_selfplay(
     elapsed_sec = time.perf_counter() - t0
     return {
         "games": games,
+        "root_blend": registry.root_student is not None and "search" in (landlord_policy, farmer_policy),
         "landlord_policy": landlord_policy,
         "farmer_policy": farmer_policy,
         "budget_per_move": budget,
@@ -766,15 +776,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        registry = ModelRegistry()
-        if args.command == "serve-stdio":
-            return _serve_stdio(registry, preload=args.preload)
+        if args.command == "legal":
+            result = _handle_legal(_load_json_payload(args))
+            print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
+            return 0
 
         if args.command == "watch":
             from doudizhu_ai.ui import DEFAULT_LIVE_FILE, run_watch
 
             target = Path(args.live_file).expanduser() if args.live_file else DEFAULT_LIVE_FILE
             return run_watch(live_file=target, poll_sec=max(0.05, float(args.poll)))
+
+        registry = ModelRegistry()
+        if args.command == "serve-stdio":
+            return _serve_stdio(registry, preload=args.preload)
 
         if args.command == "interactive":
             from doudizhu_ai.session import InteractiveSession, run_interactive_repl
@@ -808,11 +823,9 @@ def main(argv: list[str] | None = None) -> int:
                 preload=not args.no_preload,
             )
 
-        if args.command == "legal":
+        if args.command == "play":
             payload = _load_json_payload(args)
-            result = _handle_legal(payload)
-        elif args.command == "play":
-            payload = _load_json_payload(args)
+            registry.preload_root_student()
             result = _handle_play(
                 payload,
                 registry,
@@ -843,7 +856,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
             )
         elif args.command == "selfplay":
-            default_pol = "search" if args.budget > 0.0 else "resnet"
+            default_pol = "search" if args.budget > 0.0 or registry.root_student else "resnet"
             ll_pol = args.landlord_policy or default_pol
             fm_pol = args.farmer_policy or default_pol
             result = _run_selfplay(

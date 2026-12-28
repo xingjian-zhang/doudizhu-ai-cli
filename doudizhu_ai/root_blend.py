@@ -15,8 +15,14 @@ _STUDENT_RMS = {"landlord": 1.370, "landlord_down": 1.330, "landlord_up": 1.307}
 def score_play_root(
     state: GameState, registry: ModelRegistry, actions: list[list[int]]
 ) -> list[tuple[list[int], float]]:
-    """Promote close challengers without changing raw ResNet or rollout scoring."""
-    scores = registry.score_actions_resnet(state, actions)
+    """Return the play prior used for instant decisions and Search ranking."""
+    return blend_root_scores(state, registry, registry.score_actions_resnet(state, actions))
+
+
+def blend_root_scores(
+    state: GameState, registry: ModelRegistry, scores: list[tuple[list[int], float]]
+) -> list[tuple[list[int], float]]:
+    """Adjust ranking and shrinkage priors, including endgame, without mutating scores."""
     student = getattr(registry, "root_student", None)
     if student is None or len(scores) < 2:
         return scores

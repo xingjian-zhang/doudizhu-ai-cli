@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -58,16 +58,22 @@ def test_fast_play_promotes_challenger_without_mutating_base() -> None:
     ]
     result = search_play(state, reg, budget_sec=0, workers=1)
     assert result["best_action"]["cards"] == [5]
+    assert result["stats"]["root_blend"] is True
+    assert result["stats"]["resnet_best_action"] == [3]
+    assert result["candidates"][0]["resnet_score"] == 0.499
+    assert result["candidates"][0]["base_score"] == 0.509
     assert result["candidates"][-1]["base_score"] == 0.499
     reg.root_student = None
-    assert search_play(state, reg, budget_sec=0, workers=1)["best_action"]["cards"] == [3]
+    stock = search_play(state, reg, budget_sec=0, workers=1)
+    assert stock["best_action"]["cards"] == [3]
+    assert stock["stats"]["root_blend"] is False
+    assert all(c["base_score"] == c["resnet_score"] for c in stock["candidates"])
 
 
 def test_bundled_models_are_opt_in_and_separate(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("DOUDIZHU_ROOT_STUDENT_DIR", raising=False)
     stock = ModelRegistry()
     assert stock.root_student is None
-    monkeypatch.setenv("DOUDIZHU_ROOT_STUDENT_DIR", "bundled")
+    monkeypatch.setenv("DOUDIZHU_ROOT_STUDENT_DIR", "BuNdLeD")
     assert ModelRegistry(root_student_dir="off").root_student is None
     reg = ModelRegistry()
     assert reg.student_dir == stock.student_dir
@@ -97,3 +103,65 @@ def test_missing_weights_preserve_cli_error_format(
     monkeypatch.setenv("DOUDIZHU_ROOT_STUDENT_DIR", str(tmp_path))
     assert main(["selfplay", "--games", "1", "--budget", "0"]) == 1
     assert "root student" in json.loads(capsys.readouterr().err)["error"]
+
+
+def test_model_free_commands_ignore_invalid_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("DOUDIZHU_ROOT_STUDENT_DIR", str(tmp_path))
+    assert main(["legal", "--json", '{"hand":"34567","last_move":""}']) == 0
+    assert json.loads(capsys.readouterr().out)["count"] > 0
+    with patch("doudizhu_ai.ui.run_watch", return_value=0) as watch:
+        assert main(["watch"]) == 0
+        watch.assert_called_once()
+
+
+def test_custom_weights_warn_about_calibration(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    for seat in POSITIONS:
+        (tmp_path / f"{seat}.ckpt").touch()
+    ModelRegistry(root_student_dir=tmp_path)
+    assert "bundled 100M seat RMS calibration" in caplog.text
+
+
+def test_selfplay_explicit_resnet_bypasses_blend(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("DOUDIZHU_ROOT_STUDENT_DIR", "bundled")
+    with patch("doudizhu_ai.cli.score_play_root", side_effect=AssertionError):
+        assert main(["selfplay", "--games", "1", "--budget", "0",
+                     "--landlord-policy", "resnet", "--farmer-policy", "resnet"]) == 0
+    assert json.loads(capsys.readouterr().out)["root_blend"] is False
+
+
+def test_eval_worker_preloads_only_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from research import eval_suite
+
+    candidate, opponent = Mock(), Mock()
+    monkeypatch.setattr(eval_suite, "_CUR_REG", None)
+    monkeypatch.setattr(eval_suite, "_ORIG_REG", None)
+    with patch.object(eval_suite, "ModelRegistry", side_effect=[candidate, opponent]) as factory:
+        eval_suite._init_worker()
+    candidate.preload_root_student.assert_called_once_with()
+    assert factory.call_args.kwargs["root_student_dir"] == "off"
+    opponent.preload_root_student.assert_not_called()
+
+
+def test_replay_distinguishes_blended_and_legacy_games(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from doudizhu_ai.session import InteractiveSession
+    from research.real_games import root_blend_mode
+
+    session = InteractiveSession(
+        registry=ModelRegistry(root_student_dir="bundled"), games_dir=tmp_path,
+        budget=0, show_wp=False,
+    )
+    session.handle_line("new landlord 33445566778899TTJJ22 JJ2")
+    session.handle_line("reset")
+    record = json.loads(next(tmp_path.glob("*.json")).read_text())
+    assert root_blend_mode(record) == "on"
+    assert "resnet_score" in record["turns"][0]["candidates"][0]
+    assert root_blend_mode({"search": {"root_blend": False}}) == "off"
+    assert root_blend_mode({"search": {}}) == "unknown"

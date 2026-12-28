@@ -8,6 +8,7 @@ Forces single-threaded CPU execution (`OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
 from __future__ import annotations
 
 import collections
+import logging
 import os
 from pathlib import Path
 from typing import Sequence
@@ -638,10 +639,15 @@ class ModelRegistry:
         )
         self.root_student: ModelRegistry | None = None
         if root.lower() not in ("", "off", "none", "disabled"):
-            path = _LOCAL_WEIGHTS_DIR / "root_student" if root == "bundled" else Path(root)
+            path = _LOCAL_WEIGHTS_DIR / "root_student" if root.lower() == "bundled" else Path(root)
             self.root_student = ModelRegistry(student_dir=path, root_student_dir="off")
             if not self.root_student.has_student():
                 raise FileNotFoundError(f"Missing root student seat checkpoints in {path}")
+            if path.resolve() != (_LOCAL_WEIGHTS_DIR / "root_student").resolve():
+                logging.getLogger(__name__).warning(
+                    "Custom root student %s uses the bundled 100M seat RMS calibration. "
+                    "Verify the score scale before use.", path,
+                )
 
         self._has_bid_double: bool = self.bid_double_dir is not None and (
             (self.bid_double_dir / "bid17.ckpt").is_file()

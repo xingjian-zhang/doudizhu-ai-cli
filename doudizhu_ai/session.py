@@ -417,6 +417,7 @@ class InteractiveSession:
             "event": self._last_event,
             "active": self.active,
             "budget": self.budget,
+            "root_blend": self.registry.root_student is not None,
             "workers": self.workers,
             "last_play": self._last_play_meta,
             "last_bid": self._last_bid_meta,
@@ -549,6 +550,7 @@ class InteractiveSession:
                     "workers": self.workers,
                     "top_k": self.top_k,
                     "rollout_policy": self.rollout_policy,
+                    "root_blend": self.registry.root_student is not None,
                     "seed": self.seed,
                 },
                 "position": SHORT_POS_NAME[s.my_pos],
@@ -879,6 +881,7 @@ class InteractiveSession:
             {
                 "compact": c.get("compact") or (format_compact(c.get("cards", [])) if c.get("cards") else "PASS"),
                 "base_score": c.get("base_score"),
+                "resnet_score": c.get("resnet_score"),
                 "search_adp": c.get("search_adp"),
                 "search_wp": c.get("search_wp"),
             }

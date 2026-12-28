@@ -243,13 +243,46 @@ The 100M-game student adjusts close ResNet decisions in instant play and before
 Search selects its top candidates. Only non-bomb moves within 0.01 ResNet score
 of the leader can receive a bonus, capped at 0.01. Forced moves, bomb or rocket
 leaders and positions with an immediate win bypass the blend. Rollouts still use
-`weights/student/`. Exact solving, bidding and doubling are unchanged.
+`weights/student/`. The C++ solver algorithm stays the same. The blend can
+change endgame decisions by changing which candidates reach the solver, which
+move leads, and the prior used to shrink sampled scores. Bidding and doubling
+do not use the blend.
 
 Use the default Landlord SFT and rollout weights to reproduce the calibrated setup.
 The three FP32 files add 45.74 MB on disk. Preload them for persistent use to keep
 loading outside the first play budget. Python callers can pass
 `ModelRegistry(root_student_dir="bundled")` or supply a directory with all three
 seat checkpoints. The calibration constants are specific to the bundled weights.
+
+On a Xeon Gold 6154 with one worker, warm median instant latency rose from
+3.8 to 5.9 ms across 828 non-forced requests. Peak process memory grew by
+110 MiB in instant mode and 94 MiB in 1s Search.
+
+**Policy and diagnostics.** In `selfplay`, explicit `--landlord-policy resnet` or
+`--farmer-policy resnet` bypasses the blend while retaining the configured SFT
+weights. The default policy follows the opt-in setting even at zero budget.
+Use `DOUDIZHU_RESNET_SFT_DIR=off` for the original ResNet weights.
+
+- `stats.root_blend` reports whether the policy is enabled, including moves where
+  the safeguards skip it. `base_score` is the play prior used for ranking.
+  `resnet_score` shows the unadjusted score, or null for unscored forced moves.
+- On non-forced turns, `stats.resnet_best_action` records the original leader
+  before rounding and pruning. Evaluation counts any change from that move as
+  an override, including changes made by the blend alone.
+- Saved games record `search.root_blend`. Filter with
+  `research/real_games.py --root-blend on`, `off` or `unknown` (older logs).
+
+**Weight provenance.** The bundled files are inference-only EMA exports of
+`split_18m` from `dmc-split-r2-100m`. Training began with distillation from
+frozen ResNet and exact endgame targets, followed by 100,042,599 games of
+Deep Monte Carlo self-play. The blend scales score differences by half the
+inverse of the seat's late-training RMS. Custom directories reuse these values.
+
+| File in `weights/root_student/` | RMS | SHA-256 |
+|---|---:|---|
+| `landlord.ckpt` | 1.370 | `b05b6cad6dc407498ebbacbd6d1b43e6e8e3bd9b164ce3147cd60a7df511d04d` |
+| `landlord_down.ckpt` | 1.330 | `b9157cee9633f698c3cf308b3ae468f11bd905e0c662c404ade91b1c045cd940` |
+| `landlord_up.ckpt` | 1.307 | `59eaaf8ea55ce05e3c3bfbb78ba4973c69c64c26d8557136dde51088e1cda2e9` |
 
 To isolate the blend against the same unadjusted SFT root on a local suite, run
 

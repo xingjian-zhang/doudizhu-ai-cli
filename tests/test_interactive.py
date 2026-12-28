@@ -455,6 +455,7 @@ def test_auto_save_completed_and_aborted_games(tmp_path: Path) -> None:
     assert len(saved) == 1
     rec = json.loads(saved[0].read_text(encoding="utf-8"))
     assert rec["schema"] == "doudizhu_game_log.v1"
+    assert rec["search"]["root_blend"] is False
     assert rec["end_reason"] == "aborted"
     assert rec["position"] == "landlord"
     assert len(rec["bids"]) == 1
@@ -554,6 +555,9 @@ def test_real_games_summary(tmp_path: Path) -> None:
     report = json.loads(subprocess.run([*cmd, "real"], capture_output=True, text=True, check=True).stdout)
     summary = report["farmer"]
     assert report["unfinished_games"] == 1
+    assert report["by_root_blend"] == {"off": 3}
+    blended = subprocess.run([*cmd, "real", "--root-blend", "on"], capture_output=True, text=True, check=True)
+    assert json.loads(blended.stdout)["all"]["games"] == 0
     assert (report["landlord"]["games"], report["landlord"]["wins"]) == (1, 1)
     assert report["won_from_score_only"] == 1
     assert json.loads(subprocess.run([*cmd, "test"], capture_output=True, text=True, check=True).stdout)["all"]["games"] == 0

@@ -40,7 +40,7 @@ from doudizhu_ai.cards import (
     legal_actions,
 )
 from doudizhu_ai.models import ModelRegistry
-from doudizhu_ai.root_blend import score_play_root
+from doudizhu_ai.root_blend import blend_root_scores
 from doudizhu_ai.rollout import simulate_batch
 from doudizhu_ai.state import NEXT_POS, GameState, classic_terminal_score
 
@@ -860,6 +860,7 @@ def search_play(
             f"hand={state.hand}, last_move={state.last_move}"
         )
 
+    root_blend = getattr(registry, "root_student", None) is not None
     # Fast path 1: forced single legal action.
     if len(actions) == 1:
         only_act = sorted(actions[0])
@@ -889,6 +890,7 @@ def search_play(
                     "compact": act_obj["compact"],
                     "combo_type": act_obj["combo_type"],
                     "base_score": round(forced_base, 4),
+                    "resnet_score": round(forced_base, 4) if forced_src == "resnet_est" else None,
                     "search_adp": round(forced_base, 4),
                     "search_wp": forced_wp if forced_src == "forced_win" else None,
                     "est_wp": forced_wp,
@@ -897,6 +899,7 @@ def search_play(
                 }
             ],
             "stats": {
+                "root_blend": root_blend,
                 "elapsed_ms": round(elapsed_ms, 2),
                 "simulations_run": 0,
                 "worlds_evaluated": 0,
@@ -906,9 +909,16 @@ def search_play(
         }
 
     # Step 1: DouZero_ResNet prior evaluation & Top-K candidate pruning.
-    raw_scored = score_play_root(state, registry, actions)
+    raw_scored = registry.score_actions_resnet(state, actions)
+    resnet_scores = {tuple(sorted(a)): round(float(q), 4) for a, q in raw_scored}
+    root_stats = {
+        "root_blend": root_blend,
+        # Preserve the unrounded argmax even when it falls outside top-K.
+        "resnet_best_action": sorted(max(raw_scored, key=lambda pair: pair[1])[0]),
+    }
+    prior = blend_root_scores(state, registry, raw_scored)
     scored = sorted(
-        [(sorted(a), float(s)) for a, s in raw_scored],
+        [(sorted(a), float(s)) for a, s in prior],
         key=lambda x: x[1],
         reverse=True,
     )
@@ -927,6 +937,7 @@ def search_play(
                     "compact": ao["compact"],
                     "combo_type": ao["combo_type"],
                     "base_score": round(s, 4),
+                    "resnet_score": resnet_scores[tuple(ao["cards"])],
                     "search_adp": round(s, 4),
                     "search_wp": None,
                     "est_wp": est_wp,
@@ -942,6 +953,7 @@ def search_play(
             "win_rate_source": "forced_win" if len(best_cards) == len(state.hand) else "resnet_est",
             "candidates": cands_out,
             "stats": {
+                **root_stats,
                 "elapsed_ms": round(elapsed_ms, 2),
                 "simulations_run": 0,
                 "worlds_evaluated": 0,
@@ -1127,6 +1139,7 @@ def search_play(
                             "compact": ao["compact"],
                             "combo_type": ao["combo_type"],
                             "base_score": round(eg_cand_base[i], 4),
+                            "resnet_score": resnet_scores[tuple(ao["cards"])],
                             "search_adp": round(adp, 4),
                             "search_wp": round(wp, 4) if wp is not None else None,
                             "rollouts": 0,
@@ -1221,6 +1234,7 @@ def search_play(
                 "win_rate_source": "endgame_exact",
                 "candidates": cands_out,
                 "stats": {
+                    **root_stats,
                     "elapsed_ms": round(elapsed_ms, 2),
                     "simulations_run": 0,
                     "worlds_evaluated": eg_solved_worlds,
@@ -1262,6 +1276,7 @@ def search_play(
                     "compact": ao["compact"],
                     "combo_type": ao["combo_type"],
                     "base_score": round(s, 4),
+                    "resnet_score": resnet_scores[tuple(ao["cards"])],
                     "search_adp": round(s * resnet_to_adp, 4),
                     "search_wp": None,
                     "est_wp": est_wp,
@@ -1276,6 +1291,7 @@ def search_play(
             "win_rate_source": "forced_win" if len(cand_actions[0]) == len(state.hand) else "resnet_est",
             "candidates": cands_out,
             "stats": {
+                **root_stats,
                 "elapsed_ms": round(elapsed_ms, 2),
                 "simulations_run": 0,
                 "worlds_evaluated": 0,
@@ -1480,6 +1496,7 @@ def search_play(
                     "compact": ao["compact"],
                     "combo_type": ao["combo_type"],
                     "base_score": round(cand_base_scores[i], 4),
+                    "resnet_score": resnet_scores[tuple(ao["cards"])],
                     "search_adp": round(cand_base_scores[i] * resnet_to_adp, 4),
                     "search_wp": None,
                     "est_wp": est_wp,
@@ -1495,6 +1512,7 @@ def search_play(
             "win_rate_source": "resnet_est",
             "candidates": cands_out,
             "stats": {
+                **root_stats,
                 "elapsed_ms": round(elapsed_ms, 2),
                 "simulations_run": 0,
                 "worlds_evaluated": 0,
@@ -1559,6 +1577,7 @@ def search_play(
                     "compact": ao["compact"],
                     "combo_type": ao["combo_type"],
                     "base_score": round(cand_base_scores[i], 4),
+                    "resnet_score": resnet_scores[tuple(ao["cards"])],
                     "search_adp": round(adp_i, 4),
                     "search_wp": round(wp_i, 4),
                     "rollouts": n_i,
@@ -1578,6 +1597,7 @@ def search_play(
         "win_rate_source": "pimc_rollout",
         "candidates": cands_out,
         "stats": {
+            **root_stats,
             "elapsed_ms": round(elapsed_ms, 2),
             "simulations_run": simulations_run,
             "worlds_evaluated": worlds_evaluated,

@@ -87,10 +87,14 @@ for f in core endgame interactive rollout search belief_net bid_double_net; do .
 
 ### `search_play` pipeline
 
-1. A single legal move returns immediately. Otherwise DouZero_ResNet scores all legal moves; `mode="fast"` or a budget ≤ 0.05s stops here.
-2. **Endgame:** if few cards remain (`is_endgame_eligible`), sampled worlds are solved exactly in C++ on a thread pool (ctypes releases the GIL). If too many worlds time out, it falls through to step 3.
-3. **PIMC:** ResNet prunes to top-K. If only one candidate survives the score gap, the prior's move is returned without rollouts. Otherwise every candidate is rolled out on the same sampled worlds (common random numbers) in a process pool.
-4. The ResNet's first choice is kept unless an alternative beats it on score, win rate, and a paired lower confidence bound over at least 24 worlds.
+1. A single legal move returns immediately. Otherwise DouZero_ResNet scores all legal moves. With `DOUDIZHU_ROOT_STUDENT_DIR=bundled` (off by default), `root_blend.py` adjusts close scores using `weights/root_student/`. Fast mode and budgets ≤ 0.05s stop here.
+2. **Endgame:** the play prior determines the candidate ranking, incumbent and shrinkage prior. If few cards remain (`is_endgame_eligible`), sampled worlds are solved exactly in C++ on a thread pool (ctypes releases the GIL). If too many worlds time out, it falls through to step 3.
+3. **PIMC:** The play prior prunes to top-K. If only one candidate survives the score gap, the prior's move is returned without rollouts. Otherwise every candidate is rolled out on the same sampled worlds (common random numbers) in a process pool.
+4. PIMC keeps the play prior's first choice (blended when enabled) unless a challenger improves paired score without lowering win rate and clears the lower confidence bound over at least 24 shared worlds.
+
+For play, `base_score` is the effective prior and `resnet_score` is the unadjusted ResNet score. On non-forced turns, evaluation counts overrides against `stats.resnet_best_action` before rounding or pruning. Check `stats.root_blend` or the replay's `search.root_blend` for the configuration.
+
+Keep the root student off in spawned Search workers (`_extract_registry_kwargs`). Never blend rollout, bidding or doubling scores. Evaluation workers run complete games and must preload the candidate's root student before starting a move budget. Keep the raw opponent's root student off.
 
 `strategy_used` in the output (`forced_single_legal`, `base_resnet`, `endgame_exact`, `pimc_rollout` for play; `bid17_net_fast` / `sl_fast` / `mc_bid_rollout` for bid; `double20_net_fast` / `fast_heuristic` / `mc_double_rollout` for double) shows which path ran. `search_bid` and `search_double` share the process pool, `_run_until_deadline` (which sizes tasks from measured speed) and the batched rollouts in `rollout.py`.
 

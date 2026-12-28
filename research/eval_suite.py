@@ -197,7 +197,8 @@ def _init_worker() -> None:
     _CUR_REG = ModelRegistry()
     _CUR_REG.load_resnet()
     _CUR_REG.load_adp()
-    _ORIG_REG = ModelRegistry(resnet_sft_dir="off", student_dir="off")
+    _CUR_REG.preload_root_student()
+    _ORIG_REG = ModelRegistry(resnet_sft_dir="off", student_dir="off", root_student_dir="off")
     _ORIG_REG.load_resnet()
 
 
@@ -279,12 +280,9 @@ def _play_pair_task(task: dict[str, Any]) -> dict[str, Any]:
                     telemetry["forced"] += 1
                 else:
                     telemetry["non_forced"] += 1
-                    cands = res.get("candidates", [])
-                    if cands:
-                        # Check if chosen move differs from ResNet #1 (highest base_score)
-                        best_prior = max(cands, key=lambda c: c.get("base_score", -1e9))
-                        if cands[0].get("cards") != best_prior.get("cards"):
-                            telemetry["overrides"] += 1
+                    # Count changes from the unblended leader, including changes by the blend.
+                    if chosen != st["resnet_best_action"]:
+                        telemetry["overrides"] += 1
                     if strat == "endgame_exact":
                         telemetry["endgame_exact"] += 1
                         telemetry["endgame_worlds"] += int(st.get("worlds_evaluated", 0))
