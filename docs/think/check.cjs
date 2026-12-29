@@ -13,7 +13,8 @@ const path=require('node:path')
  const url=pathToFileURL(path.join(__dirname,'index.html')).href
  await page.goto(url)
  assert.deepEqual(errors,[])
- assert.equal(await page.locator('.lab:visible').count(),8)
+ assert.equal(await page.locator('.lab').count(),13)
+ assert.equal(await page.locator('.lab:visible').count(),6)
  for(const width of [1280,390,320]){
    await page.setViewportSize({width,height:820})
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
@@ -27,6 +28,43 @@ const path=require('node:path')
    assert.equal(await page.locator('#contents div').isVisible(),false)
    assert.ok(await page.locator('article h2').last().evaluate(h=>h.getBoundingClientRect().top<innerHeight))
    await page.click('header a[href="#top"]')
+   assert.deepEqual(await page.locator('.effect b').allTextContents(),['+0.012','+0.133','+0.002'])
+   assert.equal(await page.locator('article > details[open]').count(),0)
+   const mainText=await page.locator('article').innerText()
+   assert.equal(mainText.split('agent').length,2)
+   assert.doesNotMatch(mainText,/77K|地主出 A|单 6|对 J/)
+   for(const v of ['0.954','0.865','0.041','0.133','0.119','0.141','0.0045','0.0281']) assert.ok(mainText.includes(v))
+   assert.equal(await page.locator('#hand').isVisible(),false)
+   assert.equal(await page.locator('#search').isVisible(),false)
+   for(const [action,expected] of [['Home','40.0%'],['End','20.0%']]){
+     await page.locator('#draws').press(action)
+     assert.ok((await page.textContent('#winRates')).includes(expected))
+   }
+   await page.locator('#draws').fill('9')
+   assert.match(await page.textContent('#winRates'),/28\.7%/)
+   await page.locator('[data-sees="yes"]').click()
+   assert.match(await page.textContent('#fusionScore'),/100%/)
+   await page.locator('[data-sees="no"]').click()
+   assert.match(await page.textContent('#fusionScore'),/80%/)
+   for(const n of [1,36,27]){
+     await page.locator('#moves').fill(String(n))
+     assert.deepEqual(await page.locator('.tiles').evaluateAll(a=>a.map(g=>g.children.length)),[n,1,n])
+   }
+   if(process.env.SNAPSHOTS){
+     for(const id of ['effects','bias','sharing','fusion','time']){
+       await page.locator('#'+id).screenshot({path:path.join(process.env.SNAPSHOTS,id+'-'+width+'.png')})
+     }
+   }
+   const notes=page.locator('article > details')
+   assert.equal(await notes.count(),14)
+   for(const note of await notes.all()){
+     await note.locator(':scope > summary').click()
+     assert.ok(await note.locator('p').first().isVisible())
+     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
+     await note.locator(':scope > summary').click()
+   }
+   await page.locator('article > details').evaluateAll(a=>a.forEach(el=>el.open=true))
+   assert.equal(await page.locator('.lab:visible').count(),13)
    for(const [k,v] of [['pair','地主出完'],['K','地主过'],['7','拆 8']]){
      await page.click('[data-play="'+k+'"]')
      assert.ok((await page.textContent('#answer')).includes(v))
@@ -34,14 +72,6 @@ const path=require('node:path')
    for(const [v,str] of [[60,'对 7 更'],[150,'胜算相同'],[240,'单张更']]){
      await page.locator('#chance').fill(String(v))
      assert.ok((await page.textContent('#odds')).includes(str))
-   }
-   const notes=page.locator('article > details')
-   assert.equal(await notes.count(),6)
-   for(const note of await notes.all()){
-     await note.locator('summary').click()
-     assert.ok(await note.locator('p').first().isVisible())
-     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
-     await note.locator('summary').click()
    }
    for(const [i,totals] of [[[29,15],[55,39]],[[33,36],[38,45]],[[51,57],[87,79]]].entries()){
      await page.selectOption('#versions',{index:i})
@@ -114,6 +144,7 @@ const path=require('node:path')
       }
    }
    if(process.env.SNAPSHOTS) await page.locator('#continuation').screenshot({path:path.join(process.env.SNAPSHOTS,'two-'+width+'.png')})
+   await page.locator('#search').evaluate(el=>el.closest('details').open=false)
    await page.click('#openPaths')
    assert.ok(await page.locator('#paths').isVisible())
    assert.equal(await page.locator('#example').inputValue(),'1')
@@ -131,6 +162,7 @@ const path=require('node:path')
       el.scrollWidth<=el.clientWidth+2 || el.previousElementSibling.classList.contains('scrollHint')
       && !el.previousElementSibling.hidden)),true)
    if(process.env.SNAPSHOTS) await page.locator('.scroll').nth(2).screenshot({path:path.join(process.env.SNAPSHOTS,'results-'+width+'.png')})
+   await page.locator('article > details').evaluateAll(a=>a.forEach(el=>el.open=false))
    console.log(width,'OK')
  }
  assert.deepEqual(errors,[])

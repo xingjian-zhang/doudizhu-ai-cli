@@ -45,6 +45,114 @@ function section(id,tag,title,body){
  element.innerHTML='<div class="tag">'+tag+'</div><h3>'+title+'</h3>'+body
  element.hidden=false
 }
+// Adjacent contrasts on the same 2,000 deals, with paired 95% intervals.
+// https://github.com/xingjian-zhang/doudizhu-ai-cli/blob/a8d61a1/docs/experiments/report-20261229.csv
+const comparisons=[
+ ['直接出牌 → 随机分牌试打',.01150,-.01859,.04159],
+ ['随机分牌 → 根据牌谱分牌',.13325,.09457,.17193],
+ ['再开启明牌求解',.00200,-.01930,.02330]
+]
+const position=x=>100*(x+.05)/.25
+const effectRows=comparisons.map(([name,d,lo,hi])=>`
+ <div class="effect">
+   <div class="row"><span>${name}</span><b>${val(Math.round(d*1000)/1000)}</b></div>
+   <div class="estimate" aria-hidden="true">
+     <i style="left:${position(lo)}%;width:${position(hi)-position(lo)}%"></i>
+     <em style="left:${position(d)}%"></em>
+   </div>
+   <div class="bounds">95% 区间　${val(lo)} 到 ${val(hi)}</div>
+ </div>`).join('')
+section('effects','2,000 副新牌 · 同一个对手','每改一处，每局多赚几分',effectRows+
+ '<div class="ticks" aria-hidden="true">'+['−0.05','0','0.05','0.10','0.15','0.20'].map((v,i)=>'<span style="--tick:'+i+'">'+v+'</span>').join('')+'</div>'+
+ '<p class="note">每行都跟上一步比。圆点是平均分差，横线是配对估计的 95% 区间，虚线表示打平。各组搜索每步最多用一秒。</p>')
+
+// Exact binomial majority probability for an odd number of independent draws.
+function majority(n,p){
+ let mass=(1-p)**n, sum=0
+ for(let k=1;k<=n;k++){
+   mass*=((n-k+1)/k)*p/(1-p)
+   if(k>n/2)sum+=mass
+ }
+ return sum
+}
+const rate=(n,p)=>.2+.6*majority(n,p)
+const plotX=n=>(n-1)/98*100
+const plotY=y=>100*(1-y)
+function curve(p){
+ return Array.from({length:50},(_,i)=>{
+   const n=2*i+1
+   return plotX(n)+','+plotY(rate(n,p))
+ }).join(' ')
+}
+section('bias','假设的两种走法 · 真实概率 80%','多试几次，最后选得更好吗？',`
+ <div class="key"><span>按 80% 分牌</span><span>按 ⅓ 分牌</span></div>
+ <div class="plotWrap">
+   <div class="plot" aria-hidden="true">
+    ${[0,20,40,60,80,100].map(y=>`<span style="bottom:${y}%">${y}%</span>`).join('')}
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+      <polyline points="${curve(.8)}" fill="none" stroke="#056456" stroke-width="3" vector-effect="non-scaling-stroke"/>
+      <polyline points="${curve(1/3)}" fill="none" stroke="#a3402a" stroke-width="3" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>
+    </svg>
+    <div id="cross"><i></i><i></i></div>
+   </div>
+   <div class="plotLabels">${[1,25,51,75,99].map(n=>`<span style="--mark:${plotX(n)}%">${n}</span>`).join('')}</div>
+ </div>
+ <label for="draws">每种走法各试 <b id="drawCount"></b> 次</label>
+ <input id="draws" type="range" min="1" max="99" step="2" value="9">
+ <output for="draws" id="winRates"></output>
+ <div class="note">横轴是模拟次数，纵轴是最终选定走法在这批局面中的平均胜率。只取奇数次，避免平票。两条线都由二项分布直接算出。</div>`)
+function updateDraws(){
+ const n=Number($('#draws').value)
+ $('#drawCount').textContent=n
+ $('#cross').style.left=plotX(n)+'%'
+ $('#cross i').style.top=plotY(rate(n,.8))+'%'
+ $('#cross i:last-child').style.top=plotY(rate(n,1/3))+'%'
+ $('#winRates').innerHTML='按 80% 分牌，胜率 <b>'+pct(rate(n,.8))+'</b>。按三分之一分牌，胜率 <strong>'+pct(rate(n,1/3))+'</strong>。'
+}
+$('#draws').oninput=updateDraws
+updateDraws()
+
+section('flow','一次决策','每次发完牌，把还在考虑的走法都试一遍',`
+ <div class="flow">
+  <div><b>b</b><span>根据公开记录和自己的手牌，给另外两家分牌。</span></div>
+  <div><b>π</b><span>复制同一副牌，分别从甲、乙开始往后打。轮到谁，谁只能看自己的牌和公开记录。</span></div>
+  <div><b>N</b><span>重复 N 次，比较两种走法的平均得分。实际程序会提前淘汰落后者。</span></div>
+ </div>`)
+
+section('fusion','同一条出牌记录 · 两种暗牌','下一步能看到什么？',`
+ <div class="choices"><button data-sees="no" aria-pressed="true">暗牌看不见</button>
+ <button data-sees="yes" aria-pressed="false">提前看见暗牌</button></div>
+ <div class="tree">
+   <span id="info"></span>
+   <div><span>有关键牌 · 80%</span><b>选甲，赢</b></div>
+   <div><span>没有 · 20%</span><b id="branchB"></b></div>
+ </div>
+ <output id="fusionScore"></output>`)
+function chooseFuture(sees){
+ document.querySelectorAll('[data-sees]').forEach(b=>b.setAttribute('aria-pressed',String((b.dataset.sees==='yes')===sees)))
+ $('#info').textContent=sees?'可以分别选':'两边必须选同一个'
+ $('#branchB').textContent=sees?'选乙，赢':'选甲，输'
+ $('#fusionScore').innerHTML=sees?'摊开牌，最高胜率 <b>100%</b>。':'只用公开记录，每次都选甲，最高胜率 <b>80%</b>。'
+}
+document.querySelectorAll('[data-sees]').forEach(b=>b.onclick=()=>chooseFuture(b.dataset.sees==='yes'))
+chooseFuture(false)
+
+section('sharing','两种网络结构','同一份手牌，要算几遍？',`
+ <label for="moves">合法出法共 <b id="moveCount"></b> 种</label>
+ <input type="range" min="1" max="36" value="27" id="moves">
+ <output id="sharedWork"></output>
+ <div class="note">每格代表一份输入。可以并行处理，格数不代表耗时。</div>`)
+function updateWork(){
+ const n=Number($('#moves').value)
+ $('#moveCount').textContent=n
+ const tiles=m=>'<div class="tiles" aria-hidden="true">'+'<i></i>'.repeat(m)+'</div>'
+ $('#sharedWork').innerHTML='<div>原版　局面和动作一起算 <b>'+n+'</b> 份</div>'+tiles(n)+
+   '<div>拆开后　算 <b>1</b> 份局面</div>'+tiles(1)+
+   '<div>再分别处理 <b>'+n+'</b> 份动作和余牌</div>'+tiles(n)
+}
+$('#moves').oninput=updateWork
+updateWork()
+
 section('hand','试着出牌','轮到你先出',`
   你　${cards([7,7,13])}　→　地主　${cards(['?','?'])}　→　搭档　${cards(['?'])}
   <div class="choices"><button data-play="pair">出对 7</button><button data-play="K">出 K</button><button data-play="7">拆一张 7</button></div>
@@ -222,6 +330,7 @@ function contrast(){
 }
 $('#sampler').onchange=$('#continuationModel').onchange=contrast
 $('#openPaths').onclick=()=>{
+ $('#search').closest('details').open=true
  $('#example').value='1'
  $('#example').onchange()
  $('#actual').open=true
@@ -250,7 +359,7 @@ function sensitivity(){
 }
 $('#includeBig').onchange=sensitivity
 sensitivity()
-section('vision','明牌与暗牌','回到 77K，先决定谁能看牌',`
+section('vision','明牌与暗牌','拿着 77K，能不能看见对手的牌',`
  <div class="choices"><button id="blind" aria-pressed="true">只能看自己的牌</button><button id="open" aria-pressed="false">看见全部手牌</button></div>
  <output id="view"></output><div class="note">两种情况沿用均匀发牌概率。这里比较的是在什么时刻获得信息。</div>`)
 function view(open){
@@ -266,9 +375,9 @@ addEventListener('scroll',progress,{passive:true})
 progress()
 const timings=[[0,.0423],[.25,.1202],[.5,.1313],[1,.1467],[2,.1537]]
 const xy=([t,y])=>[56+t*197,167-y*900]
-section('time','历史对照','从直接出牌到等两秒',
- '<svg viewBox="0 0 486 210" role="img" aria-label="按真实时间间隔排列的净分曲线，数据见上表">'+
+section('time','历史对照','从直接出牌到想两秒',
+ '<svg viewBox="0 0 486 210" role="img" aria-label="按真实时间间隔排列的净分曲线，数据见下方展开表格">'+
  [0,.05,.10,.15].map(v=>`<text x="0" y="${xy([0,v])[1]+4}">${v.toFixed(2)}</text><path d="M56 ${xy([0,v])[1]}H450" stroke="#bfcdc6"/>`).join('')+
  '<polyline fill="none" stroke="#056456" stroke-width="3" points="'+timings.map(xy).join(' ')+'"/>'+
- timings.map(t=>`<circle cx="${xy(t)[0]}" cy="${xy(t)[1]}" r="5" fill="#056456"/><text x="${xy(t)[0]}" y="192" text-anchor="middle">${t[0]}s</text>`).join('')+
- '</svg><div class="note">纵轴为每局净分，横轴为每步上限。折线只连接测过的五个点，未显示误差范围。</div>')
+ timings.map(t=>`<circle cx="${xy(t)[0]}" cy="${xy(t)[1]}" r="5" fill="#056456"/><text x="${xy(t)[0]}" y="192" text-anchor="middle">${t[0]}</text>`).join('')+
+ '</svg><div class="note">纵轴为每局净分，横轴为每步上限（秒）。折线只连接测过的五个点，未显示误差范围。</div>')

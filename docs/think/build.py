@@ -71,13 +71,13 @@ payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace(
 page = f"""<!DOCTYPE html>
 <html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="从一手 77K 开始，翻一翻斗地主程序的实验记录。试着出牌、看当时的判断，再把同一副牌换个打法。">
-<title>{html.escape(title)} · 斗地主实验笔记</title>
+<meta name="description" content="几毫秒就能出牌的网络，再多想一秒能强多少？用配对实验拆开猜牌、模拟和明牌求解的作用。">
+<title>{html.escape(title)} · 实验笔记</title>
 <style>{asset("reading.css")}</style>
 <body id="top"><div id="progress"></div>
-<header><a href="#top">♠　斗地主实验笔记</a>
+<header><a href="#top">实验笔记　/　推理与搜索</a>
 <nav id="contents" aria-label="章节"><details><summary>目录</summary><div>{"".join(toc)}</div></details></nav></header>
-<main><div class="kicker">2026 年 12 月　 /　实验手记</div>
+<main><div class="kicker">2026 年 12 月　 /　不完全信息博弈</div>
 <h1>{title}</h1>
 <article>{doc}</article>
 <footer><a href="#top">回到开头</a></footer></main>
