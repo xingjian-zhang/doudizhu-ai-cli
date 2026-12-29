@@ -21,6 +21,7 @@ from doudizhu_ai.search import (
     _eval_play_world_batch,
     _mean_and_error,
     _play_payload,
+    _position_unit,
     _select_top_k_candidates,
     _shrink_difference,
 )
@@ -31,7 +32,7 @@ def analyze(item):
     idx, record = item
     state = MutableGame.from_dict(record).to_state()
     farmer = state.position != "landlord"
-    unit = (1 if farmer else 2) * 2**state.bomb_count
+    unit = _position_unit(state) * state.base_score
     scored = score_play_root(
         state, bench.model, legal_actions(state.hand, state.last_move)
     )

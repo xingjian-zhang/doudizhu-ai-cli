@@ -33,7 +33,8 @@ def score(data, model, temp):
     uniform = model.forward_teacher_forced(
         seq, rank, glob, pool, actual, need, temperature=0.0
     )[0]
-    keep = (need > 0) & (other > 0)
+    # With only one free rank even a nonempty split is forced by hand sizes.
+    keep = (need > 0) & (other > 0) & ((pool > 0).sum(dim=1) > 1)
     return torch.stack((uniform[keep], learned[keep]), dim=1)
 
 

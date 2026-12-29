@@ -17,7 +17,12 @@ from research.provenance import write_json
 from doudizhu_ai.belief import sample_determinizations
 from doudizhu_ai.cards import legal_actions
 from doudizhu_ai.root_blend import score_play_root
-from doudizhu_ai.search import _play_payload, _eval_play_world_batch, _RolloutMove
+from doudizhu_ai.search import (
+    _play_payload,
+    _eval_play_world_batch,
+    _position_unit,
+    _RolloutMove,
+)
 from doudizhu_ai.state import GameState
 
 EVENTS = ("BJ", "RJ", "2", "AA", "bomb", "rocket")
@@ -67,7 +72,7 @@ def replay(item):
                 **forecasts(state, target, 1000 * idx + game.turns),
             )
             if idx < 4:
-                row.update(state=state.to_dict(), actual=game.hands[target])
+                row.update(state=state.to_dict(), actual=list(game.hands[target]))
             rows.append(row)
         move = choose_resnet_action(state, bench.raw)
         if game.step(move):
@@ -118,7 +123,8 @@ def compare(task):
         return None
     alternative = next(s for a, s in priors if a == chosen)
     moves = [top, chosen]
-    factor = 2 if state.position == "landlord" else 1
+    # Match the live prior and uncertainty floor before normalizing for display.
+    factor = _position_unit(state) * state.base_score
     unit = factor * 2**state.bomb_count
     rows = evaluate(state, moves, 768, 310000 + idx)
     diffs = [(b[0] - a[0]) / unit for a, b in rows]
@@ -127,7 +133,7 @@ def compare(task):
     train = evaluate(state, moves, 192, 750000 + idx)
     first = _RolloutMove(top, value)
     other = _RolloutMove(chosen, alternative)
-    m = 22 if factor == 2 else 20
+    m = 22 if state.position == "landlord" else 20
     points = []
     for i, (a, b) in enumerate(train, 1):
         other.count = i
@@ -148,8 +154,9 @@ def compare(task):
                     difference=d,
                     se=statistics.stdev(other.differences) / math.sqrt(i) / unit,
                     independent=independent,
-                    weighted=(i * d + m * 8 * (alternative - value)) / (i + m),
-                    switch=other.rank(first, 8 * unit, m, 0.045 * unit) > 0,
+                    weighted=(i * d + m * 8 * factor / unit * (alternative - value))
+                    / (i + m),
+                    switch=other.rank(first, 8 * factor, m, 0.045 * factor) > 0,
                 )
             )
     a, b = zip(*rows)
