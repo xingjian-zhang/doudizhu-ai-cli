@@ -25,20 +25,4 @@ python -m research.report_confirm smoke --smoke --procs 4
 python -m research.report_confirm validation --procs 24
 ```
 
-以下代码仅用标准库复核已发布分差。
-
-```python
-import csv
-from statistics import mean, stdev
-from pathlib import Path
-
-with Path("docs/experiments/mixture-scores.csv").open() as f:
-    rows = list(csv.DictReader(f))
-assert [int(r["deal"]) for r in rows] == list(range(2000))
-d = [
-    sum(float(r["0.05_" + s]) - float(r["0_" + s])
-        for s in ("landlord", "peasants")) / 2
-    for r in rows
-]
-print(mean(d), stdev(d) / len(d)**0.5, sum(x>0 for x in d), sum(x<0 for x in d))
-```
+只核对存档数据时，在项目根目录运行 `python research/report_check.py --summary`。其中 `5% mix - learned vs ResNet` 一行用逐副得分重算分差与标准误，并与汇总文件核对。去掉 `--summary` 可看到 `mixture` 下的正负分差计数。

@@ -1,5 +1,7 @@
 """Regression checks for the second round of report experiments."""
 
+from pathlib import Path
+
 import pytest
 
 from research import report_case, report_diagnostics, report_duel, report_fixed
@@ -193,3 +195,32 @@ def test_uniform_events_match_exhaustive_subsets():
             ]
             expected = [sum(col) / len(outcomes) for col in zip(*outcomes)]
             assert event_probs(pool, n, locked) == expected
+
+
+def test_archived_report_scores_match_summaries():
+    from research.report_check import check
+
+    results = check(Path(__file__).resolve().parents[1] / "docs" / "experiments")
+    rules = results["learned-rules"]
+    assert rules["n"] == 2000
+    assert rules["mean"] == pytest.approx(0.14075)
+    assert rules["se"] == pytest.approx(0.01902204347)
+    assert results["direct"]["mean"] == pytest.approx(0.119)
+    assert results["fixed-samplers"]["n"] == 1858
+    mix = results["mixture"]
+    assert mix["mean"] == pytest.approx(-0.0045)
+    assert (mix["gains"], mix["losses"]) == (24, 31)
+
+
+def test_archived_check_detects_different_pairing():
+    from research.report_check import paired_difference, verify
+
+    rows = [
+        {"a_landlord": "1", "a_peasants": "-1", "b_landlord": "1", "b_peasants": "-1"},
+        {"a_landlord": "2", "a_peasants": "2", "b_landlord": "1", "b_peasants": "-1"},
+    ]
+    result = paired_difference(rows, "a", "b")
+    assert result["n"] == 2
+    assert result["mean"] == result["se"] == pytest.approx(1)
+    with pytest.raises(ValueError, match="se disagrees"):
+        verify("a-b", result, {"mean": 1, "se": 0.5})

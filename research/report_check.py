@@ -1,13 +1,13 @@
-"""Recheck the article's key comparisons from CSV files, with only Python's standard library."""
+"""Recompute the paired experiments from the published scores with the standard library."""
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import math
 from pathlib import Path
 import statistics
-import sys
 
 
 def read(path, n):
@@ -112,7 +112,27 @@ def tail(rows, replay):
     return result
 
 
-def check(folder):
+def paired_difference(rows: list[dict], a: str, b: str) -> dict:
+    """Average the two seats before computing uncertainty across deals."""
+    return stats(
+        [
+            sum(
+                float(r[f"{a}_{side}"]) - float(r[f"{b}_{side}"])
+                for side in ("landlord", "peasants")
+            )
+            / 2
+            for r in rows
+        ]
+    )
+
+
+def verify(name: str, observed: dict, expected: dict) -> None:
+    for key in ("mean", "se"):
+        if not math.isclose(observed[key], expected[key], abs_tol=1e-12):
+            raise ValueError(f"{name}: {key} disagrees with archived summary")
+
+
+def check(folder: Path) -> dict:
     out = {}
     events = read(folder / "exact-events.csv", 180)
     out["events"] = dict(
@@ -124,22 +144,25 @@ def check(folder):
         improvement=stats([float(r["exact"]) - float(r["learned"]) for r in events]),
     )
     primary = read(folder / "report-20261229.csv", 2000)
+    saved = json.loads((folder / "report-20261229.json").read_text())
+    for name, (mean, se) in saved["differences"].items():
+        a, b = name.split("-")
+        out[name] = paired_difference(primary, a, b)
+        verify(name, out[name], {"mean": mean, "se": se})
+    out["full-blend"] = paired_difference(primary, "full", "blend")
+
+    mixture = read(folder / "mixture-scores.csv", 2000)
+    out["mixture"] = paired_difference(mixture, "0.05", "0")
+    confirmation = json.loads((folder / "mixture-summary.json").read_text())
+    verify("mixture", out["mixture"], confirmation["difference"])
+
     sides = ["landlord", "peasants"]
-    for a, b in [
-        ("full", "blend"),
-        ("learned", "uniform"),
-        ("full", "learned"),
-        ("uniform", "blend"),
-    ]:
-        out[a + "-" + b] = stats(
-            [
-                sum(float(r[a + "_" + s]) - float(r[b + "_" + s]) for s in sides) / 2
-                for r in primary
-            ]
-        )
     match = read(folder / "duel.csv", 2000)
     out["direct"] = stats([sum(float(r[s]) for s in sides) / 2 for r in match])
     out["direct-wins"] = stats([sum(float(r[s]) > 0 for s in sides) / 2 for r in match])
+    duel = json.loads((folder / "duel.json").read_text())
+    verify("direct", out["direct"], duel["score"])
+    verify("direct-wins", out["direct-wins"], duel["win_rate"])
     base = read(folder / "fixed.csv", 2000)
     for policy in ["student", "resnet"]:
         other = read(folder / f"fixed-{policy}.csv", 2000)
@@ -152,6 +175,36 @@ def check(folder):
     return out
 
 
+def print_summary(results: dict) -> None:
+    print(
+        "Comparison                               N      Mean       SE   Approx. 95% CI"
+    )
+    for key, label in (
+        ("learned-rules", "Learned - rules vs ResNet"),
+        ("learned-uniform", "Learned - uniform vs ResNet"),
+        ("full-learned", "Both solver paths on - off"),
+        ("direct", "Learned vs uniform head to head"),
+        ("mixture", "5% mix - learned vs ResNet"),
+        ("fixed-samplers", "Learned - uniform per position"),
+        ("events", "Brier reduction per deal"),
+    ):
+        row = results["events"]["improvement"] if key == "events" else results[key]
+        low, high = row["ci"]
+        print(
+            f"{label:36} {row['n']:5} {row['mean']:+.5f}  {row['se']:.5f}"
+            f"  [{low:+.5f}, {high:+.5f}]"
+        )
+
+
 if __name__ == "__main__":
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("docs/experiments")
-    print(json.dumps(check(root), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "folder", nargs="?", type=Path, default=Path("docs/experiments")
+    )
+    parser.add_argument("--summary", action="store_true", help="show a compact table")
+    args = parser.parse_args()
+    results = check(args.folder)
+    if args.summary:
+        print_summary(results)
+    else:
+        print(json.dumps(results, indent=2))
