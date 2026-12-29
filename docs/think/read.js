@@ -1,4 +1,38 @@
 const $=s=>document.querySelector(s)
+const menu=$('#contents details')
+menu.addEventListener('click',e=>{
+ if(e.target.closest('a')) menu.open=false
+})
+document.addEventListener('click',e=>{
+ if(!menu.contains(e.target)) menu.open=false
+})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&menu.open){
+    menu.open=false
+    menu.querySelector('summary').focus()
+ }
+})
+const sections=[...document.querySelectorAll('article h2')]
+const links=[...menu.querySelectorAll('a')]
+function activeSection(){
+ const idx=sections.findLastIndex(h=>h.getBoundingClientRect().top<115)
+ links.forEach((link,i)=>{
+   if(i===idx)link.setAttribute('aria-current','location')
+   else link.removeAttribute('aria-current')
+ })
+}
+menu.addEventListener('toggle',()=>{if(menu.open) activeSection()})
+document.querySelectorAll('.scroll').forEach(table=>{
+ const hint=document.createElement('div')
+ hint.className='scrollHint'
+ hint.textContent='可左右滑动表格 →'
+ table.before(hint)
+ function showHint(){
+   hint.hidden=table.scrollWidth<=table.clientWidth+2
+ }
+ if(window.ResizeObserver)new ResizeObserver(showHint).observe(table)
+ showHint()
+})
 const pct=p=>(100*p).toFixed(1)+'%'
 const val=x=>(x>0?'+':'')+x.toFixed(3)
 const label=x=>({BJ:'小王',RJ:'大王',11:'J',12:'Q',13:'K',14:'A',17:'2',20:'小王',30:'大王'})[x]||x
@@ -34,6 +68,7 @@ const frames=samples.frames
 section('belief','02　/　对局回放','坐在地主的位置，猜下家有什么',`
   <p class="note">每次停在地主出牌前。只用当时可见的记录，分别分牌 128 次。</p>
   <div id="history"></div>
+  <details><summary>看自己的牌</summary><p id="self"></p></details>
   <label for="turn">轮到地主行动　<b id="turnlabel"></b></label>
   <input type="range" id="turn" min="0" max="${frames.length-1}" value="1">
   <div class="row"><select aria-label="选择猜牌方法" id="model"><option value="learned">神经网络</option><option value="uniform">均匀随机</option><option value="rules">手写规则</option></select>
@@ -44,8 +79,10 @@ function frame(){
  const i=Number($('#turn').value), row=frames[i], names=['小王','大王','有 2','至少两张 A','四张同点数','王炸']
  $('#turnlabel').textContent=(i+1)+' / '+frames.length
  $('#history').textContent=row.last.length?'上一轮　'+row.last.map((m,k)=>['地主','下家','上家'][k]+' '+pretty(m)).join(' → '):'刚发完牌，还没有人出过。'
+ $('#self').textContent='地主手牌　'+pretty(row.hand)
+ $('#turn').setAttribute('aria-valuetext','第 '+(i+1)+' 次轮到地主')
  const open=$('#reveal').getAttribute('aria-pressed')==='true'
- $('#reality').textContent=open?'下家剩牌　'+pretty(row.actual):'下家还剩 '+row.actual.length+' 张'
+ $('#reality').textContent=open?'下家剩牌（'+row.actual.length+' 张）　'+pretty(row.actual):'下家还剩 '+row.actual.length+' 张'
  $('#events').innerHTML=row[$('#model').value].map((p,i)=>bar(names[i],p)).join('')
 }
 $('#turn').oninput=$('#model').onchange=frame
@@ -59,51 +96,125 @@ frame()
 section('search','03　/　两种出法重算一次','多模拟几次，还愿意换吗？',`
  <select aria-label="选择复盘案例" id="example"></select>
  <p id="situation"></p>
+ <details id="before"><summary>看底牌和此前的出牌顺序</summary><div id="publicPlay"></div></details>
  <svg viewBox="0 0 500 206" role="img" aria-label="横轴为模拟次数，纵轴为每次改选的平均分差，阴影表示正负两个标准误"></svg>
  <label for="runs">模拟次数　<b id="n"></b></label><input id="runs" type="range" min="0" max="23" value="5">
  <output id="decision"></output>
  <details id="actual"><summary>翻开这局的牌，看两条路怎么走</summary><div id="paths"></div></details>
- <p class="note">绿线为新出法减原出法，阴影为上下两个标准误。每 8 次记录一次。这里只重算两种出法，不还原原局的计时和多候选淘汰。</p>`)
+ <p class="note">绿线为新出法减原出法，阴影为上下两个标准误。每 8 次记录一次。分差不计先前炸弹的翻倍。这里只重算两种出法，不限时，也不中途淘汰。</p>`)
 $('#example').innerHTML=samples.cases.map((c,i)=>'<option value="'+i+'">'+c.title+'</option>').join('')
+const seats = {landlord:'地主', landlord_down:'地主下家', landlord_up:'地主上家'}
 function chart(){
  const c=samples.cases[$('#example').value], i=Number($('#runs').value), p=c.points[i], points=c.points.slice(0,i+1)
  const ymax=Math.max(.1,...c.points.map(t=>Math.abs(t.difference)+2*t.se))
  const x=t=>62+(t.n-8)*420/184, y=v=>95-78*v/ymax
  const coords=(pts,k)=>pts.map(t=>x(t)+','+y(t.difference+k*t.se)).join(' ')
- $('#situation').textContent='手牌　'+c.hand.replaceAll('BJ','小王').replaceAll('RJ','大王')+'。'+(c.last.length?'跟 '+pretty(c.last):'自由出牌')+'。从「'+pretty(c.moves[0])+'」改为「'+pretty(c.moves[1])+'」。'
+ $('#situation').textContent='你是'+seats[c.paths[0][0][0]]+'，手牌　'+c.hand.replaceAll('BJ','小王').replaceAll('RJ','大王')+'。'+(c.last.length?'跟 '+pretty(c.last):'自由出牌')+'。从「'+pretty(c.moves[0])+'」改为「'+pretty(c.moves[1])+'」。'
  $('#search svg').innerHTML=[-ymax,0,ymax].map(v=>`<path stroke="#b2bfb9" d="M60 ${y(v)}H485"/><text x="1" y="${y(v)+5}">${v.toFixed(2)}</text>`).join('')+
  [8,48,96,144,192].map(n=>`<text x="${x({n})}" y="199" text-anchor="middle">${n}</text>`).join('')+
  `<polygon fill="#9dcabd" opacity=".55" points="${coords(points,2)} ${coords(points.slice().reverse(),-2)}"/>
  <polyline points="${coords(points,0)}" fill="none" stroke="#056456" stroke-width="3"/><circle cx="${x(p)}" cy="${y(p.difference)}" r="5" fill="#a3402a"/>`
  $('#n').textContent=p.n
- $('#decision').innerHTML='平均分差 <b>'+val(p.difference)+'</b>，标准误 '+p.se.toFixed(3)+'。按中盘规则，'+(p.switch?'改出后一手。':'保留原选择。')+'<br>另抽 768 次的平均分差为 '+val(c.mean)+'。实际发到的牌上，两条路都由原版网络接手，得分分别为 '+c.scores.join('、')+'。'
+ $('#runs').setAttribute('aria-valuetext',p.n+' 次')
+ $('#decision').innerHTML='平均分差 <b>'+val(p.difference)+'</b>，标准误 '+p.se.toFixed(3)+'。按中盘规则，'+(p.switch?'改出后一手。':'保留原选择。')+'<br>另抽 768 次的平均分差为 '+val(c.mean)+'。'
 }
-const seats = {landlord:'地主', landlord_down:'地主下家', landlord_up:'地主上家'}
+function plays(history){
+ return '<ol>'+history.map(([seat,move]) =>
+   '<li><span>'+seats[seat]+'</span><span'+(move.length?'':' class="pass"')+'>'+pretty(move)+'</span></li>'
+ ).join('')+'</ol>'
+}
 function replay() {
  const c = samples.cases[$('#example').value]
  const actor = c.paths[0][0][0]
+ $('#publicPlay').innerHTML = '<p>底牌　'+pretty(c.bottom)+'</p>'+plays(c.before)+'<p>轮到你了。</p>'
  const hands = Object.entries(c.hands).map(([seat,hand]) =>
    '<div><b>'+seats[seat]+(seat===actor?'（你）':'')+'</b>　'+pretty(hand)+'</div>'
  ).join('')
  const branches = c.paths.map((history,index) => {
-   const rows = history.map(([seat,move]) =>
-     '<li><span>'+seats[seat]+'</span><span'+(move.length?'':' class="pass"')+'>'+pretty(move)+'</span></li>'
-   ).join('')
+   const rows = plays(history)
    const score = c.scores[index]
    return '<details class="branch"><summary>'+(index?'搜索选择':'原选择')+'　'+pretty(c.moves[index])+
-     '　'+(score>0?'+':'')+score+' 分</summary><ol>'+rows+'</ol></details>'
+     '　'+(score>0?'+':'')+score+' 分</summary>'+rows+'</details>'
  }).join('')
- $('#paths').innerHTML = hands+'<p class="note">只指定你的第一手，接下来三家都按原版网络出牌。分数从你这一方看。</p>'+branches
+ $('#paths').innerHTML = hands+'<p class="note">只指定你的第一手，接下来三家都按原版网络出牌。分数从你这一方看，包含之前炸弹的翻倍。</p>'+branches
 }
 $('#runs').oninput=chart
 $('#example').onchange=()=>{
  $('#actual').open = false
+ $('#before').open = false
  chart()
  replay()
 }
 chart()
 replay()
-section('vision','04　/　明牌与暗牌','回到 77K，先决定谁能看牌',`
+section('continuation','04　/　地主出了 A','换谁来打接下来的牌？',`
+  <p>你坐在地主下家，手里还有一张 2。用它管住 A，还是过？</p>
+  <div class="field"><label for="sampler">另外两家拿什么牌</label>
+    <select id="sampler"><option value="learned">按牌谱猜</option><option value="uniform">均匀分牌</option><option value="actual">翻开原来那副牌</option></select></div>
+  <div class="field"><label for="continuationModel">三家接下来怎么打</label>
+    <select id="continuationModel"><option value="hybrid">搜索里的快慢两套网络</option><option value="student">全程用小网络</option><option value="raw">全程用原版网络</option></select></div>
+  <output id="contrast"></output>
+  <div id="range"></div>
+  <div id="twos"></div>
+  <p class="note">分差按农民一方算。换出牌模型时，另外两家的牌保持不变。换分牌方法时，重新抽一批牌。</p>
+  <button id="openPaths">回看原版网络打的两条路线 ↑</button>`)
+function contrast(){
+ const sampler=$('#sampler').value
+ const policy=$('#continuationModel').value
+ const outcome=samples.sensitivity[sampler][policy]
+ const actual=sampler==='actual'
+ const delta=actual?outcome[1]-outcome[0]:outcome.mean
+ const uncertain=!actual && outcome.ci[0]<=0 && outcome.ci[1]>=0
+ const wording=uncertain?'还分不清哪手好':delta===0?'两种出法同分':delta>0?'过牌得分更高':'出 2 得分更高'
+ const diff=actual?'这副牌上，出 2 得 '+outcome[0]+' 分，过牌得 '+outcome[1]+' 分。':
+   '抽 '+outcome.n.toLocaleString('en-US')+' 次牌，过牌比出 2 平均'+(delta>0?'多得 ':'少得 ')+Math.abs(delta).toFixed(3)+' 分。'
+ $('#contrast').innerHTML=diff+'<b>'+wording+'</b>。'
+ if(actual){
+   $('#range').innerHTML=''
+   $('#twos').textContent='地主手里恰好有一对 2。'
+   return
+ }
+ const counts=samples.sensitivity[sampler].landlord_twos
+ const atLeastTwo=counts[2].n+counts[3].n
+ $('#twos').innerHTML=bar('地主至少两张 2',atLeastTwo/outcome.n)
+ const [lo,hi]=outcome.ci
+ const caption='过牌得分减去出 2 的得分，95% 区间为 '+val(lo)+' 到 '+val(hi)+'。'+
+    (lo<=0&&hi>=0?'这个差别可能只是抽牌的波动。':'')
+ const x=d=>50+d*200
+ $('#range').innerHTML='<div class="axis" aria-hidden="true"><i style="left:'+x(lo)+'%;width:'+(x(hi)-x(lo))+'%"></i><b style="left:'+x(delta)+'%"></b></div>'+
+   '<div class="ends" aria-hidden="true"><span>出 2 好</span><span>0</span><span>过牌好</span></div><p class="note">'+caption+'</p>'
+}
+$('#sampler').onchange=$('#continuationModel').onchange=contrast
+$('#openPaths').onclick=()=>{
+ $('#example').value='1'
+ $('#example').onchange()
+ $('#actual').open=true
+ $('#actual summary').focus()
+ $('#actual').scrollIntoView({block:'start'})
+}
+contrast()
+const tail=samples.tail
+function doubles(path){
+ const route=tail[path]
+ const bombs=route.bombs.map(a=>a.length===2?'王炸':'四个 '+label(a[0]))
+ return '<div class="route"><b>先出 '+pretty(route.action)+'</b><span>已翻倍，底分为 2</span>'+
+    bombs.map((b,i)=>'<span>'+b+' → '+2**(i+2)+'</span>').join('')+'</div>'
+}
+section('tail','05　/　一副高分牌','拿掉这副牌，平均分差还剩多少？',
+  '<div class="tally">'+doubles('learned')+doubles('learned_mean')+'</div>'+
+  '<p class="note">只列出这手之后的炸弹。两条路都是农民赢。把 64 和 8 的差计入总分，会怎样？</p>'+
+  '<label class="toggle"><input type="checkbox" id="includeBig" checked> 计入这副牌</label>'+
+  '<output id="tailResult"></output>'+
+  '<p class="note">这是检查结果对个别牌局有多敏感。正式统计包含所有符合条件的局面。</p>')
+function sensitivity(){
+ const all=$('#includeBig').checked
+ const n=tail.n-(all?0:1), d=tail.total-(all?0:tail.delta)
+ $('#tailResult').innerHTML='直接选模拟均分最高的出法，合计多得 '+d+' 分。除以 '+n.toLocaleString('en-US')+
+    ' 题，平均每题多得 <b>'+ (d/n).toFixed(3)+' 分</b>。'
+}
+$('#includeBig').onchange=sensitivity
+sensitivity()
+section('vision','06　/　明牌与暗牌','回到 77K，先决定谁能看牌',`
  <div class="choices"><button id="blind" aria-pressed="true">只能看自己的牌</button><button id="open" aria-pressed="false">看见全部手牌</button></div>
  <output id="view"></output><div class="note">两种情况沿用均匀发牌概率。这里比较的是在什么时刻获得信息。</div>`)
 function view(open){
@@ -119,7 +230,7 @@ addEventListener('scroll',progress,{passive:true})
 progress()
 const timings=[[0,.0423],[.25,.1202],[.5,.1313],[1,.1467],[2,.1537]]
 const xy=([t,y])=>[56+t*197,167-y*900]
-section('time','05　/　历史对照','把每一步都多算一会儿',
+section('time','07　/　历史对照','把每一步都多算一会儿',
  '<svg viewBox="0 0 486 210" role="img" aria-label="按真实时间间隔排列的净分曲线，数据见上表">'+
  [0,.05,.10,.15].map(v=>`<text x="0" y="${xy([0,v])[1]+4}">${v.toFixed(2)}</text><path d="M56 ${xy([0,v])[1]}H450" stroke="#bfcdc6"/>`).join('')+
  '<polyline fill="none" stroke="#056456" stroke-width="3" points="'+timings.map(xy).join(' ')+'"/>'+

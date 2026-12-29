@@ -52,10 +52,10 @@ page = f"""<!DOCTYPE html>
 <title>{html.escape(title)} · 斗地主实验笔记</title>
 <style>{asset("reading.css")}</style>
 <body id="top"><div id="progress"></div>
-<header><a href="#top">♠　斗地主实验笔记</a><a href="#contents">目录 ↓</a></header>
+<header><a href="#top">♠　斗地主实验笔记</a>
+<nav id="contents" aria-label="章节"><details><summary>目录</summary><div>{"".join(toc)}</div></details></nav></header>
 <main><div class="kicker">出牌 · 猜牌 · 复盘　 /　2026 年 12 月</div>
 <h1>{title}</h1>
-<nav id="contents" aria-label="章节"><details><summary>阅读目录</summary>{"".join(toc)}</details></nav>
 <article>{doc}</article>
 <footer><a href="#top">回到开头 ↑</a></footer></main>
 <script>const samples = {payload};\n{asset("read.js")}</script></body></html>"""

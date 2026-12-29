@@ -51,15 +51,47 @@ code{overflow-wrap:anywhere;font-size:.88em}
 #search svg text,#time svg text{font-size:16px}
 @media(max-width:560px){#search svg text,#time svg text{font-size:18px}}
 .lab p,.lab output{overflow-wrap:anywhere}
-@media(min-width:1050px){#contents{position:absolute;left:calc(50% + 410px);max-width:160px}#contents a{line-height:1.55;margin:12px 0}#contents details[open]{background:var(--paper)}}
-@media(min-width:1050px) and (max-width:1190px){#contents{position:static;max-width:none}}
-#paths{margin:12px 0;overflow-wrap:anywhere}
+#paths,#publicPlay{margin:12px 0;overflow-wrap:anywhere}
 .branch{border-top:1px solid var(--line);padding:8px 0}
 .branch summary{font-weight:600}
-.branch ol{margin:10px 0 0;padding:0;counter-reset:turn}
-.branch li{display:grid;grid-template-columns:2.5em 5em 1fr;padding:4px 6px;gap:4px}
-.branch li::before{counter-increment:turn;content:counter(turn);font-size:.9em;color:var(--muted)}
-.branch li:nth-child(odd){background:#fbfaf6}
-.branch li:first-child,.branch li:last-child{font-weight:600;color:var(--teal)}
+:is(.branch,#publicPlay) ol{margin:10px 0 0;padding:0;counter-reset:turn}
+:is(.branch,#publicPlay) li{display:grid;grid-template-columns:2.5em 5em 1fr;padding:4px 6px;gap:4px}
+:is(.branch,#publicPlay) li::before{counter-increment:turn;content:counter(turn);font-size:.9em;color:var(--muted)}
+:is(.branch,#publicPlay) li:nth-child(odd){background:#fbfaf6}
+:is(.branch,#publicPlay) li:first-child,:is(.branch,#publicPlay) li:last-child{font-weight:600;color:var(--teal)}
 .pass{color:var(--muted)}
 #actual summary{line-height:1.7;padding:8px 0}
+.field{display:grid;grid-template-columns:1fr minmax(0,55%);gap:12px;align-items:center;margin:10px 0}
+.field label{line-height:1.5}
+#contrast{border-top:1px solid var(--line);margin-top:17px;padding-top:14px}
+.axis{position:relative;height:1px;background:#97aca6;margin:30px 10px 12px}
+.axis::after{content:"";position:absolute;height:24px;left:50%;top:-12px;border-left:1px dashed var(--muted)}
+.axis i,.axis b{position:absolute;background:var(--teal);border-radius:8px}
+.axis i{height:7px;top:-3px}
+.axis b{height:14px;width:14px;top:-7px;margin-left:-7px;background:var(--red);outline:2px solid white;z-index:1}
+.ends{display:grid;grid-template-columns:1fr 1fr 1fr;font-size:14px;font-weight:600}
+.ends span:nth-child(2){text-align:center}
+.ends span:last-child{text-align:right}
+#actual{scroll-margin-top:20px}
+#before{margin:8px 0 16px}
+#twos .bar{grid-template-columns:8em 1fr 3.5em}
+@media(max-width:540px){.field{grid-template-columns:minmax(0,1fr);gap:5px}.field select{width:100%}}
+.tally{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.route{display:flex;flex-direction:column;gap:4px;text-align:center}
+.route span{background:white;color:var(--muted);font-size:14px;padding:5px 0;border-radius:4px}
+.route span:last-child{background:var(--teal);color:white;font-weight:700}
+.toggle{display:flex;align-items:center;gap:6px;cursor:pointer;min-height:44px;color:var(--teal);font-weight:600}
+.toggle input{accent-color:var(--teal);width:20px;height:20px}
+html{scroll-padding-top:68px}
+#progress{z-index:5}
+header{position:sticky;top:0;z-index:3;background:var(--paper);padding-block:9px}
+#contents{position:relative;margin:0}
+#contents summary{padding:5px;font-weight:600}
+#contents div{position:absolute;right:0;top:calc(100% + 9px);width:min(360px,90vw);max-height:75vh;overflow:auto;background:var(--paper);padding:8px 16px 14px;box-shadow:0 10px 26px #243e3530;border:1px solid var(--line);border-radius:3px}
+#contents a{display:grid;grid-template-columns:38px 1fr;gap:2px;line-height:1.55;font-weight:450;padding:10px 0;border-bottom:1px solid var(--line)}
+#contents a:last-child{border:0}
+#contents a:hover,#contents a[aria-current]{font-weight:750;text-decoration:underline}
+.scrollHint{font-size:13px;color:var(--teal);text-align:right;margin:1em 0 -1.5em}
+@media(max-width:640px){td,th{min-width:4.6em;padding:9px 5px}td[style*="right"]{white-space:nowrap;min-width:0}td:first-child{min-width:5.4em}}
+@media(max-width:360px){table{font-size:13px}td,th{min-width:4em;padding:8px 4px}}
+@media print{.scrollHint{display:none}h2,h3{break-after:avoid}p{widows:2;orphans:2}}
