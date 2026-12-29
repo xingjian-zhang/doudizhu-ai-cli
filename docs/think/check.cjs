@@ -13,7 +13,7 @@ const path=require('node:path')
  const url=pathToFileURL(path.join(__dirname,'index.html')).href
  await page.goto(url)
  assert.deepEqual(errors,[])
- assert.equal(await page.locator('.lab:visible').count(),7)
+ assert.equal(await page.locator('.lab:visible').count(),8)
  for(const width of [1280,390,320]){
    await page.setViewportSize({width,height:820})
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
@@ -34,6 +34,27 @@ const path=require('node:path')
    for(const [v,str] of [[60,'对 7 更'],[150,'胜算相同'],[240,'单张更']]){
      await page.locator('#chance').fill(String(v))
      assert.ok((await page.textContent('#odds')).includes(str))
+   }
+   const notes=page.locator('article > details')
+   assert.equal(await notes.count(),6)
+   for(const note of await notes.all()){
+     await note.locator('summary').click()
+     assert.ok(await note.locator('p').first().isVisible())
+     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
+     await note.locator('summary').click()
+   }
+   for(const [i,totals] of [[[29,15],[55,39]],[[33,36],[38,45]],[[51,57],[87,79]]].entries()){
+     await page.selectOption('#versions',{index:i})
+     for(const [j,suite] of ['dev100','test200'].entries()){
+       await page.click('[data-suite="'+suite+'"]')
+       const numbers=await page.locator('.ledgerScore strong').allTextContents()
+       assert.deepEqual(numbers.map(Number),totals[j])
+       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
+       if(i===0&&j===0){
+         assert.equal((await page.locator('.version span').allTextContents()).filter(x=>x.includes('102 胜')).length,2)
+         if(process.env.SNAPSHOTS) await page.locator('#ledger').screenshot({path:path.join(process.env.SNAPSHOTS,'ledger-'+width+'.png')})
+       }
+     }
    }
    await page.locator('#turn').fill('0')
    await page.click('#reveal')
@@ -101,6 +122,7 @@ const path=require('node:path')
    await page.locator('#includeBig').check()
    assert.match(await page.textContent('#tailResult'),/0\.036/)
    assert.match(await page.textContent('.tally'),/四个 Q → 64/)
+   assert.match(await page.textContent('.tally'),/7\.75[\s\S]*8\.42/)
    await page.click('#open')
    assert.match(await page.textContent('#view'),/100.0%/)
    await page.click('#blind')
@@ -114,7 +136,9 @@ const path=require('node:path')
  assert.deepEqual(errors,[])
  const staticPage=await browser.newPage({javaScriptEnabled:false})
  await staticPage.goto(url)
- assert.ok(await staticPage.locator("article table").count()>=7)
+ assert.equal(await staticPage.locator("article table").count(),9)
+ await staticPage.locator("article > details summary").first().click()
+ assert.ok(await staticPage.locator("article > details p").first().isVisible())
  assert.ok((await staticPage.locator("article").innerText()).includes("数据与复现"))
  assert.equal(await staticPage.locator(".lab:visible").count(),0)
  console.log("No-script OK")

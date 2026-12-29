@@ -45,10 +45,10 @@ function section(id,tag,title,body){
  element.innerHTML='<div class="tag">'+tag+'</div><h3>'+title+'</h3>'+body
  element.hidden=false
 }
-section('hand','01　/　试着出牌','轮到你先出',`
+section('hand','试着出牌','轮到你先出',`
   你　${cards([7,7,13])}　→　地主　${cards(['?','?'])}　→　搭档　${cards(['?'])}
   <div class="choices"><button data-play="pair">出对 7</button><button data-play="K">出 K</button><button data-play="7">拆一张 7</button></div>
-  <output id="answer">选一手牌，再看看两种分配下会发生什么。</output>
+  <output id="answer">选一手牌，看看地主拿两张 8 或一张 8 和一张 A 时的结果。</output>
   <label for="chance">你估计搭档手里是 A 的概率</label>
   <input id="chance" type="range" min="0" max="300" value="100">
   <div id="odds"></div>`)
@@ -64,8 +64,44 @@ document.querySelectorAll('[data-play]').forEach(b=>b.onclick=()=>{
  const pair=b.dataset.play==='pair'
  $('#answer').innerHTML='地主拿 88，搭档拿 A。<b>'+(pair?'地主出完，你输。':b.dataset.play==='K'?'地主过，搭档出 A，你赢。':'地主即便拆 8，搭档也能用 A 走完。')+'</b><br>地主拿 8A，搭档拿 8。<b>'+(pair?'都接不了，你出 K 走完。':'地主出 A 再出 8，你输。')+'</b>'
 })
+// The same versions on two sets of deals, always against the original ResNet.
+section('ledger','实验记录','两版程序的成绩单',`
+ <label for="versions">比较哪两版</label>
+ <select id="versions">
+   <option value="v1.0 v1.1-ar">初次尝试自回归</option>
+   <option value="v2.1-dp v2.1">换了训练数据后再试</option>
+   <option value="v2.7 v2.9">后期两个搜索版本</option>
+ </select>
+ <div class="choices" role="group" aria-label="切换对局">
+   <button data-suite="dev100" aria-pressed="true">开发牌 100 副</button>
+   <button data-suite="test200" aria-pressed="false">测试牌 200 副</button>
+ </div>
+ <div id="resultCards" aria-live="polite"></div>
+ <p class="note">每副换边打两局，对手固定为原版 ResNet。长条表示每局净分，标尺相同。两批牌都反复用过，分数接近时，换一批牌名次就可能变。</p>`)
+const suiteButtons=[...document.querySelectorAll('[data-suite]')]
+function showLedger(){
+ const suite=suiteButtons.find(b=>b.getAttribute('aria-pressed')==='true').dataset.suite
+ const versions=$('#versions').value.split(' ')
+ const rows=versions.map(v=>samples.ledger[v][suite])
+ const ledgerCard=(row,i)=>{
+   const total=Math.round(row.score*row.games)
+   return `<div class="experiment"><div class="version"><b>${versions[i]}</b><span>${row.wins} 胜 · ${row.games-row.wins} 负</span></div>
+    <div class="ledgerScore"><span>共赢 <strong>${total}</strong> 分</span><span>每局 +${row.score.toFixed(4)}</span></div>
+    <div class="track"><div class="fill" style="width:${row.score/.30*100}%"></div></div>
+    <div class="ledgerError">每局净分的标准误　${row.se.toFixed(4)}</div></div>`
+ }
+ const delta=Math.round((rows[1].score-rows[0].score)*rows[0].games)
+ $('#resultCards').innerHTML=rows.map(ledgerCard).join('')+
+   '<p>'+versions[1]+' 比 '+versions[0]+(delta>0?' 多赢了 ':' 少赢了 ')+Math.abs(delta)+' 分。</p>'
+}
+suiteButtons.forEach(button=>button.onclick=()=>{
+ suiteButtons.forEach(b=>b.setAttribute('aria-pressed',String(b===button)))
+ showLedger()
+})
+$('#versions').onchange=showLedger
+showLedger()
 const frames=samples.frames
-section('belief','02　/　对局回放','坐在地主的位置，猜下家有什么',`
+section('belief','对局回放','坐在地主的位置，猜下家有什么',`
   <p class="note">每次停在地主出牌前。只用当时可见的记录，分别分牌 128 次。</p>
   <div id="history"></div>
   <details><summary>看自己的牌</summary><p id="self"></p></details>
@@ -93,7 +129,7 @@ $('#reveal').onclick=function(){
  frame()
 }
 frame()
-section('search','03　/　两种出法重算一次','多模拟几次，还愿意换吗？',`
+section('search','两种出法重算一次','多算一秒，换了哪手牌',`
  <select aria-label="选择复盘案例" id="example"></select>
  <p id="situation"></p>
  <details id="before"><summary>看底牌和此前的出牌顺序</summary><div id="publicPlay"></div></details>
@@ -101,7 +137,7 @@ section('search','03　/　两种出法重算一次','多模拟几次，还愿�
  <label for="runs">模拟次数　<b id="n"></b></label><input id="runs" type="range" min="0" max="23" value="5">
  <output id="decision"></output>
  <details id="actual"><summary>翻开这局的牌，看两条路怎么走</summary><div id="paths"></div></details>
- <p class="note">绿线为新出法减原出法，阴影为上下两个标准误。每 8 次记录一次。分差不计先前炸弹的翻倍。这里只重算两种出法，不限时，也不中途淘汰。</p>`)
+ <p class="note">绿线表示改选后平均多得几分，阴影是上下两个标准误。每 8 次记录一次。分差不计先前炸弹的翻倍。这里只重算两种出法，不限时，也不中途淘汰。</p>`)
 $('#example').innerHTML=samples.cases.map((c,i)=>'<option value="'+i+'">'+c.title+'</option>').join('')
 const seats = {landlord:'地主', landlord_down:'地主下家', landlord_up:'地主上家'}
 function chart(){
@@ -116,7 +152,7 @@ function chart(){
  <polyline points="${coords(points,0)}" fill="none" stroke="#056456" stroke-width="3"/><circle cx="${x(p)}" cy="${y(p.difference)}" r="5" fill="#a3402a"/>`
  $('#n').textContent=p.n
  $('#runs').setAttribute('aria-valuetext',p.n+' 次')
- $('#decision').innerHTML='平均分差 <b>'+val(p.difference)+'</b>，标准误 '+p.se.toFixed(3)+'。按中盘规则，'+(p.switch?'改出后一手。':'保留原选择。')+'<br>另抽 768 次的平均分差为 '+val(c.mean)+'。'
+ $('#decision').innerHTML='平均分差 <b>'+val(p.difference)+'</b>，标准误 '+p.se.toFixed(3)+'。按中盘规则，'+(p.switch?'改出「'+pretty(c.moves[1])+'」。':'仍选「'+pretty(c.moves[0])+'」。')+'<br>另抽 768 次的平均分差为 '+val(c.mean)+'。'
 }
 function plays(history){
  return '<ol>'+history.map(([seat,move]) =>
@@ -136,7 +172,7 @@ function replay() {
    return '<details class="branch"><summary>'+(index?'搜索选择':'原选择')+'　'+pretty(c.moves[index])+
      '　'+(score>0?'+':'')+score+' 分</summary>'+rows+'</details>'
  }).join('')
- $('#paths').innerHTML = hands+'<p class="note">只指定你的第一手，接下来三家都按原版网络出牌。分数从你这一方看，包含之前炸弹的翻倍。</p>'+branches
+ $('#paths').innerHTML = hands+'<p class="note">只指定你的第一手，接下来三家交给原版网络。得分算在你这一方，计入此前炸弹的翻倍。</p>'+branches
 }
 $('#runs').oninput=chart
 $('#example').onchange=()=>{
@@ -147,7 +183,7 @@ $('#example').onchange=()=>{
 }
 chart()
 replay()
-section('continuation','04　/　地主出了 A','换谁来打接下来的牌？',`
+section('continuation','地主出了 A','先选分牌办法，再换陪练',`
   <p>你坐在地主下家，手里还有一张 2。用它管住 A，还是过？</p>
   <div class="field"><label for="sampler">另外两家拿什么牌</label>
     <select id="sampler"><option value="learned">按牌谱猜</option><option value="uniform">均匀分牌</option><option value="actual">翻开原来那副牌</option></select></div>
@@ -157,7 +193,7 @@ section('continuation','04　/　地主出了 A','换谁来打接下来的牌？
   <div id="range"></div>
   <div id="twos"></div>
   <p class="note">分差按农民一方算。换出牌模型时，另外两家的牌保持不变。换分牌方法时，重新抽一批牌。</p>
-  <button id="openPaths">回看原版网络打的两条路线 ↑</button>`)
+  <button id="openPaths">回看原版网络打的两条路线</button>`)
 function contrast(){
  const sampler=$('#sampler').value
  const policy=$('#continuationModel').value
@@ -197,15 +233,15 @@ const tail=samples.tail
 function doubles(path){
  const route=tail[path]
  const bombs=route.bombs.map(a=>a.length===2?'王炸':'四个 '+label(a[0]))
- return '<div class="route"><b>先出 '+pretty(route.action)+'</b><span>已翻倍，底分为 2</span>'+
+ return '<div class="route"><b>先出 '+pretty(route.action)+'</b><small>估计 '+route.simulated.toFixed(2)+' 分</small><span>已经炸过一次，计 2 分</span>'+
     bombs.map((b,i)=>'<span>'+b+' → '+2**(i+2)+'</span>').join('')+'</div>'
 }
-section('tail','05　/　一副高分牌','拿掉这副牌，平均分差还剩多少？',
+section('tail','一副高分牌','一副牌对平均分的影响',
   '<div class="tally">'+doubles('learned')+doubles('learned_mean')+'</div>'+
   '<p class="note">只列出这手之后的炸弹。两条路都是农民赢。把 64 和 8 的差计入总分，会怎样？</p>'+
   '<label class="toggle"><input type="checkbox" id="includeBig" checked> 计入这副牌</label>'+
   '<output id="tailResult"></output>'+
-  '<p class="note">这是检查结果对个别牌局有多敏感。正式统计包含所有符合条件的局面。</p>')
+  '<p class="note">正式结果计入这副牌。去掉勾选，可以看其余 1,857 题合起来差几分。</p>')
 function sensitivity(){
  const all=$('#includeBig').checked
  const n=tail.n-(all?0:1), d=tail.total-(all?0:tail.delta)
@@ -214,7 +250,7 @@ function sensitivity(){
 }
 $('#includeBig').onchange=sensitivity
 sensitivity()
-section('vision','06　/　明牌与暗牌','回到 77K，先决定谁能看牌',`
+section('vision','明牌与暗牌','回到 77K，先决定谁能看牌',`
  <div class="choices"><button id="blind" aria-pressed="true">只能看自己的牌</button><button id="open" aria-pressed="false">看见全部手牌</button></div>
  <output id="view"></output><div class="note">两种情况沿用均匀发牌概率。这里比较的是在什么时刻获得信息。</div>`)
 function view(open){
@@ -230,7 +266,7 @@ addEventListener('scroll',progress,{passive:true})
 progress()
 const timings=[[0,.0423],[.25,.1202],[.5,.1313],[1,.1467],[2,.1537]]
 const xy=([t,y])=>[56+t*197,167-y*900]
-section('time','07　/　历史对照','把每一步都多算一会儿',
+section('time','历史对照','从直接出牌到等两秒',
  '<svg viewBox="0 0 486 210" role="img" aria-label="按真实时间间隔排列的净分曲线，数据见上表">'+
  [0,.05,.10,.15].map(v=>`<text x="0" y="${xy([0,v])[1]+4}">${v.toFixed(2)}</text><path d="M56 ${xy([0,v])[1]}H450" stroke="#bfcdc6"/>`).join('')+
  '<polyline fill="none" stroke="#056456" stroke-width="3" points="'+timings.map(xy).join(' ')+'"/>'+

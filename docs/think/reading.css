@@ -7,11 +7,11 @@ header{max-width:1140px;margin:auto;padding:18px 5%;border-bottom:1px solid var(
 header a{text-decoration:none;font-weight:650}
 #progress{width:0;height:3px;position:fixed;z-index:2;top:0;background:var(--teal)}
 a{color:var(--teal);text-underline-offset:4px}
-.kicker,h2 span,.tag,small{font:600 13px/1.6 var(--sans);letter-spacing:.09em;color:var(--teal)}
+.kicker,.tag,small{font:600 13px/1.6 var(--sans);letter-spacing:.09em;color:var(--teal)}
 h1,h2{font-family:"Songti SC","Noto Serif CJK SC","Source Han Serif SC",serif;line-height:1.42;text-wrap:balance}
 h1{font-size:clamp(34px,5vw,54px);letter-spacing:-.035em;margin:15px 0 29px}
 h2{font-size:1.82em;margin:2.35em 0 .7em;border-top:1px solid var(--line);padding-top:22px;scroll-margin:12px}
-h2 span{display:block;margin-bottom:12px}
+
 h3{margin:2em 0 .55em;font-size:1.22em;line-height:1.6}
 p{margin:1.12em 0}
 strong{color:#094e45}
@@ -95,3 +95,29 @@ header{position:sticky;top:0;z-index:3;background:var(--paper);padding-block:9px
 @media(max-width:640px){td,th{min-width:4.6em;padding:9px 5px}td[style*="right"]{white-space:nowrap;min-width:0}td:first-child{min-width:5.4em}}
 @media(max-width:360px){table{font-size:13px}td,th{min-width:4em;padding:8px 4px}}
 @media print{.scrollHint{display:none}h2,h3{break-after:avoid}p{widows:2;orphans:2}}
+
+article > details{margin:1.6em 0;border-block:1px solid var(--line);font-size:.94em}
+article > details > summary{padding:12px 0;font-weight:600;line-height:1.6}
+article > details[open] > summary{border-bottom:1px dotted var(--line)}
+article > details[open]{padding-bottom:.42em}
+article > details > p{margin-block:.85em}
+article h3 + p{margin-top:.45em}
+#ledger select{margin:4px 0 6px;display:block;width:100%}
+#ledger .choices button{flex:1 1 auto;padding:7px 8px}
+.experiment{background:var(--paper);margin:10px 0;padding:13px 18px;border:1px solid var(--line);border-radius:5px}
+.version,.ledgerScore{display:flex;justify-content:space-between;align-items:baseline;gap:2px 10px;flex-wrap:wrap}
+.version b{font-family:ui-monospace,monospace}
+.ledgerScore strong{font-size:1.75em;line-height:1.5}
+.ledgerScore span:nth-child(2),.version span{font-size:.92em}
+.experiment .track{height:6px;margin:8px 0}
+.experiment:first-child .fill{background:#a3402a}
+.ledgerError{font-size:.85em;color:var(--muted)}
+.route small{letter-spacing:0;margin:0}
+@media(max-width:540px){.experiment{padding:10px 11px}#ledger .choices{gap:6px}
+ #ledger .choices button{padding:7px 5px;font-size:.94em}
+ .lab summary{padding-block:5px}
+ article > details{font-size:1em}}
+@media print{#versions,#ledger label{display:none}}
+
+select{appearance:none;padding-right:2em;background-image:linear-gradient(45deg,transparent 50%,var(--teal) 50%),linear-gradient(135deg,var(--teal) 50%,transparent 50%);background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+@media(max-width:560px){select{font-size:16px;padding-left:10px}#versions{font-size:15px}}
