@@ -29,3 +29,31 @@ def test_mixture():
             assert Counter(sum(w.values(), [])) == Counter(sum(game.hands.values(), []))
             assert {p: len(h) for p, h in w.items()} == state.cards_left
             assert Counter(info["locked_landlord_cards"]) <= Counter(w["landlord"])
+
+
+def test_confirmation_pairs_and_cost_order():
+    from research import report_confirm as check
+
+    deals = list(check.sample(123, 2))
+    tasks = list(check.jobs(deals))
+    assert [(t["idx"], t["alpha"]) for t in tasks] == [
+        (0, 0),
+        (0, 0.05),
+        (1, 0.05),
+        (1, 0),
+    ]
+    assert all(t["budget_sec"] == 0.25 and t["opp_agent"] == "resnet" for t in tasks)
+    rows = {(0, "0"): dict(landlord=dict(unit_score=1), peasants=dict(unit_score=-1))}
+    import pytest
+
+    with pytest.raises(ValueError):
+        check.summarize(rows, 2)
+    rows.update(
+        {
+            (0, "0.05"): dict(landlord=dict(unit_score=1), peasants=dict(unit_score=1)),
+            (1, "0"): rows[0, "0"],
+            (1, "0.05"): rows[0, "0"],
+        }
+    )
+    result = check.summarize(rows, 2)
+    assert result["mean"] == 0.5 and result["se"] == pytest.approx(0.5)
