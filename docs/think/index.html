@@ -1,0 +1,1060 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="几毫秒就能出牌的网络，再多想一秒能强多少？用配对实验拆开猜牌、模拟和明牌求解的作用。">
+<title>给斗地主 AI 多一秒 · 实验笔记</title>
+<style>*{box-sizing:border-box}
+:root{--paper:#fbfaf6;--ink:#202b2b;--teal:#056456;--red:#a3402a;--muted:#516364;--line:#ccd6cf;--sans:system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+body{margin:0;color:var(--ink);background:var(--paper);font:18px/1.98 var(--sans);text-wrap:pretty}
+main{width:min(740px,90%);margin:auto;padding:66px 0}
+header,footer,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{max-width:1140px;margin:auto;padding:18px 5%;border-bottom:1px solid var(--line);font-size:15px}
+header a{text-decoration:none;font-weight:650}
+#progress{width:0;height:3px;position:fixed;z-index:2;top:0;background:var(--teal)}
+a{color:var(--teal);text-underline-offset:4px}
+.kicker,.tag,small{font:600 13px/1.6 var(--sans);letter-spacing:.09em;color:var(--teal)}
+h1,h2{font-family:"Songti SC","Noto Serif CJK SC","Source Han Serif SC",serif;line-height:1.42;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,54px);letter-spacing:-.035em;margin:15px 0 29px}
+h2{font-size:1.82em;margin:2.35em 0 .7em;border-top:1px solid var(--line);padding-top:22px;scroll-margin:12px}
+
+h3{margin:2em 0 .55em;font-size:1.22em;line-height:1.6}
+p{margin:1.12em 0}
+strong{color:#094e45}
+nav{font-size:15px;margin-bottom:32px}
+nav a{display:block;text-decoration:none;padding:4px 0}small{margin-right:16px}
+summary{cursor:pointer;color:var(--teal)}
+.scroll{overflow:auto;margin:1.7em 0}
+table{width:100%;font:15px/1.65 var(--sans);font-variant-numeric:tabular-nums;border-collapse:collapse;text-align:left}
+td,th{padding:10px 12px;border-bottom:1px solid var(--line);min-width:6em}
+th{color:var(--teal);background:#eaf0e9}
+tr:hover td{background:#eff2ee}
+blockquote{border-left:3px solid var(--teal);margin:1.5em 0;padding-left:1em;color:var(--muted)}
+hr{margin-top:3em;border:none}
+footer{padding-top:30px}
+.lab{background:#eff3ec;border-top:3px solid var(--teal);padding:24px 26px;margin:2em 0;font:16px/1.75 var(--sans);font-variant-numeric:tabular-nums}
+.lab h3{margin:.4em 0 .85em;font-size:1.32em}
+.lab p{margin:12px 0}
+.lab .note{color:var(--muted);font-size:14px}
+button,select{color:var(--teal);cursor:pointer;border:1px solid #95afa6;background:#fff;border-radius:6px;font:inherit;font-weight:600;padding:7px 15px;min-height:44px;max-width:100%}
+button:hover,button[aria-pressed=true]{color:white;background:var(--teal)}
+:focus-visible{outline:3px solid #b95118;outline-offset:3px}
+.cards{display:inline-flex;flex-wrap:wrap;vertical-align:middle;padding:4px 0 8px;margin-right:6px}
+.card{background:#fff;padding:2px 6px;min-width:30px;text-align:center;border-radius:4px;box-shadow:0 2px 0 #c7cfc6;border:1px solid #ccd6cf;font:bold 19px/34px Georgia,serif}
+.choices{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+input[type=range]{width:100%;height:28px;accent-color:var(--teal);cursor:pointer}
+output{display:block;margin:10px 0}
+.bar{display:grid;align-items:center;gap:10px;grid-template-columns:5.5em 1fr 4em;font-size:14px;min-height:26px}
+.track{background:#d8e2d9;height:10px}
+.fill{background:var(--teal);height:100%}
+.alt{background:var(--red)}
+svg{display:block;width:100%;font:14px var(--sans);overflow:visible}
+svg text{fill:var(--muted)}
+.lab b{color:var(--teal)}
+code{overflow-wrap:anywhere;font-size:.88em}
+@media(max-width:560px){body{font-size:16px;line-height:1.94}main{padding-top:38px;width:89%}h2{font-size:1.56em}.lab{padding:16px 14px;font-size:15px}button{padding:6px 10px}table{font-size:14px}td,th{padding:9px 7px;min-width:5.4em}.card{min-width:25px;font-size:16px;line-height:29px;padding:1px 4px}}
+@media print{#progress,nav,header,button,input{display:none}.scroll{overflow:visible}body{font-size:11pt;background:white}main{width:100%}table{font-size:10pt}.lab,tr{break-inside:avoid}}
+#search svg text,#time svg text{font-size:16px}
+@media(max-width:560px){#search svg text,#time svg text{font-size:18px}}
+.lab p,.lab output{overflow-wrap:anywhere}
+#paths,#publicPlay{margin:12px 0;overflow-wrap:anywhere}
+.branch{border-top:1px solid var(--line);padding:8px 0}
+.branch summary{font-weight:600}
+:is(.branch,#publicPlay) ol{margin:10px 0 0;padding:0;counter-reset:turn}
+:is(.branch,#publicPlay) li{display:grid;grid-template-columns:2.5em 5em 1fr;padding:4px 6px;gap:4px}
+:is(.branch,#publicPlay) li::before{counter-increment:turn;content:counter(turn);font-size:.9em;color:var(--muted)}
+:is(.branch,#publicPlay) li:nth-child(odd){background:#fbfaf6}
+:is(.branch,#publicPlay) li:first-child,:is(.branch,#publicPlay) li:last-child{font-weight:600;color:var(--teal)}
+.pass{color:var(--muted)}
+#actual summary{line-height:1.7;padding:8px 0}
+.field{display:grid;grid-template-columns:1fr minmax(0,55%);gap:12px;align-items:center;margin:10px 0}
+.field label{line-height:1.5}
+#contrast{border-top:1px solid var(--line);margin-top:17px;padding-top:14px}
+.axis{position:relative;height:1px;background:#97aca6;margin:30px 10px 12px}
+.axis::after{content:"";position:absolute;height:24px;left:50%;top:-12px;border-left:1px dashed var(--muted)}
+.axis i,.axis b{position:absolute;background:var(--teal);border-radius:8px}
+.axis i{height:7px;top:-3px}
+.axis b{height:14px;width:14px;top:-7px;margin-left:-7px;background:var(--red);outline:2px solid white;z-index:1}
+.ends{display:grid;grid-template-columns:1fr 1fr 1fr;font-size:14px;font-weight:600}
+.ends span:nth-child(2){text-align:center}
+.ends span:last-child{text-align:right}
+#actual{scroll-margin-top:20px}
+#before{margin:8px 0 16px}
+#twos .bar{grid-template-columns:8em 1fr 3.5em}
+@media(max-width:540px){.field{grid-template-columns:minmax(0,1fr);gap:5px}.field select{width:100%}}
+.tally{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.route{display:flex;flex-direction:column;gap:4px;text-align:center}
+.route span{background:white;color:var(--muted);font-size:14px;padding:5px 0;border-radius:4px}
+.route span:last-child{background:var(--teal);color:white;font-weight:700}
+.toggle{display:flex;align-items:center;gap:6px;cursor:pointer;min-height:44px;color:var(--teal);font-weight:600}
+.toggle input{accent-color:var(--teal);width:20px;height:20px}
+html{scroll-padding-top:68px}
+#progress{z-index:5}
+header{position:sticky;top:0;z-index:3;background:var(--paper);padding-block:9px}
+#contents{position:relative;margin:0}
+#contents summary{padding:5px;font-weight:600}
+#contents div{position:absolute;right:0;top:calc(100% + 9px);width:min(360px,90vw);max-height:75vh;overflow:auto;background:var(--paper);padding:8px 16px 14px;box-shadow:0 10px 26px #243e3530;border:1px solid var(--line);border-radius:3px}
+#contents a{display:grid;grid-template-columns:38px 1fr;gap:2px;line-height:1.55;font-weight:450;padding:10px 0;border-bottom:1px solid var(--line)}
+#contents a:last-child{border:0}
+#contents a:hover,#contents a[aria-current]{font-weight:750;text-decoration:underline}
+.scrollHint{font-size:13px;color:var(--teal);text-align:right;margin:1em 0 -1.5em}
+@media(max-width:640px){td,th{min-width:4.6em;padding:9px 5px}td[style*="right"]{white-space:nowrap;min-width:0}td:first-child{min-width:5.4em}}
+@media(max-width:360px){table{font-size:13px}td,th{min-width:4em;padding:8px 4px}}
+@media print{.scrollHint{display:none}h2,h3{break-after:avoid}p{widows:2;orphans:2}}
+
+article > details{margin:1.6em 0;border-block:1px solid var(--line);font-size:.94em}
+article > details > summary{padding:12px 0;font-weight:600;line-height:1.6}
+article > details[open] > summary{border-bottom:1px dotted var(--line)}
+article > details[open]{padding-bottom:.42em}
+article > details > p{margin-block:.85em}
+article h3 + p{margin-top:.45em}
+#ledger select{margin:4px 0 6px;display:block;width:100%}
+#ledger .choices button{flex:1 1 auto;padding:7px 8px}
+.experiment{background:var(--paper);margin:10px 0;padding:13px 18px;border:1px solid var(--line);border-radius:5px}
+.version,.ledgerScore{display:flex;justify-content:space-between;align-items:baseline;gap:2px 10px;flex-wrap:wrap}
+.version b{font-family:ui-monospace,monospace}
+.ledgerScore strong{font-size:1.75em;line-height:1.5}
+.ledgerScore span:nth-child(2),.version span{font-size:.92em}
+.experiment .track{height:6px;margin:8px 0}
+.experiment:first-child .fill{background:#a3402a}
+.ledgerError{font-size:.85em;color:var(--muted)}
+.route small{letter-spacing:0;margin:0}
+@media(max-width:540px){.experiment{padding:10px 11px}#ledger .choices{gap:6px}
+ #ledger .choices button{padding:7px 5px;font-size:.94em}
+ .lab summary{padding-block:5px}
+ article > details{font-size:1em}}
+@media print{#versions,#ledger label{display:none}}
+
+select{appearance:none;padding-right:2em;background-image:linear-gradient(45deg,transparent 50%,var(--teal) 50%),linear-gradient(135deg,var(--teal) 50%,transparent 50%);background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+@media(max-width:560px){select{font-size:16px;padding-left:10px}#versions{font-size:15px}}
+
+article>p:has(>em:only-child){color:var(--muted);font-size:.83em;margin:1.5em 0 0}
+article>p>em:only-child{font-style:normal}
+article>h2:first-of-type{margin-top:1.5em}
+article>p:first-child{font-size:1.08em}
+blockquote{padding-block:.5em;font:1.1em/1.8 Georgia,serif;overflow-wrap:anywhere}
+blockquote p{margin:0}
+#effects{background:none;padding:14px 6px 8px;border-bottom:1px solid var(--line)}
+#effects .row{gap:4px 12px;font-weight:600;line-height:1.5}
+.effect{margin:14px 0 20px}
+.estimate{position:relative;margin-top:4px;height:25px;background:linear-gradient(var(--line),var(--line)) center/100% 1px no-repeat}
+.estimate::before{content:"";border-left:1px dashed var(--ink);position:absolute;left:20%;top:-4px;bottom:-4px}
+.estimate i,.estimate em{background:var(--teal);display:block;position:absolute;top:50%;border-radius:6px;height:4px;transform:translateY(-50%)}
+.estimate em{border:2px solid var(--paper);height:16px;width:16px;border-radius:50%;margin-left:-8px}
+.bounds,.ticks,.plotLabels{font-size:14px;color:var(--muted)}
+.bounds{text-align:right}
+.ticks,.plotLabels{display:flex;justify-content:space-between}
+.ticks{border-top:1px solid var(--line);padding-top:5px;margin:0}
+.ticks{position:relative;height:28px}
+.ticks span{position:absolute;left:calc(var(--tick)*20%);transform:translateX(-50%);white-space:nowrap}
+.ticks span:first-child{transform:none}
+.ticks span:last-child{transform:translateX(-100%)}
+.key{display:flex;gap:4px 20px;flex-wrap:wrap;font-size:15px}
+.key span::before{content:"";display:inline-block;width:22px;border-top:3px solid var(--teal);vertical-align:middle;margin-right:6px}
+.key span:last-child::before{border-color:var(--red);border-top-style:dashed}
+.plotWrap{margin:26px 10px 20px 46px}
+.plot{height:182px;position:relative}
+.plot>span{position:absolute;border-bottom:1px solid var(--line);width:100%;font-size:13px;line-height:1px;color:var(--muted);text-indent:-43px}
+.plot svg{height:100%;position:relative}
+.plotLabels{margin:10px 0 0;position:relative;height:24px}
+.plotLabels span{position:absolute;left:var(--mark);transform:translateX(-50%);white-space:nowrap}
+.plotLabels span:first-child{transform:translateX(-10px)}
+.plotLabels span:last-child{transform:translateX(calc(-100% + 10px))}
+#cross{position:absolute;top:0;bottom:0;border-left:1px dashed var(--muted)}
+#cross i{position:absolute;width:13px;height:13px;transform:translate(-55%,-50%);background:var(--teal);border-radius:50%;outline:2px solid white}
+#cross i:last-child{background:var(--red)}
+#winRates strong{color:var(--red)}
+.flow>div{display:grid;grid-template-columns:38px 1fr;align-items:center;gap:18px;padding:12px 0;border-top:1px solid #c7d6cc}
+.flow b{font:italic bold 25px/1.4 Georgia,serif;text-align:center}
+.tree{display:grid;grid-template-columns:1fr 1fr;gap:0 10px;margin:1em 0;text-align:center}
+.tree>span{grid-column:1/3;padding:8px 0;background:var(--teal);color:white}
+.tree>div::before{content:"";display:block;height:22px;background:linear-gradient(var(--teal),var(--teal)) center/1px 100% no-repeat}
+.tree>div>*{display:block;background:var(--paper);padding:6px 2px}
+.tree>div b{border-top:1px dashed var(--line)}
+.tiles{display:grid;grid-template-columns:repeat(18,minmax(0,1fr));gap:3px;margin:6px 0 18px}
+.tiles i{height:20px;border-radius:2px;background:var(--teal)}
+.tiles:nth-child(2) i{background:linear-gradient(to bottom,var(--teal) 65%,#b15634 65%)}
+.tiles:last-child i{background:#b15634;height:9px}
+@media(max-width:480px){
+ #effects .row{font-size:14px}
+ .bounds,.ticks{font-size:13px}
+ .plot{height:148px}
+ .key{font-size:14px;column-gap:14px}
+ .tree>div>span{font-size:14px}
+ .flow>div{grid-template-columns:25px 1fr;gap:10px}
+}
+article sub{font-size:.72em;line-height:0}
+article h2,article h3{word-break:normal;line-break:strict}
+@media(max-width:380px){
+ .lab h3{font-size:1.21em}
+ blockquote{font-size:1em}
+ #time svg text{font-size:21px}
+}
+</style>
+<body id="top"><div id="progress"></div>
+<header><a href="#top">实验笔记　/　推理与搜索</a>
+<nav id="contents" aria-label="章节"><details><summary>目录</summary><div><a href="#c1"><small>01</small>打了 400 局，亏了 2 分</a><a href="#c2"><small>02</small>什么时候多想反而有害</a><a href="#c3"><small>03</small>怎么知道它真学会了猜牌</a><a href="#c4"><small>04</small>同一手牌重算 4,096 次，答案还会变吗</a><a href="#c5"><small>05</small>只看改过主意的那 62 手，会漏掉什么</a><a href="#c6"><small>06</small>把残局算到最优，为什么没多赢多少</a><a href="#c7"><small>07</small>练了一亿局的网络，只在第一步用</a><a href="#c8"><small>08</small>下一秒花在哪儿</a><a href="#c9"><small>09</small>数据与复现</a></div></details></nav></header>
+<main><div class="kicker">2026 年 12 月　 /　不完全信息博弈</div>
+<h1>给斗地主 AI 多一秒</h1>
+<article><p>有一次和朋友出去旅行，晚上打斗地主输了。我们俩就琢磨，能不能弄个 AI 帮我们打？</p>
+<p>会打牌的 AI 很好找。我们挑了开源的 DouZero ResNet，把手牌和之前的出牌记录给它，几毫秒就知道它想出什么。</p>
+<p>人打牌，想一秒也不算慢。剩下的九百多毫秒，够电脑把几种出法各试上百遍。<strong>试过再出，能比第一眼选的好多少？</strong></p>
+<p><em>我们用编程 agent 写代码、跑对局，也让它根据结果自己试新的改法。</em></p>
+<h2 id="c1">打了 400 局，亏了 2 分</h2>
+<p>我们把原版网络留作对手。它给每种合法出法打个分，挑分数最高的出。我们这边每步最多想一秒。拿分数靠前的几手牌，分别试着往下打，一直打到有人赢。等时间快到了，再看值不值得换一手。这个过程就是我们做的搜索。</p>
+<p>试打有个麻烦。轮到下一个人，他手里有什么牌？</p>
+<p>最早留下记录的版本靠几条手写的规则来猜。比如有人放过了一张小牌，就把他手里有大牌的概率往下调。照着这些规则把没见过的牌分给另外两家，一副牌就凑齐了。</p>
+<p>跟原版打了 400 局，198 胜，202 负。斗地主的输赢有时会翻倍，平常赢一局记 1 分，翻两次就记 4 分，赢的次数少也有可能赚分。把分数加起来一看，亏了 2 分。</p>
+<p>后来我们专门练了一个网络来猜牌。写这篇文章时，又发了 2,000 副牌，想看看如今这套程序里，哪些改动最有用。对手还是原版，每种配置都拿同样的牌跟它打，打完换边再来一遍。</p>
+<p><strong>同样的一秒，光是把随机分牌换成按牌谱猜，每 100 局就多赚了约 13 分。</strong></p>
+<section class="lab" id="effects" hidden></section>
+<p>先让现在的出牌网络直接选，记下成绩。再给它一秒试打。只要两家的张数对得上，已经亮过的牌也没分错人，余下的牌就随机分。跟直接出牌相比，平均每局多得 0.012 分，这点差别可能只是运气。</p>
+<p>接着换上猜牌网络。它还看每个人之前出过什么牌，哪几轮选择了不出。每局又多得 0.133 分。最后，允许程序在残局把猜出来的牌摊开，尽量穷举到底，又多了 0.002 分。</p>
+<p>我们又让这两个版本直接交手，一个随机分牌，一个按牌谱猜。两边都能想一秒，都关掉了残局求解。另发 2,000 副牌，双方换边各打一次。读过牌谱的那边赢了 4,000 局中的 2,108 局，胜率 <strong>52.7%</strong>，每局净赚 <strong>0.119 分</strong>。</p>
+<details>
+<summary>六组对照、计分方法与误差范围</summary>
+<p>早期的 400 局用的是旧测试牌，平均每局 −0.005 分，标准误 0.034。下面六组共用另外 2,000 副新牌。每副打两局，一局新程序当地主，原版管两个农民，下一局双方交换角色，牌不动。每组 4,000 局，共 24,000 局。只考出牌，谁当地主、底牌是什么都事先定好了。</p>
+<p>表里按一个农民的底注计分，地主收付两份，除以二，农民取两人的平均。第一行只用明牌残局的计算结果微调过地主网络。第二行起，原来的首选和次选分数很接近时，会参考另一个网络的意见。第三到第五行只换分牌方法。最后一行同时打开两个明牌求解入口。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th>配置</th>
+<th style="text-align:right">每局净分</th>
+<th style="text-align:right">标准误</th>
+<th style="text-align:right">胜率</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>只微调地主网络</td>
+<td style="text-align:right">+0.01100</td>
+<td style="text-align:right">0.0086</td>
+<td style="text-align:right">49.75%</td>
+</tr>
+<tr>
+<td>再加第二个网络，不搜索</td>
+<td style="text-align:right">+0.01175</td>
+<td style="text-align:right">0.0133</td>
+<td style="text-align:right">50.02%</td>
+</tr>
+<tr>
+<td>搜索，均匀分牌</td>
+<td style="text-align:right">+0.02325</td>
+<td style="text-align:right">0.0164</td>
+<td style="text-align:right">50.32%</td>
+</tr>
+<tr>
+<td>搜索，按手写规则猜牌</td>
+<td style="text-align:right">+0.01575</td>
+<td style="text-align:right">0.0164</td>
+<td style="text-align:right">50.00%</td>
+</tr>
+<tr>
+<td>搜索，用神经网络猜牌</td>
+<td style="text-align:right">+0.15650</td>
+<td style="text-align:right">0.0156</td>
+<td style="text-align:right">53.85%</td>
+</tr>
+<tr>
+<td>再开启明牌求解</td>
+<td style="text-align:right">+0.15850</td>
+<td style="text-align:right">0.0151</td>
+<td style="text-align:right">53.37%</td>
+</tr>
+</tbody>
+</table></div>
+<p>一副牌先把同一版本换边前后的得分取平均，再跟另一个版本相减。对 2,000 个差值求平均，样本标准差除以 √2000 得到配对标准误。下文的 95% 区间用均值加减 1.96 个标准误估算，没有校正多次比较。</p>
+<p>完整程序比第二行多得 0.14675 分，区间为 +0.114 到 +0.179。第三行减第二行，区间为 −0.019 到 +0.042。第五行减第三行，+0.095 到 +0.172。最后两行相差 0.002 分，区间为 −0.019 到 +0.023。换个顺序添加模块，差值也可能变，不能据此给各模块分摊功劳。</p>
+<p>直接交手那一场，按每副牌两局的平均分算，95% 区间为 +0.090 到 +0.148。两边实际每步平均用时 638 和 636 毫秒，进入中盘模拟后平均试了 229 和 228 种分配。</p>
+</details>
+<h2 id="c2">什么时候多想反而有害</h2>
+<p>假设有两种走法。对手手里有一张关键牌，选甲就赢，选乙就输。没有那张牌，输赢正好倒过来。</p>
+<p>光数剩下的牌，算出来的概率是三分之一。但如果对手刚才的举动很反常呢？假设在所有出现过这种举动的牌局里，十次有八次，他手里真有那张牌。</p>
+<p>程序只数牌。每次模拟，它都以三分之一的概率把关键牌发给对手，试完选赢得多的走法。</p>
+<p>只试一次，还有三分之一的机会选甲。在这批局面里，平均胜率是 ⅓ × 80% + ⅔ × 20% = 40%。试到 99 次，几乎次次都会选乙，胜率反倒只剩约 20%。</p>
+<section class="lab" id="bias" hidden></section>
+<p>在程序自己发的牌里，乙确实好得多。多出来的 98 次模拟，帮它把这件事算准了。</p>
+<details>
+<summary>把这道题摆到牌桌上，试着出一次</summary>
+<p>轮到你先出，手里只剩 <strong>77K</strong>。你是农民，下一个出牌的是地主，他还剩两张。再往后是你的搭档，只剩一张。数一数打过的牌，外面是两张 8 和一张 A。</p>
+<p>你跟搭档谁先走完都算你们赢。跟单张要出更大的单张，跟对子要出更大的对子。要是两家都过，刚才出牌的人就能重新选牌型。</p>
+<section class="lab" id="hand" hidden></section>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th>地主</th>
+<th>搭档</th>
+<th>你先出对 7</th>
+<th>你先出 K</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>88</td>
+<td>A</td>
+<td>地主出对 8，走完</td>
+<td>地主过，搭档出 A，走完</td>
+</tr>
+<tr>
+<td>8A</td>
+<td>8</td>
+<td>两家都过，你再出 K，走完</td>
+<td>地主用 A 管住，再出最后一张 8</td>
+</tr>
+</tbody>
+</table></div>
+<p>拆开对 7 先出一张也行。地主拿 88，哪怕拆一张 8 来管，搭档也能用 A 走掉。地主拿 8A，就可以直接上 A。这里先出单 7 和先出 K 结果相同。</p>
+<p>假定地主开局亮过的三张底牌都已打掉，暂时不管出牌记录，把没见过的两张 8 和一张 A 扣在桌上，让搭档随便摸一张。他拿到 A 的概率是三分之一。这里把关键牌换成搭档手里的 A。甲是出单张，乙是出对 7。假如看过某种出牌记录后，搭档有 A 的概率其实是八成，仍按三分之一分牌就会得到下表。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th style="text-align:right">模拟次数</th>
+<th style="text-align:right">最后选择出单张的概率</th>
+<th style="text-align:right">放回这批残局的平均胜率</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:right">1</td>
+<td style="text-align:right">33.33%</td>
+<td style="text-align:right">40.00%</td>
+</tr>
+<tr>
+<td style="text-align:right">9</td>
+<td style="text-align:right">14.48%</td>
+<td style="text-align:right">28.69%</td>
+</tr>
+<tr>
+<td style="text-align:right">25</td>
+<td style="text-align:right">4.15%</td>
+<td style="text-align:right">22.49%</td>
+</tr>
+<tr>
+<td style="text-align:right">99</td>
+<td style="text-align:right">0.03%</td>
+<td style="text-align:right">20.02%</td>
+</tr>
+</tbody>
+</table></div>
+<p>九次里至少五次摸到 A，程序才会出单张。每次摸到的概率都是三分之一。把最后选单张的概率记作 q，右边一列就是 0.8q + 0.2(1 − q)。</p>
+</details>
+<p>真打起来，还要多猜一件事。就算猜中对方手里有那张牌，也还得猜他肯不肯出。</p>
+<p>把眼下能看到的一切记作 h。猜牌网络给出暗牌的概率分布 b(· | h)，从中抽一副牌 w。指定第一步走 a，再让三家照着策略 π 一直打到结束，记下得分 G。这样独立试 N 次，走法 a 的模拟均分就是</p>
+<blockquote>
+<p>Q̂(a | h) = [G(a, w₁, π) + … + G(a, w<sub>N</sub>, π)] / N</p>
+</blockquote>
+<section class="lab" id="flow" hidden></section>
+<p>一秒钟可以用来多抽几次，也可以花在 b 上，把牌分得更像真的，或者花在 π 上，让模拟时的每一步走得更好。固定 b 和 π，独立抽样的标准误大致按 1/√N 缩小。要把它减半，得把模拟次数增加到原来的四倍。上面那个只数牌的程序，哪怕抽上一万次，也用不上对手刚才那个反常的举动。</p>
+<p>这里有个容易写错的地方。模拟器保管着三家的牌，每次调用出牌网络，得先把另外两家的牌遮住。我们抽查了六个轮次，固定出牌人的手牌和公开记录，重分另外两家的牌。三种出牌网络的输入逐项比过，都没变。</p>
+<h2 id="c3">怎么知道它真学会了猜牌</h2>
+<p>电脑跟自己打牌，打完把记录倒回去，三家的牌都在。遮住两家，剩下的就是一道训练题。第一版猜牌网络这么看了 14.4 万局。</p>
+<p>有一局，模型估计坐在我们下家的人有大王的概率是 48%。我们先出一张 8，下家没接，另一家接了张 9。又轮到我们，模型给的概率只剩 <strong>15%</strong>。</p>
+<p>光按张数算，方向恰好相反。另外两家开局各 17 张，现在一家 17 张，一家 16 张。大王还没出现，留在下家的可能性从一半升到了 17/33。</p>
+<details>
+<summary>逐轮看这局牌，翻开下家的手牌核对</summary>
+<section class="lab" id="belief" hidden></section>
+<p>翻开下家的牌，没大王，倒是有一对 2。</p>
+<p>这些概率是按当时的记录重新分牌 128 次，数出来的。比如均匀分牌，这轮有 71 次把大王分给下家，约 55%，跟算出来的 17/33 有点出入。模型同时看到了地主出的 8、下家过牌和上家接的 9。光看这一个例子，没法把概率的变化全归到那一次过牌上。</p>
+</details>
+<p>要学会给两家发牌，只猜每张牌在哪儿还不够。拿大小王来说，可以抛硬币决定谁拿大王，小王也跟着给他。还可以抛同一枚硬币，谁拿大王，就把小王给另一家。分开问每张王在哪儿，两种发法的答案都是五五开。可要问两张王会不会凑在一起，一种必然，另一种不可能。</p>
+<p>现在的网络从大王开始，接着分小王，再分 2、A，一路分到 3。每分到一个点数，都知道之前的点数怎么分的。这样就能学到两张王一起出现的概率。这种依次生成的做法叫自回归。</p>
+<details>
+<summary>网络学哪些概率，哪些约束可以直接算</summary>
+<p>开局时，地主知道两个农民合起来拿了哪 34 张牌。给下家挑 17 张，有 23 亿多种挑法。把同点数的牌合起来，只记每家有几张 8、几张 9 等等，在平时调程序用的 100 副牌里，分法数的中位数还有 194 万。合并后每种分法的概率不一定相同。</p>
+<p>分到 8 时，假设还有 N 张可以分，里面有 u 张 8，下家还缺 M 张牌。要让下家拿到恰好 k 张 8，可以从 u 张里挑 k 张，再从其余点数里挑 M − k 张。把挑法数除以从 N 张里任取 M 张的总挑法，得到的就是超几何概率。</p>
+<p>网络在这份概率上做调整。现在用的版本会读最近 32 次行动，记下座位、出牌和过牌。每个点数可以通过注意力机制，给这 32 次行动分配不同的权重。猜大王时和猜一张 7 时，值得回看的可能是不同的几步。</p>
+<p>每分好一个点数就更新剩余张数。下家只剩一个空位，拿一对 8 的可能性就一直是零，网络调不动它。</p>
+</details>
+<p>我们从 180 副牌里挑出 1,056 个局面。每次问六个问题，比如下家有没有大王、有没有至少两张 A。程序先报概率，再翻牌。比如报了八成把握有大王，真有就扣 0.2²，没有就扣 0.8²。平均扣分叫布里尔分数，越低越好。</p>
+<p>第一遍算完有个怪现象。越到残局，连随机分牌的程序都猜得越来越准。</p>
+<p>翻了几道题就明白了。大王早就打出去了，还在问下家有没有大王。残局里 402 道题，325 道看一眼记录就知道答案。全部 6,336 道题里，这样的有 3,025 道。</p>
+<p>只留下确实需要猜的 3,311 道题，随机分牌的概率直接用组合数算，省掉抽样误差。每局先求平均，再让每副牌各占一份。这样算下来，随机分牌平均扣 <strong>0.216</strong>，读过牌谱的网络扣 <strong>0.152</strong>，差了 0.064，95% 区间是 0.050 到 0.079。</p>
+<details>
+<summary>最初那张容易误读的表，以及概率报得准不准</summary>
+<p>每种办法都分 128 次。平均下来，均匀分牌每题扣 0.114，手写规则扣 0.115，看过牌谱的网络扣 0.080。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th>桌上还剩多少张</th>
+<th style="text-align:right">局面数</th>
+<th style="text-align:right">均匀分牌</th>
+<th style="text-align:right">手写规则</th>
+<th style="text-align:right">学过牌谱</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>37 张以上</td>
+<td style="text-align:right">539</td>
+<td style="text-align:right">0.137</td>
+<td style="text-align:right">0.138</td>
+<td style="text-align:right">0.114</td>
+</tr>
+<tr>
+<td>19 到 36 张</td>
+<td style="text-align:right">450</td>
+<td style="text-align:right">0.097</td>
+<td style="text-align:right">0.099</td>
+<td style="text-align:right">0.050</td>
+</tr>
+<tr>
+<td>18 张以内</td>
+<td style="text-align:right">67</td>
+<td style="text-align:right">0.035</td>
+<td style="text-align:right">0.036</td>
+<td style="text-align:right">0.008</td>
+</tr>
+</tbody>
+</table></div>
+<p>每个局面直接计入表中，题目和权重都跟筛过以后的不同。不能拿这里的分数跟上面的 0.152 比。</p>
+<p>三家都用原版网络。前四副每步都记，后面的牌每六步记一次，按牌号轮换起点。</p>
+<p>把六类问题放在一起，网络给出 80% 到不足 90% 的预测有 239 个，平均报了 85.7%，实际发生了 85.4%。换到 60% 到不足 70% 这一档，平均报了 64.4%，实际只有 56.8%。同一局里会反复问同一个问题，这些预测彼此相关。</p>
+</details>
+<p>这 180 副牌，三家用的都是原版程序。如果模型学会的是这套程序的出牌习惯，换一桌人还管用吗？</p>
+<p>我们让它们偶尔乱出。另发 96 副牌，先照常打。打第二遍时，每次出牌都有四分之一的概率随机选一种合法出法。</p>
+<p>这次干脆看模型给两家真实手牌的概率。比如随机分牌有千分之一的机会分对，网络有千分之四，相差四倍，就记作领先 2 比特。每个局面都这样算一次，再取平均。正常打时，网络领先 4.77 比特。偶尔乱打，差距缩到了 2.03 比特。</p>
+<p>乱出几手之后，牌局的长短都变了，可比较的局面从 485 个变成了 654 个。差距缩小了多少是因为打法变了，多少是因为考的题变了，还分不清。</p>
+<h2 id="c4">同一手牌重算 4,096 次，答案还会变吗</h2>
+<p>看过猜牌的成绩，接下来我更想知道的是，哪几步真的打得不一样了。</p>
+<p>在用网络猜牌、关掉明牌求解的那组对局里，我们保留了前 48 副的记录，找出 62 处搜索推翻了出牌网络的首选。把当时的真牌摆好，原来的走法打一次，搜索改选的走法也打一次。第一步走完，三家全交给原版网络。</p>
+<p>有一手特别显眼。原来能赢 2 分，改完输了 2 分。</p>
+<p>把另外两家的牌重新遮住，照着记录猜 768 次，每次把两种走法都试一遍。搜索推荐的走法平均多得 0.156 分，标准误 0.053。光看这两个数，很容易替程序辩解一句，这回碰巧赶上了一副对它不利的牌。</p>
+<p>可两遍复盘有两个地方不同。牌换了，接着往下打的程序也换了。为了省时间，搜索试完第一步，接下来最多两步用大网络挑牌，再往后就交给小网络。真牌复盘的时候，我们让原版网络一直打到结束。</p>
+<p>于是把那副真牌原封不动摆回来，只换接着打的程序。这次两种走法全输 2 分。刚才那 4 分的差距没了。</p>
+<p>再独立抽 4,096 次。每次抽完复制一份，一份按搜索里大小网络搭配的办法打，一份全交给原版。前者算下来，改选平均多得 0.038 分，抽样的标准误有 0.023，先前的优势没能重现。换成原版，改选反而少得 0.103 分。<strong>同样一批牌，只换接着打的程序，两种走法的分差就变了 0.141 分</strong>，配对标准误 0.031。</p>
+<details>
+<summary>那手亏了 4 分的牌，换三种打法重看一遍</summary>
+<p>你坐在地主下家。底牌是 4、J、K。第一轮，地主出 5，你出 8，搭档出 10。地主出 Q，你上 A，搭档过。地主直接上了小王。你用大王拿回出牌权，两家都过。</p>
+<p>你又出了一张 5，搭档出 9，地主出 A。</p>
+<p>手里还剩 <strong>33　66　777　999　10　Q　2</strong>。大小王已经出完了，一张 2 都还没露过。你管不管？</p>
+<p>出牌网络选 2，搜索选了过。翻牌一看，搭档也有一张 2，地主正好有一对。</p>
+<p><strong>你出 2。</strong> 两家都过。你接着出单 10，地主拆开对 2 来管。打到后来，桌上从对 10 一路加到对 Q、对 K、对 A。搭档的对 A 拿回了出牌权。农民赢 2 分。</p>
+<p><strong>你过。</strong> 搭档用 2 接了地主的 A，跟着出三个 8 带一张 4。地主那对 2 没拆。后来桌上又从对 10 一路加到了搭档的对 A。这次地主用对 2 压住，回手三个 4 带一张 7，走完了。农民输 2 分。</p>
+<p>这手牌是看到输赢才挑出来的。表里是过牌减去出 2 的平均分，括号里是标准误。两种分法各抽 4,096 次。每一列里，三种打法用的是同一批牌。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th>让谁接着打</th>
+<th style="text-align:right">均匀分牌</th>
+<th style="text-align:right">按牌谱猜</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>搜索里用的快慢两套网络</td>
+<td style="text-align:right">+0.153（0.019）</td>
+<td style="text-align:right">+0.038（0.023）</td>
+</tr>
+<tr>
+<td>全程用小网络</td>
+<td style="text-align:right">+0.121（0.019）</td>
+<td style="text-align:right">+0.029（0.023）</td>
+</tr>
+<tr>
+<td>全程用原版网络</td>
+<td style="text-align:right">+0.116（0.018）</td>
+<td style="text-align:right">−0.103（0.019）</td>
+</tr>
+</tbody>
+</table></div>
+<section class="lab" id="continuation" hidden></section>
+<p>均匀分牌时，有 44.9% 的样本给了地主至少两张 2。按牌谱猜，只有 14.1%。真牌恰好落在后面这 14.1% 里。哪怕猜中了那一对 2，地主舍不舍得拆开来接一张 10，也得看用哪套程序打。</p>
+</details>
+<details>
+<summary>另看六组复盘，比较两种走法需要多少次模拟</summary>
+<p>每次分好两家手里的牌，就在这副牌上把几种走法都试一遍。要是遇上好牌大家一起赢，坏牌一起输，拿得分相减，运气的影响能消掉不少。</p>
+<section class="lab" id="search" hidden></section>
+<p>两项得分相减，方差等于各自方差之和减去两倍的协方差。两种走法的输赢总是相反时，配对反倒更不稳定。</p>
+<p>在重抽 768 次的记录里，把地主得分除以二，再除去此前炸弹的倍数。两种出法各自得分的方差相加，62 手平均为 2.04。把每次分牌得到的两种分数先相减，再算方差，平均为 1.11。也有 3 手配对后波动更大。</p>
+</details>
+<h2 id="c5">只看改过主意的那 62 手，会漏掉什么</h2>
+<p>那 62 次改选，按真牌重放，8 次多赚了，3 次少赚了，51 次同分。</p>
+<p>要是想据此把改选条件放宽一点，就有个麻烦。程序本来有好几道限制，比如新走法的模拟均分要更高，模拟胜率还不能低。有些走法能多赚分，代价是少赢几局，这条规定恰好会把它们挡下来。</p>
+<p>可要是某条规定替我们挡住了一次糟糕的改选，去这 62 手里怎么找也找不到。</p>
+<p>再做实验，我们改了取样的时间。用原版网络自己打，打到一半，<strong>趁搜索还没开始就把局面存下来</strong>。另发 2,000 副牌，每副最多存一题。筛选完只剩一种走法的局面跳过，最后留下 1,858 道题。</p>
+<p>这样顺便还能解决开头比较里的一个问题。每步都限时一秒，两个版本能试完的次数却未必相同。这回取消倒计时，把每种出法都试足 96 次，候选相同，中途一个也不淘汰。两边各自选定第一步，才翻开当时的真牌，让原版网络接着打完。</p>
+<p>先比较两种分牌办法。1,858 道题里，它们有 230 道选得不一样。其中 167 道打完还是同分。剩下 63 道，按牌谱猜的多赚了 44 次，少赚了 19 次。摊回全部题目，平均每题多得 <strong>0.041 分</strong>，95% 区间为 +0.017 到 +0.066。</p>
+<p>再像刚才那样，换掉模拟时接着打的程序。三次比较，按牌谱猜的都占优。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th>模拟时怎样出牌</th>
+<th style="text-align:right">每题多得几分</th>
+<th style="text-align:right">95% 区间</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>先用大网络，再用小网络</td>
+<td style="text-align:right">+0.041</td>
+<td style="text-align:right">+0.017 到 +0.066</td>
+</tr>
+<tr>
+<td>全程用小网络</td>
+<td style="text-align:right">+0.029</td>
+<td style="text-align:right">+0.008 到 +0.050</td>
+</tr>
+<tr>
+<td>用原版 ResNet 批量打分</td>
+<td style="text-align:right">+0.025</td>
+<td style="text-align:right">+0.004 到 +0.047</td>
+</tr>
+</tbody>
+</table></div>
+<p>三行重复用的是同一批题。每行都在比两种猜法，不能看第一行数字最大就说大小网络搭配最好。单独固定猜法去比这三套打法，差距还分不清。每道题也只改了第一步，没法把 0.041 乘上一局的步数，算成整局能多赢多少。</p>
+<details>
+<summary>怎么抽题，哪些走法没进候选名单</summary>
+<p>第一副从第 6 步以后开始看，下一副从第 7 步开始，递增到 17 再循环。碰到第一个没法一手走完、初筛后还剩至少两种走法的局面就停。142 副没遇到。</p>
+<p>初筛通常给地主留四种出法，给农民留六种，差得远的会提前去掉。实际对局还会边模拟边淘汰。要推翻原来的首选，新走法至少要跟它在同样的 24 种分配上比过。除了均分和胜率，还要看网络最初给的分差和模拟结果的波动。</p>
+<p>以上比较都从同一批候选开始。回到最早留了记录的那 48 副牌，我们各挑了一个全桌余牌超过 22 张、能出 3 到 16 种牌的局面，把每种合法出法都试了 96 次。有两题，模拟平均分最高的那手没能通过初筛。再抽 384 次重比，一题的优势很小，另一题约为两个标准误。能出几十种牌的开局还没测到。</p>
+</details>
+<h3>撤掉限制以后</h3>
+<p>留着猜牌网络，把刚才那几道改选限制一起撤掉，直接出模拟均分最高的那手。有 698 道题改了答案。摊回所有题，平均每题多得 <strong>0.036 分</strong>。跟上面的 0.041 很接近。</p>
+<p>按分差从大到小排，第一名是第 1974 号牌。两种走法其实都赢了。一种赢 8 分，另一种赢 64 分。往回看当时的模拟记录，程序给它们估的分数分别是 7.75 和 8.42。</p>
+<details>
+<summary>看这 56 分怎么来的，试着把它从平均数里拿掉</summary>
+<p>第 1974 号牌。轮到农民出牌时已经翻过一次倍。后来每有人打出一次炸弹，分数再翻一倍。</p>
+<section class="lab" id="tail" hidden></section>
+</details>
+<p><strong>总共多赚 66 分，这一副就占了 56 分。</strong> 这 56 分当然得算。问题是，下次还能不能碰到这么一局？暂时拿掉这一题，0.036 就变成了 0.005。保留它，估计值的标准误有 0.035。反过来看猜牌那项，任意拿掉一题，0.041 都只会在 0.035 到 0.045 之间变动。</p>
+<p>现在程序里，那几道限制还留着。</p>
+<h2 id="c6">把残局算到最优，为什么没多赢多少</h2>
+<p>还有个办法能省掉猜对面怎么打的麻烦。牌剩得不多时，把模拟里发好的牌全摊开，穷举下去，假定双方每一步都走对。</p>
+<p>开头那组对照里，打开明牌求解，每局只多得 0.002 分。95% 区间从 −0.019 到 +0.023。小幅改善和小幅退步都有可能。</p>
+<p>回头看那个两选一的例子。假设程序正在评价更早的一步，往后算会走到这道题。对手有关键牌就选甲，没有就选乙。明牌求解器每次都能选对，回报给上一步的胜率是 100%。</p>
+<p>等真走到那里，假如两种情形下能看到的记录完全一样，靠什么决定这次用哪个答案？就算知道有牌的概率是八成，最好的办法也只能每次都选甲，赢八成。</p>
+<section class="lab" id="fusion" hidden></section>
+<p>把赢记作 1，输记作 0，w 表示暗牌，a 表示将来那一步的选择。先看答案再选，算的是 E<sub>w</sub>[max<sub>a</sub> G(a, w)]。只能按眼前的信息选，算的是 max<sub>a</sub> E<sub>w</sub>[G(a, w)]。把几套分别靠偷看才能执行的走法拼在一起，博弈搜索里叫策略融合。</p>
+<p>这一点能解释明牌分数为什么有时会偏高。实际程序里对面也能看见你的牌，况且求解还要占用时间。单靠这个例子解释不了那 0.002 分。</p>
+<details>
+<summary>用六张牌演示策略融合，再看程序怎样复核</summary>
+<p>你拿 77K，地主两张，搭档一张，外面是两张 8 和一张 A。假设搭档等概率摸其中一张。搭档有 A 时你出 K，地主两张 8 拦不住搭档。搭档拿 8 时你出对 7，地主拿的是 8A，接不上对子。</p>
+<section class="lab" id="vision" hidden></section>
+<p>明牌求解时，地主要让自己得分最高，两位农民都要让地主得分最低。轮到农民接着农民，连续两步都在替同一方打。C++ 程序沿着可能的走法往下算，某个分支确定不会影响选择，就不用再算下去，这叫 Alpha-Beta 剪枝。</p>
+<p>哪怕一个农民能一手走完，也得掂量一下让搭档先炸一次能不能多赢一倍。只要在时限和节点数限制内算完，求解器就能确定这副明牌上双方各自能保住的分数。</p>
+<p>全桌剩 22 张以内，或者剩 28 张以内且有人最多只剩 5 张，完整版会尝试这样算。某种分配里只要有一个候选没算完，这整组就不用。不同出法得以在同一批牌上比较，难算的牌也可能更容易被整组扔掉。</p>
+<p>后来又加了一道复核。比如明牌计算建议农民改选，就趁还有时间把牌扣回去，让每家只看自己的牌再打几轮。新出法明显吃亏就撤销。地主这边，有的牌摊开看很容易被两个农民联手防住，扣起来却未必，也会得到复查的机会。</p>
+<p>在另外 100 个固定的开发残局上，每题抽 48 种分配，只用算完的那部分。暗牌试打跟明牌求解选出的第一名有 7 次不同。明牌结果再考虑出牌网络的原始分差和波动，首选一次也没变。最后加上暗牌复核，改了一次。</p>
+<p>就是剩 19 张那题。地主下家先出，暗牌试打选 4，明牌求解选 5。复核完却选了 Q。翻开程序的记录才看得出缘故，复核时只比了网络原先选的 Q 和明牌推荐的 5。<strong>4 压根没参加最后这轮比较。</strong></p>
+</details>
+<h2 id="c7">练了一亿局的网络，只在第一步用</h2>
+<p>既然换个程序往下打，连第一步怎么选都会受影响，为什么还要用小网络？</p>
+<p>早期在开发牌上做过一次替换。同一套搜索，原先每秒能试 116 种分配，把模拟后半段的小网络换成一个练了一亿局的网络，只够试 43 种。哪怕两种办法单次模拟的得分波动完全一样，后一种在相同时间里估计均分，标准误也要大约多六成。</p>
+<p>每次真正出牌，只挑一次候选。可一旦开始模拟，每种候选都要配上许多副暗牌，每副暗牌又要往后走许多步。把同一个模型放在这两个地方，花销差得太远了。</p>
+<h3>27 种出法，手牌只算一遍</h3>
+<p>先看一次出牌的开销。假如眼下有 27 种合法出法，原版 ResNet 很早就把局面和要出的牌放在一起算。27 种出法可以并行，可同一份手牌和历史也跟着算了 27 遍。</p>
+<p>这个练了一亿局的网络和负责模拟的小网络都把这部分拆出来，整个局面只编码一次。每种出法再各自跑一小段网络，跟共用的结果合起来打分。</p>
+<section class="lab" id="sharing" hidden></section>
+<p>这样做有个代价。原版网络从第一层就能看到手牌和动作的关系。分开以后，最后那一小段网络得自己弄清楚，譬如出一对 7 会不会拆散手里的一条顺子。</p>
+<p>有个办法特别省事。既然已经知道准备出什么，先做一次减法，把出完以后还剩什么也直接告诉它。</p>
+<details>
+<summary>余牌特征怎么编码，为什么要按点数排</summary>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th>现在的手牌</th>
+<th>准备打出</th>
+<th>剩下的牌</th>
+<th>还能出 345678 吗？</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>3456778</td>
+<td>77</td>
+<td>34568</td>
+<td>不能</td>
+</tr>
+<tr>
+<td>34567778</td>
+<td>77</td>
+<td>345678</td>
+<td>能</td>
+</tr>
+</tbody>
+</table></div>
+<p>每种出法用 117 个数表示，54 个记出了什么，54 个记剩下什么，另有 9 个描述余牌结构。所有出法共用的那部分按 15 个点数排。从 3 到 A，顺子挪一格往往还是顺子，一维卷积可以在不同位置复用同一种相邻关系。到了 2 和大小王，这条规律就断了。</p>
+<p>图里的次数指逻辑上处理几份输入。批量计算、网络宽度和内存访问都会影响实际耗时，不能把次数当成加速倍数。</p>
+</details>
+<h3>训练损失在降，怎么反倒打不过老对手了</h3>
+<p>一亿局是怎么练的？先模仿原版网络给每种走法打的分。有些局面还能拿到明牌求解的结果，也用来训练。之后让它自己跟自己打，每局结束，把最后的得分记到这局走过的每一步上。这叫深度蒙特卡洛学习。</p>
+<p><a href="https://xingjianz.com/artifacts/doudizhu-ai-architecture/#root">前五千万局的训练曲线</a>里，损失从 0.954 降到 0.865。拿出来对阵固定的老对手，每局净分却一度跌到 −0.10 以下。</p>
+<p>看两份训练数据就能发现一个差别。模仿原版时，一个局面有 27 种走法，就有 27 个分数。自己打时，走了其中一种，只拿到这一个结果。某个动作一旦被低估，选它的次数就会变少，往后想纠正也更难。与此同时，另外两家也在学，三家可能越来越适应彼此。这两种解释都有可能，训练曲线没法告诉我们各占多少。</p>
+<p>到五千万局时，我们一边调低学习率，一边把原版网络给全部走法打过分的局面混进每次训练。对这些局面，先把两套网络的分数各自转成概率分布，再用 KL 散度衡量两者的差异，算进损失。这样一来，没选过的走法也能得到反馈。</p>
+<p>后来对外成绩回升了。这两件事一起改，回头看已经分不清是哪一件帮了忙。真要拆清楚，得从五千万局那份存档出发，保持原样、只降学习率、只加 KL、两项都改，各接着练一遍。仓库里没有那份中途存档。连不作调整、只靠多练五千万局能恢复多少，现在也说不准。</p>
+<details>
+<summary>为什么赢九次、输一次，网络连平均分的正负都可能报反</summary>
+<p>假设一种出法十次里九次赢 1 分，一次输 16 分。合计亏 7 分，平均每次 −0.7 分。按当时的训练方法，让网络反复看这十条记录，一直报同一个分数，最划算的答案却是 <strong>+0.78</strong> 左右。</p>
+<p>训练用的 Huber 损失有个阈值，取的是 2。误差小时，差得越远，往回纠正的力度越大。过了阈值，纠正的力度就不再增大。九次小胜每次把预测往 1 拉一点，那次大败往回拉的力度最多是 2。平衡点就是 9 × (1 − 预测值) = 2。</p>
+<p>这么做能免得训练过程被偶尔一场惨败牵着走。可记账时，输 16 分得一分不少地扣掉。前面那副赢了 64 分的牌也一样。把网络输出直接叫作“期望净分”，在这个例子里连正负号都会讲反。实际牌局里有多少手因此排错了顺序，我们还不知道。</p>
+</details>
+<p>练完一亿局，单独跟原版打，每局 −0.0075 分，标准误 0.0306。没看出它比原版强。</p>
+<p>最后我们只在第一步请它帮忙。原版很有把握就照旧。前几名分数咬得紧，才让新网络给自己更喜欢的普通出法加一点分。哪怕第一名没变，原先排在第五、差一点就被筛掉的走法，也可能挤进前四，得到试打的机会。</p>
+<p><a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/pull/18">以前有一次直接对战</a>，两边每步都能想一秒，区别在于请不请第二个网络。搜索速度分别约为每秒 119.44 和 119.23 种分配。新发 12,000 副牌，换边打完 24,000 局，开启第二个网络的一方平均每局多得 0.0281 分，95% 区间为 +0.0174 到 +0.0388。</p>
+<p>这场实验能说明，给这套搜索多一个参考有用。至于那一亿局自我对弈花得值不值，还缺一组对照。把刚学完原版、还没开始自己打的网络放在同一个位置，再比一次。</p>
+<h2 id="c8">下一秒花在哪儿</h2>
+<p><a href="https://xingjianz.com/artifacts/doudizhu-ai-architecture/#results">旧报告</a>里有一条曲线，把每步的搜索时间上限从零加到两秒。这组数据沿用当时的程序和对手。</p>
+<section class="lab" id="time" hidden></section>
+<p>从直接出牌到四分之一秒，多了将近 0.08 分。从一秒加到两秒，只多了 0.007 分，原实验没能把最后这点差距和随机波动分开。</p>
+<p>很自然会想，简单的地方直接走，省下来的时间留给难题。我们用前两名的分差、两个网络有没有分歧等条件，给每一步分了零到两秒不等的时间。</p>
+<p>头一轮，我们拿每步固定上限 250 毫秒的版本作对照，实测它平均只花了 148 毫秒，另一边花了 262 毫秒。很多时候只有一种合法出法，程序根本不用等到闹钟响。</p>
+<p>把固定上限调到 450 毫秒，两边平均耗时才差不多。按局面分时间的版本每局多得 0.015 分，配对标准误却有 0.074。不过从快到慢排到第 95 百分位，等待时间从 476 毫秒变成了整整一秒。</p>
+<details>
+<summary>五个时间上限的原始结果，和第二轮的实际延迟</summary>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th>每步上限</th>
+<th style="text-align:right">直接出牌</th>
+<th style="text-align:right">0.25 秒</th>
+<th style="text-align:right">0.5 秒</th>
+<th style="text-align:right">1 秒</th>
+<th style="text-align:right">2 秒</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>每局净分</td>
+<td style="text-align:right">+0.0423</td>
+<td style="text-align:right">+0.1202</td>
+<td style="text-align:right">+0.1313</td>
+<td style="text-align:right">+0.1467</td>
+<td style="text-align:right">+0.1537</td>
+</tr>
+</tbody>
+</table></div>
+<p>下表两组共用 100 副开发牌。实测时间包含程序开销，有时会超过设定上限。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="数据表格"><table>
+<thead>
+<tr>
+<th>分配方式</th>
+<th style="text-align:right">实测平均</th>
+<th style="text-align:right">95% 的决策用时不超过</th>
+<th style="text-align:right">每局净分</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>每步上限 450 毫秒</td>
+<td style="text-align:right">261 毫秒</td>
+<td style="text-align:right">476 毫秒</td>
+<td style="text-align:right">+0.155</td>
+</tr>
+<tr>
+<td>按局面分配时间</td>
+<td style="text-align:right">262 毫秒</td>
+<td style="text-align:right">1,000 毫秒</td>
+<td style="text-align:right">+0.170</td>
+</tr>
+</tbody>
+</table></div>
+</details>
+<p>另一次，我们想给猜牌模型留点犯错的余地。它要是过分相信某种打法，一些本来就少见的牌，在有限的模拟里可能一次都抽不到。于是每次分牌前先掷个骰子，偶尔完全不看出牌习惯，按剩余张数随机分。</p>
+<p>在平时反复调程序用的 100 副牌上，试了 5%、10% 和 20%。其中一轮，5% 和 10% 并列最好，比每次都按牌谱猜多得 0.040 分。可光是把对照组原样重跑一遍，每局均分就能差 0.025。种子没换，牌没换，倒计时结束前算完的次数变了。</p>
+<details>
+<summary>以前怎么选版本，一份测试集是怎么用旧的</summary>
+<p>仓库里有 100 副开发牌，还有 200 副原本留到最后才看的测试牌。第一版神经网络猜牌在开发牌上打了 200 局，赢了 102 局，赚 29 分。第一次试自回归分牌，也赢了 102 局，只赚 15 分。这版被搁下了。</p>
+<section class="lab" id="ledger" hidden></section>
+<p>第二次试自回归，训练数据、局面的表示方法也都变了。这回它在开发牌上赢过了用同一批新数据训练的旧分法，后来留在了程序里。</p>
+<p>从 v2.7 到 v2.9，开发牌每局从 +0.255 涨到 +0.285，测试牌却从 +0.2175 降到 +0.1975。这点起伏完全可能是运气。更麻烦的是，测试成绩也一次次写回了实验记录。每次看过再决定下一轮试什么，那 200 副牌也就参与了挑版本。</p>
+</details>
+<p>我们挑了改动小的 5%，<a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/issues/23#issuecomment-8194591767">先写下怎么比</a>，再另发 2,000 副牌。两个版本各跟原版打，每步上限 250 毫秒。8,000 局以后，5% 那边平均每局少得 <strong>0.0045 分</strong>，95% 区间为 −0.014 到 +0.005。开发牌上的好处没能重现。</p>
+<p>翻开<a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/blob/879d8f5/docs/experiments/mixture-scores.csv">逐副记录</a>，2,000 副里有 1,945 副，换边打完两版得分一模一样。剩下 55 副，多赚的 24 副，少赚的 31 副。我们没再拿这批牌接着试 10% 和 20%。</p>
+<p>所以，多给一秒值不值？跟原版网络打，用现在这套搜索，平均每 100 局比直接出牌多赚约 15 分。只把牌洗一洗随机发，一样给一秒，差距就小得看不清了。换到旅行时那桌人身上，我就不敢打包票了。</p>
+<p>我还惦记着那手从赢 2 分变成输 2 分的牌。下一轮，我会让三套模拟程序各自在同一批局面上选好第一步，再找几套打法不同、没参与选牌的程序接着打。除了算总分，还想看看，三套程序意见不合的时候，换个对手，哪一套的建议还管用。</p>
+<p>那手牌我们已经重发了四千多次。下次我想多换几个对手。</p>
+<hr />
+<h2 id="c9">数据与复现</h2>
+<ul>
+<li><a href="https://xingjianz.com/artifacts/doudizhu-ai-architecture/">原中文报告</a>保留早期训练曲线、网络图和参数。本文重新推导了示例牌，另做了整局对照、分配预测与决策复盘。旧稿中没能核清口径的总对局数没有沿用。</li>
+<li><a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/blob/9fc429f/research/ledger.json">历史实验账本</a>里的 v0.0、v1.0、v1.1-ar 和 v2.1 分别记录了初版、第一版神经猜牌、未采用的尝试及后续改进。历史比较使用种子 42，开发牌 100 副，反复评估的测试牌 200 副。</li>
+<li><a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/pull/26">新一轮对照与复盘</a>基于版本 <code>9fc429f</code>。每步一个 CPU 工作进程，中盘初筛一般给农民留六种出法，地主四种，特殊情况可多留一种。第一轮发牌种子 2026122901，直接对战 2026122905，出牌种子 42。猜牌小测、打法扰动和固定次数复盘分别用 2026122903、2026122904 和 2026122906。<a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/blob/a8d61a1/docs/experiments/report-20261229.csv">逐副得分</a>和<a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/blob/a8d61a1/docs/experiments/2026-12-29_bench-search-followup.md">固定次数实验的记录</a>可单独查看。</li>
+<li><a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/pull/25">时间分配与混合采样</a>先用开发牌探索，另用种子 2026122902 复验 5% 混合比例。日常使用时，第二个出牌网络默认关闭。想试文中的混合评分，需要设置 <code>DOUDIZHU_ROOT_STUDENT_DIR=bundled</code>。</li>
+<li><a href="https://github.com/xingjian-zhang/doudizhu-ai-cli/pull/18">大样本直接对战</a>来自此前的独立实验，发牌种子 5390330002363368139，搜索种子基数 420000。没有和本文的新牌合并计算。</li>
+</ul>
+</article>
+<footer><a href="#top">回到开头</a></footer></main>
+<script>const samples = {"frames":[{"last":[],"hand":["3","3","4","4","5","5","6","7","8","8","9","9","10","J","Q","K","A","A","2","2"],"uniform":[0.5546875,0.53125,0.7265625,0.2421875,0.0,0.2734375],"learned":[0.5078125,0.4765625,0.75,0.265625,0.0,0.234375],"rules":[0.5546875,0.53125,0.7265625,0.2421875,0.0,0.2734375],"actual":[4,4,5,6,6,6,8,9,10,10,10,11,12,13,14,17,17]},{"last":[["8"],[],["9"]],"hand":["3","3","4","4","5","5","6","7","8","9","9","10","J","Q","K","A","A","2","2"],"uniform":[0.4609375,0.5546875,0.7734375,0.3203125,0.0,0.2265625],"learned":[0.1015625,0.1484375,0.53125,0.390625,0.0,0.0078125],"rules":[0.53125,0.5546875,0.765625,0.2578125,0.0,0.265625],"actual":[4,4,5,6,6,6,8,9,10,10,10,11,12,13,14,17,17]},{"last":[["A"],["2"],[]],"hand":["3","3","4","4","5","5","6","7","8","9","9","10","J","Q","K","A","2","2"],"uniform":[0.46875,0.5234375,0.5234375,0.234375,0.0,0.2734375],"learned":[0.0703125,0.15625,0.2109375,0.3515625,0.0,0.0234375],"rules":[0.5234375,0.5625,0.4609375,0.2890625,0.0,0.2578125],"actual":[4,4,5,6,6,6,8,9,10,10,10,11,12,13,14,17]},{"last":[[],["5"],["A"]],"hand":["3","3","4","4","5","5","6","7","8","9","9","10","J","Q","K","A","2","2"],"uniform":[0.53125,0.5546875,0.5078125,0.0,0.0,0.2890625],"learned":[0.046875,0.15625,0.2109375,0.0,0.0,0.03125],"rules":[0.4453125,0.46875,0.515625,0.0,0.0,0.2109375],"actual":[4,4,6,6,6,8,9,10,10,10,11,12,13,14,17]},{"last":[[],[],["J","J","Q","Q","K","K"]],"hand":["3","3","4","4","5","5","6","7","8","9","9","10","J","Q","K","A","2","2"],"uniform":[0.6953125,0.640625,0.625,0.0,0.0,0.4375],"learned":[0.046875,0.078125,0.2109375,0.0,0.0,0.0],"rules":[0.6796875,0.6640625,0.578125,0.0,0.0,0.4140625],"actual":[4,4,6,6,6,8,9,10,10,10,11,12,13,14,17]},{"last":[[],[],["3","3","7","7","7"]],"hand":["3","3","4","4","5","5","6","7","8","9","9","10","J","Q","K","A","2","2"],"uniform":[0.7890625,0.765625,0.765625,0.0,0.0,0.578125],"learned":[0.0234375,0.0390625,0.4453125,0.0,0.0,0.0],"rules":[0.7734375,0.8046875,0.8125,0.0,0.0,0.640625],"actual":[4,4,6,6,6,8,9,10,10,10,11,12,13,14,17]},{"last":[[],[],["8"]],"hand":["3","3","4","4","5","5","6","7","8","9","9","10","J","Q","K","A","2","2"],"uniform":[0.8671875,0.796875,0.8359375,0.0,0.0,0.671875],"learned":[0.0546875,0.0390625,0.65625,0.0,0.0,0.0],"rules":[0.859375,0.8359375,0.875,0.0,0.0,0.703125],"actual":[4,4,6,6,6,8,9,10,10,10,11,12,13,14,17]},{"last":[[],[],["5"]],"hand":["3","3","4","4","5","5","6","7","8","9","9","10","J","Q","K","A","2","2"],"uniform":[0.8203125,0.8671875,0.890625,0.0,0.0,0.6953125],"learned":[0.046875,0.0234375,0.9375,0.0,0.0,0.0],"rules":[0.8046875,0.890625,0.921875,0.0,0.0,0.703125],"actual":[4,4,6,6,6,8,9,10,10,10,11,12,13,14,17]}],"cases":[{"title":"先出对 7，还是三带二？","hand":"3 3 3 7 7 A A 2 2 2","before":[["landlord",["4","5","6","7","8","9","10","J","Q","K"]],["landlord_down",[]],["landlord_up",[]]],"bottom":["3","9","2"],"last":[],"scores":[1.0,2.0],"hands":{"landlord":[3,3,3,7,7,14,14,17,17,17],"landlord_down":[4,6,6,8,8,9,9,10,10,10,11,11,11,12,13,13,17],"landlord_up":[3,4,4,5,5,5,6,7,8,9,12,12,13,14,14,20,30]},"paths":[[["landlord",[3,3,3,7,7]],["landlord_down",[10,10,10,13,13]],["landlord_up",[]],["landlord",[14,14,17,17,17]]],[["landlord",[7,7]],["landlord_down",[13,13]],["landlord_up",[14,14]],["landlord",[17,17]],["landlord_down",[]],["landlord_up",[]],["landlord",[14,14]],["landlord_down",[]],["landlord_up",[20,30]],["landlord",[]],["landlord_down",[]],["landlord_up",[5,5]],["landlord",[]],["landlord_down",[]],["landlord_up",[12,12]],["landlord",[]],["landlord_down",[]],["landlord_up",[3]],["landlord",[17]],["landlord_down",[]],["landlord_up",[]],["landlord",[3,3,3]]]],"moves":[[3,3,3,7,7],[7,7]],"points":[{"n":8,"difference":0.375,"se":0.18298126367784995,"independent":0.25,"weighted":0.005916384855906168,"switch":false},{"n":16,"difference":0.375,"se":0.15478479684172258,"independent":0.0625,"weighted":0.08361819857045223,"switch":false},{"n":24,"difference":0.3333333333333333,"se":0.11526067913468745,"independent":0.125,"weighted":0.11255416403646054,"switch":false},{"n":32,"difference":0.34375,"se":0.0964006989500829,"independent":0.125,"weighted":0.15143502862365157,"switch":true},{"n":40,"difference":0.325,"se":0.09049366035310188,"independent":0.125,"weighted":0.16415308944640622,"switch":true},{"n":48,"difference":0.2916666666666667,"se":0.07854129630064867,"independent":0.10416666666666667,"weighted":0.15967845065253122,"switch":true},{"n":56,"difference":0.2857142857142857,"se":0.07077624204383746,"independent":0.14285714285714285,"weighted":0.16894219930355364,"switch":true},{"n":64,"difference":0.296875,"se":0.06561555109602388,"independent":0.203125,"weighted":0.18811036681019982,"switch":true},{"n":72,"difference":0.3333333333333333,"se":0.0625488854200668,"independent":0.2222222222222222,"weighted":0.22529246325188496,"switch":true},{"n":80,"difference":0.3375,"se":0.058849061380080274,"independent":0.2,"weighted":0.2370342308399724,"switch":true},{"n":88,"difference":0.3068181818181818,"se":0.056818181818181816,"independent":0.17045454545454544,"weighted":0.2197953776879744,"switch":true},{"n":96,"difference":0.3020833333333333,"se":0.053639046368495764,"independent":0.1875,"weighted":0.22184314869217953,"switch":true},{"n":104,"difference":0.2980769230769231,"se":0.05090628918536041,"independent":null,"weighted":0.22363088528315225,"switch":true},{"n":112,"difference":0.26785714285714285,"se":0.058099101607929055,"independent":null,"weighted":0.20281710108714318,"switch":false},{"n":120,"difference":0.26666666666666666,"se":0.0551714076343427,"independent":null,"weighted":0.20547529257519145,"switch":false},{"n":128,"difference":0.265625,"se":0.05259549690126844,"independent":null,"weighted":0.2078499436378479,"switch":false},{"n":136,"difference":0.2426470588235294,"se":0.05165699206217835,"independent":null,"weighted":0.19099678193466574,"switch":false},{"n":144,"difference":0.22916666666666666,"se":0.04899807133511475,"independent":null,"weighted":0.18179211774504328,"switch":false},{"n":152,"difference":0.23026315789473684,"se":0.04802694246548457,"independent":null,"weighted":0.18492811233147807,"switch":false},{"n":160,"difference":0.25625,"se":0.0471239458617899,"independent":null,"weighted":0.20976643706416034,"switch":false},{"n":168,"difference":0.25595238095238093,"se":0.04624248935966544,"independent":null,"weighted":0.21146048181935362,"switch":false},{"n":176,"difference":0.24431818181818182,"se":0.044318181818181826,"independent":null,"weighted":0.2029166239680666,"switch":false},{"n":184,"difference":0.24456521739130435,"se":0.042908403196836996,"independent":null,"weighted":0.20474510459066594,"switch":false},{"n":192,"difference":0.25,"se":0.04177559931443569,"independent":null,"weighted":0.21110977357793076,"switch":false}],"mean":0.20182291666666666,"se":0.025589178885245006},{"title":"地主出 A，要不要管？","hand":"3 3 6 6 7 7 7 9 9 9 10 Q 2","before":[["landlord",["5"]],["landlord_down",["8"]],["landlord_up",["10"]],["landlord",["Q"]],["landlord_down",["A"]],["landlord_up",[]],["landlord",["BJ"]],["landlord_down",["RJ"]],["landlord_up",[]],["landlord",[]],["landlord_down",["5"]],["landlord_up",["9"]],["landlord",["A"]]],"bottom":["4","J","K"],"last":["A"],"scores":[2.0,-2.0],"hands":{"landlord":[4,4,4,6,6,7,10,10,11,11,11,11,13,13,17,17],"landlord_down":[3,3,6,6,7,7,7,9,9,9,10,12,17],"landlord_up":[3,3,4,5,5,8,8,8,12,12,13,13,14,14,17]},"paths":[[["landlord_down",[17]],["landlord_up",[]],["landlord",[]],["landlord_down",[10]],["landlord_up",[]],["landlord",[17]],["landlord_down",[]],["landlord_up",[]],["landlord",[6,6]],["landlord_down",[]],["landlord_up",[13,13]],["landlord",[]],["landlord_down",[]],["landlord_up",[3,3,8,8,8]],["landlord",[]],["landlord_down",[3,3,9,9,9]],["landlord_up",[]],["landlord",[]],["landlord_down",[6,6,7,7,7]],["landlord_up",[]],["landlord",[11,11,11,11]],["landlord_down",[]],["landlord_up",[]],["landlord",[10,10]],["landlord_down",[]],["landlord_up",[12,12]],["landlord",[13,13]],["landlord_down",[]],["landlord_up",[14,14]],["landlord",[]],["landlord_down",[]],["landlord_up",[5,5]],["landlord",[]],["landlord_down",[]],["landlord_up",[17]],["landlord",[]],["landlord_down",[]],["landlord_up",[4]]],[["landlord_down",[]],["landlord_up",[17]],["landlord",[]],["landlord_down",[]],["landlord_up",[4,8,8,8]],["landlord",[]],["landlord_down",[]],["landlord_up",[3,3]],["landlord",[6,6]],["landlord_down",[]],["landlord_up",[13,13]],["landlord",[11,11,11,11]],["landlord_down",[]],["landlord_up",[]],["landlord",[10,10]],["landlord_down",[]],["landlord_up",[12,12]],["landlord",[13,13]],["landlord_down",[]],["landlord_up",[14,14]],["landlord",[17,17]],["landlord_down",[]],["landlord_up",[]],["landlord",[4,4,4,7]]]],"moves":[[17],[]],"points":[{"n":8,"difference":0.0,"se":0.0,"independent":0.125,"weighted":-0.1436414463179452,"switch":false},{"n":16,"difference":-0.4375,"se":0.44692234597671815,"independent":-0.25,"weighted":-0.30616556935840183,"switch":false},{"n":24,"difference":-0.4166666666666667,"se":0.3657267267336953,"independent":0.0,"weighted":-0.31868092038414697,"switch":false},{"n":32,"difference":-0.46875,"se":0.29093971426862586,"independent":0.34375,"weighted":-0.3658069326327397,"switch":false},{"n":40,"difference":-0.25,"se":0.25255108647964924,"independent":0.375,"weighted":-0.2336993416150411,"switch":false},{"n":48,"difference":-0.16666666666666666,"se":0.2153945195551027,"independent":0.3958333333333333,"weighted":-0.1767935367191539,"switch":false},{"n":56,"difference":-0.21428571428571427,"se":0.1919048156144855,"independent":0.4107142857142857,"weighted":-0.21081526969608508,"switch":false},{"n":64,"difference":-0.171875,"se":0.171875,"independent":0.515625,"weighted":-0.17883286305836268,"switch":false},{"n":72,"difference":-0.1527777777777778,"se":0.16860344412317468,"independent":0.4027777777777778,"weighted":-0.16328217931415723,"switch":false},{"n":80,"difference":-0.2125,"se":0.1694123779346372,"independent":0.3,"weighted":-0.21021960496902467,"switch":false},{"n":88,"difference":-0.19318181818181818,"se":0.15406199350793875,"independent":0.25,"weighted":-0.19464778237872654,"switch":false},{"n":96,"difference":-0.17708333333333334,"se":0.15531150903645644,"independent":0.2604166666666667,"weighted":-0.1812237973870902,"switch":false},{"n":104,"difference":-0.1346153846153846,"se":0.14528800959929788,"independent":null,"weighted":-0.14533839110405214,"switch":false},{"n":112,"difference":-0.16964285714285715,"se":0.13829746681368457,"independent":null,"weighted":-0.1744087916432005,"switch":false},{"n":120,"difference":-0.1,"se":0.1341014290651331,"independent":null,"weighted":-0.11444257497787476,"switch":false},{"n":128,"difference":-0.0546875,"se":0.1285464399475113,"independent":null,"weighted":-0.0744727060601518,"switch":false},{"n":136,"difference":-0.051470588235294115,"se":0.12274983546580406,"independent":null,"weighted":-0.07065359292886196,"switch":false},{"n":144,"difference":-0.06944444444444445,"se":0.11770796445793956,"independent":null,"weighted":-0.08549975912745406,"switch":false},{"n":152,"difference":-0.039473684210526314,"se":0.11390039054885166,"independent":null,"weighted":-0.058267212191293404,"switch":false},{"n":160,"difference":-0.06875,"se":0.11043149894445649,"independent":null,"weighted":-0.08345533609390259,"switch":false},{"n":168,"difference":-0.13095238095238096,"se":0.1134520432223007,"independent":null,"weighted":-0.13841468349416206,"switch":false},{"n":176,"difference":-0.14772727272727273,"se":0.11168123278684144,"independent":null,"weighted":-0.1531732678413391,"switch":false},{"n":184,"difference":-0.11956521739130435,"se":0.11079873260819505,"independent":null,"weighted":-0.1275586298867768,"switch":false},{"n":192,"difference":-0.11979166666666667,"se":0.10781079404228197,"independent":null,"weighted":-0.12746207781557767,"switch":false}],"mean":0.15625,"se":0.05313742121578457},{"title":"出 Q 和出 K 差多少？","hand":"3 3 4 6 7 9 9 10 J J J Q K A A 2 2","before":[["landlord",["4","4","5","5","6","6"]],["landlord_down",["7","7","8","8","9","9"]],["landlord_up",[]],["landlord",[]],["landlord_down",["3","4","5","6","7","8"]],["landlord_up",[]],["landlord",[]],["landlord_down",["5"]]],"bottom":["4","Q","2"],"last":["5"],"scores":[-1.0,-1.0],"hands":{"landlord":[3,8,10,10,12,12,13,13,13,14,14,17,17,30],"landlord_down":[10,11,12,20],"landlord_up":[3,3,4,6,7,9,9,10,11,11,11,12,13,14,14,17,17]},"paths":[[["landlord_up",[12]],["landlord",[14]],["landlord_down",[20]],["landlord_up",[]],["landlord",[30]],["landlord_down",[]],["landlord_up",[]],["landlord",[3,13,13,13]],["landlord_down",[]],["landlord_up",[]],["landlord",[10,10]],["landlord_down",[]],["landlord_up",[17,17]],["landlord",[]],["landlord_down",[]],["landlord_up",[3,3]],["landlord",[12,12]],["landlord_down",[]],["landlord_up",[14,14]],["landlord",[17,17]],["landlord_down",[]],["landlord_up",[]],["landlord",[8]],["landlord_down",[11]],["landlord_up",[13]],["landlord",[14]]],[["landlord_up",[13]],["landlord",[14]],["landlord_down",[20]],["landlord_up",[]],["landlord",[30]],["landlord_down",[]],["landlord_up",[]],["landlord",[8]],["landlord_down",[10]],["landlord_up",[12]],["landlord",[14]],["landlord_down",[]],["landlord_up",[17]],["landlord",[]],["landlord_down",[]],["landlord_up",[7]],["landlord",[12]],["landlord_down",[]],["landlord_up",[17]],["landlord",[]],["landlord_down",[]],["landlord_up",[11,11]],["landlord",[]],["landlord_down",[]],["landlord_up",[3,3]],["landlord",[13,13]],["landlord_down",[]],["landlord_up",[14,14]],["landlord",[17,17]],["landlord_down",[]],["landlord_up",[]],["landlord",[12]],["landlord_down",[]],["landlord_up",[]],["landlord",[3]],["landlord_down",[11]],["landlord_up",[]],["landlord",[13]],["landlord_down",[]],["landlord_up",[]],["landlord",[10,10]]]],"moves":[[12],[13]],"points":[{"n":8,"difference":-1.125,"se":0.54894379103355,"independent":-0.625,"weighted":-0.3275640163053931,"switch":false},{"n":16,"difference":-0.6875,"se":0.3125,"independent":-0.9375,"weighted":-0.31032756823752794,"switch":false},{"n":24,"difference":-0.5416666666666666,"se":0.2250536704641184,"independent":-0.9583333333333334,"weighted":-0.29935891946706833,"switch":false},{"n":32,"difference":-0.40625,"se":0.1730850003284793,"independent":-0.625,"weighted":-0.2533037010875194,"switch":false},{"n":40,"difference":-0.4,"se":0.15525000516123696,"independent":-0.7,"weighted":-0.2695298742758501,"switch":false},{"n":48,"difference":-0.3125,"se":0.13367503864763539,"independent":-0.3958333333333333,"weighted":-0.22311459494927952,"switch":false},{"n":56,"difference":-0.2857142857142857,"se":0.11597773441228411,"independent":-0.4107142857142857,"weighted":-0.21278674284935536,"switch":false},{"n":64,"difference":-0.25,"se":0.10206207261596575,"independent":-0.328125,"weighted":-0.19252133876846436,"switch":false},{"n":72,"difference":-0.25,"se":0.09434312893947693,"independent":-0.3333333333333333,"weighted":-0.1975194832233805,"switch":false},{"n":80,"difference":-0.225,"se":0.08526763524487567,"independent":-0.2,"weighted":-0.18171792456551006,"switch":false},{"n":88,"difference":-0.19318181818181818,"se":0.08831694985994411,"independent":-0.2159090909090909,"weighted":-0.1589980783013982,"switch":false},{"n":96,"difference":-0.15625,"se":0.08419917515327113,"independent":-0.13541666666666666,"weighted":-0.13079131428061214,"switch":false},{"n":104,"difference":-0.16346153846153846,"se":0.07980392434665812,"independent":null,"weighted":-0.13848219723025004,"switch":false},{"n":112,"difference":-0.16964285714285715,"se":0.0759838862815257,"independent":null,"weighted":-0.14524085194356823,"switch":false},{"n":120,"difference":-0.18333333333333332,"se":0.07483252387377025,"independent":null,"weighted":-0.15836994611822147,"switch":false},{"n":128,"difference":-0.171875,"se":0.07024753669988418,"independent":null,"weighted":-0.14980940849020952,"switch":false},{"n":136,"difference":-0.16176470588235295,"se":0.06940502533657801,"independent":null,"weighted":-0.1421268747214808,"switch":false},{"n":144,"difference":-0.1388888888888889,"se":0.06728379220715312,"independent":null,"weighted":-0.12299873449116468,"switch":false},{"n":152,"difference":-0.13815789473684212,"se":0.06537644837555334,"independent":null,"weighted":-0.12309181660785472,"switch":false},{"n":160,"difference":-0.15625,"se":0.06427319528446887,"independent":null,"weighted":-0.13984329142528337,"switch":false},{"n":168,"difference":-0.1488095238095238,"se":0.06354235218553357,"independent":null,"weighted":-0.13389251306676067,"switch":false},{"n":176,"difference":-0.14204545454545456,"se":0.06279446570565403,"independent":null,"weighted":-0.12842751253342352,"switch":false},{"n":184,"difference":-0.1793478260869565,"se":0.06472925541719272,"independent":null,"weighted":-0.16260682576740687,"switch":false},{"n":192,"difference":-0.171875,"se":0.062079327075371,"independent":null,"weighted":-0.15647071913467453,"switch":false}],"mean":-0.024739583333333332,"se":0.029033168319870094},{"title":"要用对 2 管对 7 吗？","hand":"3 4 5 6 7 8 8 9 10 10 J J Q K 2 2 BJ","before":[["landlord",["7","7"]],["landlord_down",[]]],"bottom":["3","10","K"],"last":["7","7"],"scores":[-1.0,1.0],"hands":{"landlord":[3,3,4,6,6,9,10,10,11,12,13,13,14,14,14,17,17,30],"landlord_down":[3,4,4,5,5,5,6,7,8,8,9,9,11,12,12,13,14],"landlord_up":[3,4,5,6,7,8,8,9,10,10,11,11,12,13,17,17,20]},"paths":[[["landlord_up",[17,17]],["landlord",[]],["landlord_down",[]],["landlord_up",[8,9,10,11,12,13]],["landlord",[9,10,11,12,13,14]],["landlord_down",[]],["landlord_up",[]],["landlord",[4]],["landlord_down",[]],["landlord_up",[11]],["landlord",[13]],["landlord_down",[]],["landlord_up",[20]],["landlord",[30]],["landlord_down",[]],["landlord_up",[]],["landlord",[10]],["landlord_down",[11]],["landlord_up",[]],["landlord",[17]],["landlord_down",[]],["landlord_up",[]],["landlord",[3,3]],["landlord_down",[12,12]],["landlord_up",[]],["landlord",[14,14]],["landlord_down",[]],["landlord_up",[]],["landlord",[17]],["landlord_down",[]],["landlord_up",[]],["landlord",[6,6]]],[["landlord_up",[10,10]],["landlord",[]],["landlord_down",[]],["landlord_up",[12]],["landlord",[13]],["landlord_down",[14]],["landlord_up",[]],["landlord",[]],["landlord_down",[3]],["landlord_up",[8]],["landlord",[10]],["landlord_down",[]],["landlord_up",[13]],["landlord",[30]],["landlord_down",[]],["landlord_up",[]],["landlord",[3,3]],["landlord_down",[9,9]],["landlord_up",[17,17]],["landlord",[]],["landlord_down",[]],["landlord_up",[3,4,5,6,7,8,9]],["landlord",[]],["landlord_down",[]],["landlord_up",[20]],["landlord",[]],["landlord_down",[]],["landlord_up",[11,11]]]],"moves":[[17,17],[10,10]],"points":[{"n":8,"difference":0.0,"se":0.5669467095138409,"independent":-0.375,"weighted":-0.021266000611441477,"switch":false},{"n":16,"difference":0.0625,"se":0.3091486966924924,"independent":-0.0625,"weighted":0.011237555079989962,"switch":false},{"n":24,"difference":0.2916666666666667,"se":0.24435041559994278,"independent":0.125,"weighted":0.14555799961090088,"switch":false},{"n":32,"difference":0.09375,"se":0.24329465326318128,"independent":-0.03125,"weighted":0.046241384286146894,"switch":false},{"n":40,"difference":0.025,"se":0.2132997770083102,"independent":-0.075,"weighted":0.006742533047993978,"switch":false},{"n":48,"difference":0.14583333333333334,"se":0.19971074680073395,"independent":0.08333333333333333,"weighted":0.0941845879835241,"switch":false},{"n":56,"difference":0.19642857142857142,"se":0.17731702267580585,"independent":0.08928571428571429,"weighted":0.13690199977473208,"switch":false},{"n":64,"difference":0.140625,"se":0.16497232136172477,"independent":0.125,"weighted":0.10005419027237665,"switch":false},{"n":72,"difference":0.16666666666666666,"se":0.1519307147914029,"independent":0.06944444444444445,"weighted":0.12396252155303955,"switch":false},{"n":80,"difference":0.0875,"se":0.14252886671864498,"independent":0.0125,"weighted":0.06404551982879639,"switch":false},{"n":88,"difference":0.10227272727272728,"se":0.1352652998348539,"independent":-0.011363636363636364,"weighted":0.07781992576740406,"switch":false},{"n":96,"difference":0.14583333333333334,"se":0.12908174910968775,"independent":0.07291666666666667,"weighted":0.11555648261103137,"switch":false},{"n":104,"difference":0.15384615384615385,"se":0.12355908170134453,"independent":null,"weighted":0.12423025792644869,"switch":false},{"n":112,"difference":0.15178571428571427,"se":0.11912501506019062,"independent":null,"weighted":0.12427690896120938,"switch":false},{"n":120,"difference":0.14166666666666666,"se":0.11120415105539652,"independent":null,"weighted":0.11717537130628314,"switch":false},{"n":128,"difference":0.1015625,"se":0.10687480933698515,"independent":null,"weighted":0.08381454042486243,"switch":false},{"n":136,"difference":0.0661764705882353,"se":0.10290031868907383,"independent":null,"weighted":0.05387533322358743,"switch":false},{"n":144,"difference":0.09027777777777778,"se":0.10094406470972361,"independent":null,"weighted":0.0756375120907295,"switch":false},{"n":152,"difference":0.07894736842105263,"se":0.09679704802975019,"independent":null,"weighted":0.06630553478418394,"switch":false},{"n":160,"difference":0.05625,"se":0.09722844581757248,"independent":null,"weighted":0.046691955460442434,"switch":false},{"n":168,"difference":0.02976190476190476,"se":0.0941796310843509,"independent":null,"weighted":0.023428467994040632,"switch":false},{"n":176,"difference":0.0,"se":0.09152389511282491,"independent":null,"weighted":-0.003038000087348782,"switch":false},{"n":184,"difference":0.010869565217391304,"se":0.0882060087426438,"independent":null,"weighted":0.006885058739606072,"switch":false},{"n":192,"difference":0.052083333333333336,"se":0.0882307380673364,"independent":null,"weighted":0.04436109425886622,"switch":false}],"mean":0.10677083333333333,"se":0.03850256919498333},{"title":"小王留不留？","hand":"4 5 6 7 8 8 8 9 10 10 J J J Q Q Q K 2 BJ","before":[["landlord",["A"]],["landlord_down",["2"]],["landlord_up",[]]],"bottom":["7","8","9"],"last":["2"],"scores":[-1.0,1.0],"hands":{"landlord":[4,5,6,7,8,8,8,9,10,10,11,11,11,12,12,12,13,17,20],"landlord_down":[3,3,3,5,5,6,7,7,8,10,11,13,14,14,17,30],"landlord_up":[3,4,4,4,5,6,6,7,9,9,9,10,12,13,13,14,17]},"paths":[[["landlord",[20]],["landlord_down",[]],["landlord_up",[]],["landlord",[17]],["landlord_down",[30]],["landlord_up",[]],["landlord",[]],["landlord_down",[8]],["landlord_up",[12]],["landlord",[13]],["landlord_down",[14]],["landlord_up",[]],["landlord",[]],["landlord_down",[10]],["landlord_up",[]],["landlord",[]],["landlord_down",[7]],["landlord_up",[10]],["landlord",[]],["landlord_down",[11]],["landlord_up",[]],["landlord",[]],["landlord_down",[7]],["landlord_up",[]],["landlord",[10]],["landlord_down",[13]],["landlord_up",[]],["landlord",[]],["landlord_down",[6]],["landlord_up",[7]],["landlord",[12]],["landlord_down",[14]],["landlord_up",[]],["landlord",[]],["landlord_down",[17]],["landlord_up",[]],["landlord",[]],["landlord_down",[3,3,3,5,5]]],[["landlord",[]],["landlord_down",[8]],["landlord_up",[12]],["landlord",[13]],["landlord_down",[17]],["landlord_up",[]],["landlord",[20]],["landlord_down",[]],["landlord_up",[]],["landlord",[4,5,6,7,8,9,10]],["landlord_down",[]],["landlord_up",[]],["landlord",[10,11,11,11,12,12,12,17]],["landlord_down",[]],["landlord_up",[]],["landlord",[8,8]]]],"moves":[[20],[]],"points":[{"n":8,"difference":-0.25,"se":0.4531634835874829,"independent":0.25,"weighted":-0.08368129229168533,"switch":false},{"n":16,"difference":0.0625,"se":0.26565563548825133,"independent":0.25,"weighted":0.0128831902960379,"switch":false},{"n":24,"difference":0.20833333333333334,"se":0.20833333333333337,"independent":0.25,"weighted":0.09759915720107479,"switch":false},{"n":32,"difference":0.28125,"se":0.17525542994671078,"independent":0.28125,"weighted":0.1572140968749896,"switch":false},{"n":40,"difference":0.275,"se":0.16403368947277652,"independent":0.3,"weighted":0.16918647147176516,"switch":false},{"n":48,"difference":0.3125,"se":0.14633904211872836,"independent":0.16666666666666666,"weighted":0.20699373187499198,"switch":true},{"n":56,"difference":0.25,"se":0.13781693108434281,"independent":0.07142857142857142,"weighted":0.17294309270832614,"switch":false},{"n":64,"difference":0.234375,"se":0.12547961064847174,"independent":0.03125,"weighted":0.16848327013080744,"switch":false},{"n":72,"difference":0.2777777777777778,"se":0.1206759493456678,"independent":0.1111111111111111,"weighted":0.20733575777924934,"switch":true},{"n":80,"difference":0.3875,"se":0.11866044257844056,"independent":0.225,"weighted":0.2989172669730337,"switch":true},{"n":88,"difference":0.42045454545454547,"se":0.11281705688972238,"independent":0.2840909090909091,"weighted":0.3317232839204495,"switch":true},{"n":96,"difference":0.4270833333333333,"se":0.10652484232405014,"independent":0.28125,"weighted":0.3431318748410969,"switch":true},{"n":104,"difference":0.3942307692307692,"se":0.10263360773481274,"independent":null,"weighted":0.32134572405753525,"switch":true},{"n":112,"difference":0.36607142857142855,"se":0.09575576210965944,"independent":null,"weighted":0.3021609047108167,"switch":true},{"n":120,"difference":0.39166666666666666,"se":0.09265446889875001,"independent":null,"weighted":0.3273912762764045,"switch":true},{"n":128,"difference":0.3984375,"se":0.08897093476535836,"independent":null,"weighted":0.33659707487499624,"switch":true},{"n":136,"difference":0.40441176470588236,"se":0.08567219563970895,"independent":null,"weighted":0.3448706407041104,"switch":true},{"n":144,"difference":0.3472222222222222,"se":0.08832346145108054,"independent":null,"weighted":0.29812988693523756,"switch":true},{"n":152,"difference":0.34210526315789475,"se":0.08662027923242013,"independent":null,"weighted":0.2959170185703991,"switch":true},{"n":160,"difference":0.3375,"se":0.08499329422309199,"independent":null,"weighted":0.2938986880837881,"switch":true},{"n":168,"difference":0.36904761904761907,"se":0.08339441323403318,"independent":null,"weighted":0.32362926963815497,"switch":true},{"n":176,"difference":0.3806818181818182,"se":0.08706884837042775,"independent":null,"weighted":0.3358058648042901,"switch":true},{"n":184,"difference":0.3858695652173913,"se":0.08435520899761342,"independent":null,"weighted":0.3421823360740264,"switch":true},{"n":192,"difference":0.375,"se":0.08173644488438783,"independent":null,"weighted":0.33406337023948335,"switch":true}],"mean":0.26953125,"se":0.04389946668312899},{"title":"连对还是单 Q？","hand":"5 5 6 6 7 7 9 9 10 10 10 Q K K BJ","before":[["landlord",["4"]],["landlord_down",["8"]],["landlord_up",["Q"]],["landlord",["K"]],["landlord_down",["2"]],["landlord_up",[]],["landlord",[]]],"bottom":["J","K","2"],"last":[],"scores":[-1.0,-2.0],"hands":{"landlord":[3,3,6,8,9,10,11,11,11,11,12,12,13,14,14,17,17,30],"landlord_down":[5,5,6,6,7,7,9,9,10,10,10,12,13,13,20],"landlord_up":[3,3,4,4,4,5,5,6,7,7,8,8,9,14,14,17]},"paths":[[["landlord_down",[5,5,6,6,7,7]],["landlord_up",[]],["landlord",[]],["landlord_down",[9,9,10,10,10]],["landlord_up",[]],["landlord",[11,11,11,14,14]],["landlord_down",[]],["landlord_up",[]],["landlord",[12]],["landlord_down",[]],["landlord_up",[17]],["landlord",[30]],["landlord_down",[]],["landlord_up",[]],["landlord",[8,9,10,11,12,13]],["landlord_down",[]],["landlord_up",[]],["landlord",[3,3]],["landlord_down",[]],["landlord_up",[]],["landlord",[17,17]],["landlord_down",[]],["landlord_up",[]],["landlord",[6]]],[["landlord_down",[12]],["landlord_up",[]],["landlord",[13]],["landlord_down",[20]],["landlord_up",[]],["landlord",[30]],["landlord_down",[]],["landlord_up",[]],["landlord",[8]],["landlord_down",[9]],["landlord_up",[]],["landlord",[10]],["landlord_down",[]],["landlord_up",[14]],["landlord",[17]],["landlord_down",[]],["landlord_up",[]],["landlord",[6]],["landlord_down",[9]],["landlord_up",[14]],["landlord",[17]],["landlord_down",[]],["landlord_up",[]],["landlord",[3,3]],["landlord_down",[]],["landlord_up",[8,8]],["landlord",[12,12]],["landlord_down",[13,13]],["landlord_up",[]],["landlord",[14,14]],["landlord_down",[]],["landlord_up",[]],["landlord",[9]],["landlord_down",[]],["landlord_up",[]],["landlord",[11,11,11,11]]]],"moves":[[5,5,6,6,7,7],[12]],"points":[{"n":8,"difference":0.25,"se":0.5900968443520823,"independent":0.5,"weighted":0.06746343629700798,"switch":false},{"n":16,"difference":0.25,"se":0.3476108935769035,"independent":0.5625,"weighted":0.10802711711989509,"switch":false},{"n":24,"difference":0.3333333333333333,"se":0.2530013079724071,"independent":0.8333333333333334,"weighted":0.1792949140071869,"switch":false},{"n":32,"difference":0.25,"se":0.19050019050028574,"independent":0.625,"weighted":0.1517110810830043,"switch":false},{"n":40,"difference":0.3,"se":0.1648620246736257,"independent":0.75,"weighted":0.1981496036052704,"switch":false},{"n":48,"difference":0.2916666666666667,"se":0.1426644047676464,"independent":0.6875,"weighted":0.20424965023994446,"switch":false},{"n":56,"difference":0.25,"se":0.13302182225035558,"independent":0.6071428571428571,"weighted":0.1827496870567924,"switch":false},{"n":64,"difference":0.21875,"se":0.12493798064614502,"independent":0.59375,"weighted":0.1653449549561455,"switch":false},{"n":72,"difference":0.2777777777777778,"se":0.11904389292924233,"independent":0.5416666666666666,"weighted":0.21618452409039374,"switch":true},{"n":80,"difference":0.25,"se":0.11999472562248388,"independent":0.5125,"weighted":0.19888976216316223,"switch":false},{"n":88,"difference":0.23863636363636365,"se":0.11197187447951454,"independent":0.4772727272727273,"weighted":0.19341644644737244,"switch":true},{"n":96,"difference":0.23958333333333334,"se":0.10444589767403828,"independent":0.4166666666666667,"weighted":0.1973187604854847,"switch":true},{"n":104,"difference":0.22115384615384615,"se":0.09657766937954104,"independent":null,"weighted":0.18458851787351793,"switch":true},{"n":112,"difference":0.21428571428571427,"se":0.09183928823235887,"independent":null,"weighted":0.1809770925478502,"switch":true},{"n":120,"difference":0.23333333333333334,"se":0.08913946939862574,"independent":null,"weighted":0.1992069729736873,"switch":true},{"n":128,"difference":0.2578125,"se":0.08751131377221898,"independent":null,"weighted":0.22222281227240692,"switch":true},{"n":136,"difference":0.29411764705882354,"se":0.08801715955868016,"independent":null,"weighted":0.25569856548920655,"switch":true},{"n":144,"difference":0.3125,"se":0.08504577929876694,"independent":null,"weighted":0.2737132696116843,"switch":true},{"n":152,"difference":0.2894736842105263,"se":0.08330045886511737,"independent":null,"weighted":0.25516846637393154,"switch":true},{"n":160,"difference":0.2625,"se":0.08052866789039327,"independent":null,"weighted":0.23271653453509014,"switch":true},{"n":168,"difference":0.23214285714285715,"se":0.08525997006460494,"independent":null,"weighted":0.20685625646976716,"switch":true},{"n":176,"difference":0.23863636363636365,"se":0.08217365061126092,"independent":null,"weighted":0.21371926640977665,"switch":true},{"n":184,"difference":0.21739130434782608,"se":0.08107006417220217,"independent":null,"weighted":0.19553419713880502,"switch":true},{"n":192,"difference":0.21875,"se":0.07829660472535399,"independent":null,"weighted":0.1975895104543218,"switch":true}],"mean":0.24479166666666666,"se":0.03900054390572078}],"sensitivity":{"actual":{"twos":2,"hybrid":[-2.0,-2.0],"student":[-2.0,-2.0],"raw":[2.0,-2.0],"teammate_covers":true},"uniform":{"hybrid":{"n":4096,"mean":0.153076171875,"se":0.01868984110570648,"ci":[0.1164440833078153,0.1897082604421847]},"student":{"n":4096,"mean":0.12060546875,"se":0.01856084137745961,"ci":[0.08422621965017917,0.15698471784982082]},"raw":{"n":4096,"mean":0.116455078125,"se":0.017831883771862445,"ci":[0.0815045859321496,0.1514055703178504]},"raw_vs_hybrid":{"n":4096,"mean":-0.03662109375,"se":0.02392435034640588,"ci":[-0.08351282042895553,0.010270632928955525]},"teammate_covers":3374,"landlord_twos":{"0":{"n":586,"hybrid":{"n":586,"mean":-0.06825938566552901,"se":0.04418489387700439,"ci":[-0.1548617776644576,0.01834300633339958]},"student":{"n":586,"mean":-0.09215017064846416,"se":0.043845379998065585,"ci":[-0.1780871154446727,-0.006213225852255616]},"raw":{"n":586,"mean":0.034129692832764506,"se":0.04681499530711582,"ci":[-0.0576276979691825,0.12588708363471152]}},"1":{"n":1670,"hybrid":{"n":1670,"mean":0.041916167664670656,"se":0.029714964433010378,"ci":[-0.016325162624029686,0.100157497953371]},"student":{"n":1670,"mean":-0.009580838323353293,"se":0.029538041325932768,"ci":[-0.06747539932218152,0.04831372267547493]},"raw":{"n":1670,"mean":0.004790419161676647,"se":0.028625824365019696,"ci":[-0.05131619659376196,0.060897034917115254]}},"2":{"n":1486,"hybrid":{"n":1486,"mean":0.310228802153432,"se":0.031660546740753644,"ci":[0.24817413054155488,0.3722834737653091]},"student":{"n":1486,"mean":0.29878869448183043,"se":0.03141161577561179,"ci":[0.23722192756163132,0.3603554614020295]},"raw":{"n":1486,"mean":0.2335127860026918,"se":0.029542840336929305,"ci":[0.17560881894231034,0.29141675306307324]}},"3":{"n":354,"hybrid":{"n":354,"mean":0.384180790960452,"se":0.05740220364569618,"ci":[0.27167247181488746,0.4966891101060165]},"student":{"n":354,"mean":0.3389830508474576,"se":0.05596005946901948,"ci":[0.22930133428817945,0.4486647674067358]},"raw":{"n":354,"mean":0.288135593220339,"se":0.05033539098898857,"ci":[0.1894782268819214,0.3867929595587566]}}}},"learned":{"hybrid":{"n":4096,"mean":0.037841796875,"se":0.02284414322754957,"ci":[-0.0069327238509971564,0.08261631760099716]},"student":{"n":4096,"mean":0.029052734375,"se":0.022611214007681693,"ci":[-0.015265245080056118,0.07337071383005611]},"raw":{"n":4096,"mean":-0.102783203125,"se":0.019450636095328853,"ci":[-0.14090644987184456,-0.06465995637815544]},"raw_vs_hybrid":{"n":4096,"mean":-0.140625,"se":0.03105191339594793,"ci":[-0.20148675025605794,-0.07976324974394206]},"teammate_covers":3725,"landlord_twos":{"0":{"n":1730,"hybrid":{"n":1730,"mean":-0.15375722543352602,"se":0.03576027758815769,"ci":[-0.2238473695063151,-0.08366708136073694]},"student":{"n":1730,"mean":-0.12716763005780346,"se":0.03494187542390293,"ci":[-0.19565370588865322,-0.05868155422695372]},"raw":{"n":1730,"mean":0.003468208092485549,"se":0.03033206825672579,"ci":[-0.055982645690697,0.06291906187566809]}},"1":{"n":1788,"hybrid":{"n":1788,"mean":0.17505592841163312,"se":0.035241237719435006,"ci":[0.10598310248154051,0.2441287543417257]},"student":{"n":1788,"mean":0.12863534675615212,"se":0.03534856144962183,"ci":[0.05935216631489333,0.19791852719741093]},"raw":{"n":1788,"mean":-0.23378076062639822,"se":0.0304588535113878,"ci":[-0.2934801135087183,-0.17408140774407813]}},"2":{"n":541,"hybrid":{"n":541,"mean":0.17929759704251386,"se":0.052120376289768885,"ci":[0.07714165951456685,0.28145353457046085]},"student":{"n":541,"mean":0.17929759704251386,"se":0.052120376289768885,"ci":[0.07714165951456685,0.28145353457046085]},"raw":{"n":541,"mean":-0.033271719038817,"se":0.04336598881167237,"ci":[-0.11826905710969485,0.051725619032060834]}},"3":{"n":37,"hybrid":{"n":37,"mean":0.2972972972972973,"se":0.20454617188725638,"ci":[-0.10361319960172516,0.6982077941963198]},"student":{"n":37,"mean":0.32432432432432434,"se":0.2159345011568808,"ci":[-0.098907297943162,0.7475559465918107]},"raw":{"n":37,"mean":0.24324324324324326,"se":0.1308634148318374,"ci":[-0.013249049827158021,0.49973553631364453]}}}}},"tail":{"idx":1974,"n":1858,"total":66,"delta":56,"earlier_bombs":1,"hands":{"landlord":[6,6,6,8,8,8,8,9,9,9,9,10,11,13,13],"landlord_down":[3,3,3,3,4,5,6,10,11,11,14,14,20,30],"landlord_up":[4,5,5,5,10,10,12,12,12,12,14,17]},"learned":{"action":[6],"simulated":7.75,"bombs":[[9,9,9,9],[12,12,12,12]],"score":8.0,"history":[["landlord_down",[6]],["landlord_up",[14]],["landlord",[]],["landlord_down",[]],["landlord_up",[4]],["landlord",[10]],["landlord_down",[11]],["landlord_up",[17]],["landlord",[]],["landlord_down",[]],["landlord_up",[10]],["landlord",[11]],["landlord_down",[14]],["landlord_up",[]],["landlord",[9,9,9,9]],["landlord_down",[]],["landlord_up",[12,12,12,12]],["landlord",[]],["landlord_down",[]],["landlord_up",[5,5,5,10]]]},"learned_mean":{"action":[11,11],"simulated":8.416666666666666,"bombs":[[3,3,3,3],[9,9,9,9],[20,30],[8,8,8,8],[12,12,12,12]],"score":64.0,"history":[["landlord_down",[11,11]],["landlord_up",[]],["landlord",[13,13]],["landlord_down",[14,14]],["landlord_up",[]],["landlord",[]],["landlord_down",[6]],["landlord_up",[14]],["landlord",[]],["landlord_down",[]],["landlord_up",[17]],["landlord",[]],["landlord_down",[]],["landlord_up",[10,10]],["landlord",[]],["landlord_down",[]],["landlord_up",[4,5,5,5]],["landlord",[6,6,6,11]],["landlord_down",[3,3,3,3]],["landlord_up",[]],["landlord",[9,9,9,9]],["landlord_down",[20,30]],["landlord_up",[]],["landlord",[]],["landlord_down",[5]],["landlord_up",[]],["landlord",[8,8,8,8]],["landlord_down",[]],["landlord_up",[12,12,12,12]]]}},"ledger":{"v1.0":{"dev100":{"games":200,"wins":102,"score":0.145,"se":0.0641},"test200":{"games":400,"wins":215,"score":0.1375,"se":0.0383}},"v1.1-ar":{"dev100":{"games":200,"wins":102,"score":0.075,"se":0.0548},"test200":{"games":400,"wins":209,"score":0.0975,"se":0.032}},"v2.1-dp":{"dev100":{"games":200,"wins":103,"score":0.165,"se":0.0551},"test200":{"games":400,"wins":210,"score":0.095,"se":0.0299}},"v2.1":{"dev100":{"games":200,"wins":103,"score":0.18,"se":0.0566},"test200":{"games":400,"wins":213,"score":0.1125,"se":0.0312}},"v2.7":{"dev100":{"games":200,"wins":104,"score":0.255,"se":0.0645},"test200":{"games":400,"wins":223,"score":0.2175,"se":0.0383}},"v2.9":{"dev100":{"games":200,"wins":107,"score":0.285,"se":0.0726},"test200":{"games":400,"wins":222,"score":0.1975,"se":0.0365}}}};
+const $=s=>document.querySelector(s)
+const menu=$('#contents details')
+menu.addEventListener('click',e=>{
+ if(e.target.closest('a')) menu.open=false
+})
+document.addEventListener('click',e=>{
+ if(!menu.contains(e.target)) menu.open=false
+})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&menu.open){
+    menu.open=false
+    menu.querySelector('summary').focus()
+ }
+})
+const sections=[...document.querySelectorAll('article h2')]
+const links=[...menu.querySelectorAll('a')]
+function activeSection(){
+ const idx=sections.findLastIndex(h=>h.getBoundingClientRect().top<115)
+ links.forEach((link,i)=>{
+   if(i===idx)link.setAttribute('aria-current','location')
+   else link.removeAttribute('aria-current')
+ })
+}
+menu.addEventListener('toggle',()=>{if(menu.open) activeSection()})
+document.querySelectorAll('.scroll').forEach(table=>{
+ const hint=document.createElement('div')
+ hint.className='scrollHint'
+ hint.textContent='可左右滑动表格 →'
+ table.before(hint)
+ function showHint(){
+   hint.hidden=table.scrollWidth<=table.clientWidth+2
+ }
+ if(window.ResizeObserver)new ResizeObserver(showHint).observe(table)
+ showHint()
+})
+const pct=p=>(100*p).toFixed(1)+'%'
+const val=x=>(x>0?'+':'')+x.toFixed(3)
+const label=x=>({BJ:'小王',RJ:'大王',11:'J',12:'Q',13:'K',14:'A',17:'2',20:'小王',30:'大王'})[x]||x
+const cards=xs=>'<span class="cards">'+xs.map(x=>'<span class="card">'+label(x)+'</span>').join('')+'</span>'
+function bar(title,p,alt=false){
+  return '<div class="bar"><span>'+title+'</span><div class="track"><div class="fill '+(alt?'alt':'')+'" style="width:'+100*p+'%"></div></div><b>'+pct(p)+'</b></div>'
+}
+function section(id,tag,title,body){
+ const element=$('#'+id)
+ element.innerHTML='<div class="tag">'+tag+'</div><h3>'+title+'</h3>'+body
+ element.hidden=false
+}
+// Adjacent contrasts on the same 2,000 deals, with paired 95% intervals.
+// https://github.com/xingjian-zhang/doudizhu-ai-cli/blob/a8d61a1/docs/experiments/report-20261229.csv
+const comparisons=[
+ ['直接出牌 → 随机分牌试打',.01150,-.01859,.04159],
+ ['随机分牌 → 根据牌谱分牌',.13325,.09457,.17193],
+ ['再开启明牌求解',.00200,-.01930,.02330]
+]
+const position=x=>100*(x+.05)/.25
+const effectRows=comparisons.map(([name,d,lo,hi])=>`
+ <div class="effect">
+   <div class="row"><span>${name}</span><b>${val(Math.round(d*1000)/1000)}</b></div>
+   <div class="estimate" aria-hidden="true">
+     <i style="left:${position(lo)}%;width:${position(hi)-position(lo)}%"></i>
+     <em style="left:${position(d)}%"></em>
+   </div>
+   <div class="bounds">95% 区间　${val(lo)} 到 ${val(hi)}</div>
+ </div>`).join('')
+section('effects','2,000 副新牌 · 同一个对手','每改一处，每局多赚几分',effectRows+
+ '<div class="ticks" aria-hidden="true">'+['−0.05','0','0.05','0.10','0.15','0.20'].map((v,i)=>'<span style="--tick:'+i+'">'+v+'</span>').join('')+'</div>'+
+ '<p class="note">每行都跟上一步比。圆点是平均分差，横线是配对估计的 95% 区间，虚线表示打平。各组搜索每步最多用一秒。</p>')
+
+// Exact binomial majority probability for an odd number of independent draws.
+function majority(n,p){
+ let mass=(1-p)**n, sum=0
+ for(let k=1;k<=n;k++){
+   mass*=((n-k+1)/k)*p/(1-p)
+   if(k>n/2)sum+=mass
+ }
+ return sum
+}
+const rate=(n,p)=>.2+.6*majority(n,p)
+const plotX=n=>(n-1)/98*100
+const plotY=y=>100*(1-y)
+function curve(p){
+ return Array.from({length:50},(_,i)=>{
+   const n=2*i+1
+   return plotX(n)+','+plotY(rate(n,p))
+ }).join(' ')
+}
+section('bias','假设的两种走法 · 真实概率 80%','多试几次，最后选得更好吗？',`
+ <div class="key"><span>按 80% 分牌</span><span>按 ⅓ 分牌</span></div>
+ <div class="plotWrap">
+   <div class="plot" aria-hidden="true">
+    ${[0,20,40,60,80,100].map(y=>`<span style="bottom:${y}%">${y}%</span>`).join('')}
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+      <polyline points="${curve(.8)}" fill="none" stroke="#056456" stroke-width="3" vector-effect="non-scaling-stroke"/>
+      <polyline points="${curve(1/3)}" fill="none" stroke="#a3402a" stroke-width="3" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>
+    </svg>
+    <div id="cross"><i></i><i></i></div>
+   </div>
+   <div class="plotLabels">${[1,25,51,75,99].map(n=>`<span style="--mark:${plotX(n)}%">${n}</span>`).join('')}</div>
+ </div>
+ <label for="draws">每种走法各试 <b id="drawCount"></b> 次</label>
+ <input id="draws" type="range" min="1" max="99" step="2" value="9">
+ <output for="draws" id="winRates"></output>
+ <div class="note">横轴是模拟次数，纵轴是最终选定走法在这批局面中的平均胜率。只取奇数次，避免平票。两条线都由二项分布直接算出。</div>`)
+function updateDraws(){
+ const n=Number($('#draws').value)
+ $('#drawCount').textContent=n
+ $('#cross').style.left=plotX(n)+'%'
+ $('#cross i').style.top=plotY(rate(n,.8))+'%'
+ $('#cross i:last-child').style.top=plotY(rate(n,1/3))+'%'
+ $('#winRates').innerHTML='按 80% 分牌，胜率 <b>'+pct(rate(n,.8))+'</b>。按三分之一分牌，胜率 <strong>'+pct(rate(n,1/3))+'</strong>。'
+}
+$('#draws').oninput=updateDraws
+updateDraws()
+
+section('flow','一次决策','每次发完牌，把还在考虑的走法都试一遍',`
+ <div class="flow">
+  <div><b>b</b><span>根据公开记录和自己的手牌，给另外两家分牌。</span></div>
+  <div><b>π</b><span>复制同一副牌，分别从甲、乙开始往后打。轮到谁，谁只能看自己的牌和公开记录。</span></div>
+  <div><b>N</b><span>重复 N 次，比较两种走法的平均得分。实际程序会提前淘汰落后者。</span></div>
+ </div>`)
+
+section('fusion','同一条出牌记录 · 两种暗牌','下一步能看到什么？',`
+ <div class="choices"><button data-sees="no" aria-pressed="true">暗牌看不见</button>
+ <button data-sees="yes" aria-pressed="false">提前看见暗牌</button></div>
+ <div class="tree">
+   <span id="info"></span>
+   <div><span>有关键牌 · 80%</span><b>选甲，赢</b></div>
+   <div><span>没有 · 20%</span><b id="branchB"></b></div>
+ </div>
+ <output id="fusionScore"></output>`)
+function chooseFuture(sees){
+ document.querySelectorAll('[data-sees]').forEach(b=>b.setAttribute('aria-pressed',String((b.dataset.sees==='yes')===sees)))
+ $('#info').textContent=sees?'可以分别选':'两边必须选同一个'
+ $('#branchB').textContent=sees?'选乙，赢':'选甲，输'
+ $('#fusionScore').innerHTML=sees?'摊开牌，最高胜率 <b>100%</b>。':'只用公开记录，每次都选甲，最高胜率 <b>80%</b>。'
+}
+document.querySelectorAll('[data-sees]').forEach(b=>b.onclick=()=>chooseFuture(b.dataset.sees==='yes'))
+chooseFuture(false)
+
+section('sharing','两种网络结构','同一份手牌，要算几遍？',`
+ <label for="moves">合法出法共 <b id="moveCount"></b> 种</label>
+ <input type="range" min="1" max="36" value="27" id="moves">
+ <output id="sharedWork"></output>
+ <div class="note">每格代表一份输入。可以并行处理，格数不代表耗时。</div>`)
+function updateWork(){
+ const n=Number($('#moves').value)
+ $('#moveCount').textContent=n
+ const tiles=m=>'<div class="tiles" aria-hidden="true">'+'<i></i>'.repeat(m)+'</div>'
+ $('#sharedWork').innerHTML='<div>原版　局面和动作一起算 <b>'+n+'</b> 份</div>'+tiles(n)+
+   '<div>拆开后　算 <b>1</b> 份局面</div>'+tiles(1)+
+   '<div>再分别处理 <b>'+n+'</b> 份动作和余牌</div>'+tiles(n)
+}
+$('#moves').oninput=updateWork
+updateWork()
+
+section('hand','试着出牌','轮到你先出',`
+  你　${cards([7,7,13])}　→　地主　${cards(['?','?'])}　→　搭档　${cards(['?'])}
+  <div class="choices"><button data-play="pair">出对 7</button><button data-play="K">出 K</button><button data-play="7">拆一张 7</button></div>
+  <output id="answer">选一手牌，看看地主拿两张 8 或一张 8 和一张 A 时的结果。</output>
+  <label for="chance">你估计搭档手里是 A 的概率</label>
+  <input id="chance" type="range" min="0" max="300" value="100">
+  <div id="odds"></div>`)
+function odds(){
+ const p=$('#chance').value/300
+ $('#chance').setAttribute('aria-valuetext',pct(p))
+ $('#odds').innerHTML=bar('出对 7 赢',1-p)+bar('出单张赢',p,true)+'<p class="note">搭档有 A 的概率为 '+pct(p)+'。'+(p===0.5?'两种出法胜算相同。':p>0.5?'单张更有利。':'对 7 更有利。')+'</p>'
+}
+$('#chance').oninput=odds
+odds()
+document.querySelectorAll('[data-play]').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('[data-play]').forEach(x=>x.setAttribute('aria-pressed',x===b))
+ const pair=b.dataset.play==='pair'
+ $('#answer').innerHTML='地主拿 88，搭档拿 A。<b>'+(pair?'地主出完，你输。':b.dataset.play==='K'?'地主过，搭档出 A，你赢。':'地主即便拆 8，搭档也能用 A 走完。')+'</b><br>地主拿 8A，搭档拿 8。<b>'+(pair?'都接不了，你出 K 走完。':'地主出 A 再出 8，你输。')+'</b>'
+})
+// The same versions on two sets of deals, always against the original ResNet.
+section('ledger','实验记录','两版程序的成绩单',`
+ <label for="versions">比较哪两版</label>
+ <select id="versions">
+   <option value="v1.0 v1.1-ar">初次尝试自回归</option>
+   <option value="v2.1-dp v2.1">换了训练数据后再试</option>
+   <option value="v2.7 v2.9">后期两个搜索版本</option>
+ </select>
+ <div class="choices" role="group" aria-label="切换对局">
+   <button data-suite="dev100" aria-pressed="true">开发牌 100 副</button>
+   <button data-suite="test200" aria-pressed="false">测试牌 200 副</button>
+ </div>
+ <div id="resultCards" aria-live="polite"></div>
+ <p class="note">每副换边打两局，对手固定为原版 ResNet。长条表示每局净分，标尺相同。两批牌都反复用过，分数接近时，换一批牌名次就可能变。</p>`)
+const suiteButtons=[...document.querySelectorAll('[data-suite]')]
+function showLedger(){
+ const suite=suiteButtons.find(b=>b.getAttribute('aria-pressed')==='true').dataset.suite
+ const versions=$('#versions').value.split(' ')
+ const rows=versions.map(v=>samples.ledger[v][suite])
+ const ledgerCard=(row,i)=>{
+   const total=Math.round(row.score*row.games)
+   return `<div class="experiment"><div class="version"><b>${versions[i]}</b><span>${row.wins} 胜 · ${row.games-row.wins} 负</span></div>
+    <div class="ledgerScore"><span>共赢 <strong>${total}</strong> 分</span><span>每局 +${row.score.toFixed(4)}</span></div>
+    <div class="track"><div class="fill" style="width:${row.score/.30*100}%"></div></div>
+    <div class="ledgerError">每局净分的标准误　${row.se.toFixed(4)}</div></div>`
+ }
+ const delta=Math.round((rows[1].score-rows[0].score)*rows[0].games)
+ $('#resultCards').innerHTML=rows.map(ledgerCard).join('')+
+   '<p>'+versions[1]+' 比 '+versions[0]+(delta>0?' 多赢了 ':' 少赢了 ')+Math.abs(delta)+' 分。</p>'
+}
+suiteButtons.forEach(button=>button.onclick=()=>{
+ suiteButtons.forEach(b=>b.setAttribute('aria-pressed',String(b===button)))
+ showLedger()
+})
+$('#versions').onchange=showLedger
+showLedger()
+const frames=samples.frames
+section('belief','对局回放','坐在地主的位置，猜下家有什么',`
+  <p class="note">每次停在地主出牌前。只用当时可见的记录，分别分牌 128 次。</p>
+  <div id="history"></div>
+  <details><summary>看自己的牌</summary><p id="self"></p></details>
+  <label for="turn">轮到地主行动　<b id="turnlabel"></b></label>
+  <input type="range" id="turn" min="0" max="${frames.length-1}" value="1">
+  <div class="row"><select aria-label="选择猜牌方法" id="model"><option value="learned">神经网络</option><option value="uniform">均匀随机</option><option value="rules">手写规则</option></select>
+  <button id="reveal" aria-pressed="false">翻开下家的牌</button></div>
+  <output id="reality"></output><div id="events"></div>`)
+const pretty=xs=>xs.length?xs.map(label).join(' '):'过'
+function frame(){
+ const i=Number($('#turn').value), row=frames[i], names=['小王','大王','有 2','至少两张 A','四张同点数','王炸']
+ $('#turnlabel').textContent=(i+1)+' / '+frames.length
+ $('#history').textContent=row.last.length?'上一轮　'+row.last.map((m,k)=>['地主','下家','上家'][k]+' '+pretty(m)).join(' → '):'刚发完牌，还没有人出过。'
+ $('#self').textContent='地主手牌　'+pretty(row.hand)
+ $('#turn').setAttribute('aria-valuetext','第 '+(i+1)+' 次轮到地主')
+ const open=$('#reveal').getAttribute('aria-pressed')==='true'
+ $('#reality').textContent=open?'下家剩牌（'+row.actual.length+' 张）　'+pretty(row.actual):'下家还剩 '+row.actual.length+' 张'
+ $('#events').innerHTML=row[$('#model').value].map((p,i)=>bar(names[i],p)).join('')
+}
+$('#turn').oninput=$('#model').onchange=frame
+$('#reveal').onclick=function(){
+ const open=this.getAttribute('aria-pressed')!=='true'
+ this.setAttribute('aria-pressed',open)
+ this.textContent=open?'扣回去':'翻开下家的牌'
+ frame()
+}
+frame()
+section('search','两种出法重算一次','多算一秒，换了哪手牌',`
+ <select aria-label="选择复盘案例" id="example"></select>
+ <p id="situation"></p>
+ <details id="before"><summary>看底牌和此前的出牌顺序</summary><div id="publicPlay"></div></details>
+ <svg viewBox="0 0 500 206" role="img" aria-label="横轴为模拟次数，纵轴为每次改选的平均分差，阴影表示正负两个标准误"></svg>
+ <label for="runs">模拟次数　<b id="n"></b></label><input id="runs" type="range" min="0" max="23" value="5">
+ <output id="decision"></output>
+ <details id="actual"><summary>翻开这局的牌，看两条路怎么走</summary><div id="paths"></div></details>
+ <p class="note">绿线表示改选后平均多得几分，阴影是上下两个标准误。每 8 次记录一次。分差不计先前炸弹的翻倍。这里只重算两种出法，不限时，也不中途淘汰。</p>`)
+$('#example').innerHTML=samples.cases.map((c,i)=>'<option value="'+i+'">'+c.title+'</option>').join('')
+const seats = {landlord:'地主', landlord_down:'地主下家', landlord_up:'地主上家'}
+function chart(){
+ const c=samples.cases[$('#example').value], i=Number($('#runs').value), p=c.points[i], points=c.points.slice(0,i+1)
+ const ymax=Math.max(.1,...c.points.map(t=>Math.abs(t.difference)+2*t.se))
+ const x=t=>62+(t.n-8)*420/184, y=v=>95-78*v/ymax
+ const coords=(pts,k)=>pts.map(t=>x(t)+','+y(t.difference+k*t.se)).join(' ')
+ $('#situation').textContent='你是'+seats[c.paths[0][0][0]]+'，手牌　'+c.hand.replaceAll('BJ','小王').replaceAll('RJ','大王')+'。'+(c.last.length?'跟 '+pretty(c.last):'自由出牌')+'。从「'+pretty(c.moves[0])+'」改为「'+pretty(c.moves[1])+'」。'
+ $('#search svg').innerHTML=[-ymax,0,ymax].map(v=>`<path stroke="#b2bfb9" d="M60 ${y(v)}H485"/><text x="1" y="${y(v)+5}">${v.toFixed(2)}</text>`).join('')+
+ [8,48,96,144,192].map(n=>`<text x="${x({n})}" y="199" text-anchor="middle">${n}</text>`).join('')+
+ `<polygon fill="#9dcabd" opacity=".55" points="${coords(points,2)} ${coords(points.slice().reverse(),-2)}"/>
+ <polyline points="${coords(points,0)}" fill="none" stroke="#056456" stroke-width="3"/><circle cx="${x(p)}" cy="${y(p.difference)}" r="5" fill="#a3402a"/>`
+ $('#n').textContent=p.n
+ $('#runs').setAttribute('aria-valuetext',p.n+' 次')
+ $('#decision').innerHTML='平均分差 <b>'+val(p.difference)+'</b>，标准误 '+p.se.toFixed(3)+'。按中盘规则，'+(p.switch?'改出「'+pretty(c.moves[1])+'」。':'仍选「'+pretty(c.moves[0])+'」。')+'<br>另抽 768 次的平均分差为 '+val(c.mean)+'。'
+}
+function plays(history){
+ return '<ol>'+history.map(([seat,move]) =>
+   '<li><span>'+seats[seat]+'</span><span'+(move.length?'':' class="pass"')+'>'+pretty(move)+'</span></li>'
+ ).join('')+'</ol>'
+}
+function replay() {
+ const c = samples.cases[$('#example').value]
+ const actor = c.paths[0][0][0]
+ $('#publicPlay').innerHTML = '<p>底牌　'+pretty(c.bottom)+'</p>'+plays(c.before)+'<p>轮到你了。</p>'
+ const hands = Object.entries(c.hands).map(([seat,hand]) =>
+   '<div><b>'+seats[seat]+(seat===actor?'（你）':'')+'</b>　'+pretty(hand)+'</div>'
+ ).join('')
+ const branches = c.paths.map((history,index) => {
+   const rows = plays(history)
+   const score = c.scores[index]
+   return '<details class="branch"><summary>'+(index?'搜索选择':'原选择')+'　'+pretty(c.moves[index])+
+     '　'+(score>0?'+':'')+score+' 分</summary>'+rows+'</details>'
+ }).join('')
+ $('#paths').innerHTML = hands+'<p class="note">只指定你的第一手，接下来三家交给原版网络。得分算在你这一方，计入此前炸弹的翻倍。</p>'+branches
+}
+$('#runs').oninput=chart
+$('#example').onchange=()=>{
+ $('#actual').open = false
+ $('#before').open = false
+ chart()
+ replay()
+}
+chart()
+replay()
+section('continuation','地主出了 A','先选分牌办法，再换陪练',`
+  <p>你坐在地主下家，手里还有一张 2。用它管住 A，还是过？</p>
+  <div class="field"><label for="sampler">另外两家拿什么牌</label>
+    <select id="sampler"><option value="learned">按牌谱猜</option><option value="uniform">均匀分牌</option><option value="actual">翻开原来那副牌</option></select></div>
+  <div class="field"><label for="continuationModel">三家接下来怎么打</label>
+    <select id="continuationModel"><option value="hybrid">搜索里的快慢两套网络</option><option value="student">全程用小网络</option><option value="raw">全程用原版网络</option></select></div>
+  <output id="contrast"></output>
+  <div id="range"></div>
+  <div id="twos"></div>
+  <p class="note">分差按农民一方算。换出牌模型时，另外两家的牌保持不变。换分牌方法时，重新抽一批牌。</p>
+  <button id="openPaths">回看原版网络打的两条路线</button>`)
+function contrast(){
+ const sampler=$('#sampler').value
+ const policy=$('#continuationModel').value
+ const outcome=samples.sensitivity[sampler][policy]
+ const actual=sampler==='actual'
+ const delta=actual?outcome[1]-outcome[0]:outcome.mean
+ const uncertain=!actual && outcome.ci[0]<=0 && outcome.ci[1]>=0
+ const wording=uncertain?'还分不清哪手好':delta===0?'两种出法同分':delta>0?'过牌得分更高':'出 2 得分更高'
+ const diff=actual?'这副牌上，出 2 得 '+outcome[0]+' 分，过牌得 '+outcome[1]+' 分。':
+   '抽 '+outcome.n.toLocaleString('en-US')+' 次牌，过牌比出 2 平均'+(delta>0?'多得 ':'少得 ')+Math.abs(delta).toFixed(3)+' 分。'
+ $('#contrast').innerHTML=diff+'<b>'+wording+'</b>。'
+ if(actual){
+   $('#range').innerHTML=''
+   $('#twos').textContent='地主手里恰好有一对 2。'
+   return
+ }
+ const counts=samples.sensitivity[sampler].landlord_twos
+ const atLeastTwo=counts[2].n+counts[3].n
+ $('#twos').innerHTML=bar('地主至少两张 2',atLeastTwo/outcome.n)
+ const [lo,hi]=outcome.ci
+ const caption='过牌得分减去出 2 的得分，95% 区间为 '+val(lo)+' 到 '+val(hi)+'。'+
+    (lo<=0&&hi>=0?'这个差别可能只是抽牌的波动。':'')
+ const x=d=>50+d*200
+ $('#range').innerHTML='<div class="axis" aria-hidden="true"><i style="left:'+x(lo)+'%;width:'+(x(hi)-x(lo))+'%"></i><b style="left:'+x(delta)+'%"></b></div>'+
+   '<div class="ends" aria-hidden="true"><span>出 2 好</span><span>0</span><span>过牌好</span></div><p class="note">'+caption+'</p>'
+}
+$('#sampler').onchange=$('#continuationModel').onchange=contrast
+$('#openPaths').onclick=()=>{
+ $('#search').closest('details').open=true
+ $('#example').value='1'
+ $('#example').onchange()
+ $('#actual').open=true
+ $('#actual summary').focus()
+ $('#actual').scrollIntoView({block:'start'})
+}
+contrast()
+const tail=samples.tail
+function doubles(path){
+ const route=tail[path]
+ const bombs=route.bombs.map(a=>a.length===2?'王炸':'四个 '+label(a[0]))
+ return '<div class="route"><b>先出 '+pretty(route.action)+'</b><small>估计 '+route.simulated.toFixed(2)+' 分</small><span>已经炸过一次，计 2 分</span>'+
+    bombs.map((b,i)=>'<span>'+b+' → '+2**(i+2)+'</span>').join('')+'</div>'
+}
+section('tail','一副高分牌','一副牌对平均分的影响',
+  '<div class="tally">'+doubles('learned')+doubles('learned_mean')+'</div>'+
+  '<p class="note">只列出这手之后的炸弹。两条路都是农民赢。把 64 和 8 的差计入总分，会怎样？</p>'+
+  '<label class="toggle"><input type="checkbox" id="includeBig" checked> 计入这副牌</label>'+
+  '<output id="tailResult"></output>'+
+  '<p class="note">正式结果计入这副牌。去掉勾选，可以看其余 1,857 题合起来差几分。</p>')
+function sensitivity(){
+ const all=$('#includeBig').checked
+ const n=tail.n-(all?0:1), d=tail.total-(all?0:tail.delta)
+ $('#tailResult').innerHTML='直接选模拟均分最高的出法，合计多得 '+d+' 分。除以 '+n.toLocaleString('en-US')+
+    ' 题，平均每题多得 <b>'+ (d/n).toFixed(3)+' 分</b>。'
+}
+$('#includeBig').onchange=sensitivity
+sensitivity()
+section('vision','明牌与暗牌','拿着 77K，能不能看见对手的牌',`
+ <div class="choices"><button id="blind" aria-pressed="true">只能看自己的牌</button><button id="open" aria-pressed="false">看见全部手牌</button></div>
+ <output id="view"></output><div class="note">两种情况沿用均匀发牌概率。这里比较的是在什么时刻获得信息。</div>`)
+function view(open){
+ $('#blind').setAttribute('aria-pressed',!open)
+ $('#open').setAttribute('aria-pressed',open)
+ $('#view').innerHTML=(open?'地主有对 8 时，出 K。地主拿 8A 时，出对 7。':'你只看得见 77K。两种情况下都得按同一套信息选，最佳出法是对 7。')+bar('最高胜率',open?1:2/3)
+}
+$('#blind').onclick=()=>view(false)
+$('#open').onclick=()=>view(true)
+view(false)
+function progress(){ $('#progress').style.width=100*scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)+'%' }
+addEventListener('scroll',progress,{passive:true})
+progress()
+const timings=[[0,.0423],[.25,.1202],[.5,.1313],[1,.1467],[2,.1537]]
+const xy=([t,y])=>[56+t*197,167-y*900]
+section('time','历史对照','从直接出牌到想两秒',
+ '<svg viewBox="0 0 486 210" role="img" aria-label="按真实时间间隔排列的净分曲线，数据见下方展开表格">'+
+ [0,.05,.10,.15].map(v=>`<text x="0" y="${xy([0,v])[1]+4}">${v.toFixed(2)}</text><path d="M56 ${xy([0,v])[1]}H450" stroke="#bfcdc6"/>`).join('')+
+ '<polyline fill="none" stroke="#056456" stroke-width="3" points="'+timings.map(xy).join(' ')+'"/>'+
+ timings.map(t=>`<circle cx="${xy(t)[0]}" cy="${xy(t)[1]}" r="5" fill="#056456"/><text x="${xy(t)[0]}" y="192" text-anchor="middle">${t[0]}</text>`).join('')+
+ '</svg><div class="note">纵轴为每局净分，横轴为每步上限（秒）。折线只连接测过的五个点，未显示误差范围。</div>')
+</script></body></html>
