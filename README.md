@@ -196,12 +196,28 @@ Useful commands inside `interactive`:
 - `double [<pos> <hand> [bottom3]]` — one-line `DOUBLE NO` / `DOUBLE 2X` / `DOUBLE 4X` with live win rate
 - `wp [on|off]` / `trend` — show full win-rate sparkline trajectory or toggle inline WP display
 - `result <score> [note]` — record the real table score of the current game (enter it before `new` or `reset`)
+- `reveal <pos>=<cards> [<pos2>=<cards2>]` (or `reveal <pos> <cards>`) — record opponents' unplayed remaining cards at game end to complete full-deal ground truth for offline belief training (entering one opponent auto-infers the other; opponent wins auto-infer automatically)
 - `undo [n]`, `sync <my_hand> [L=n] [D=n] [U=n] [lead]`, `status`, `budget [sec]`, `verbose [on|off]`, `reset`, `quit`
 
 Every game is saved as one JSON file in `~/.doudizhu_ai/games/` (`--games-dir` changes the folder, `--no-save-games` turns it off). The file is updated after every command, so an interrupted game is kept. Pass `--source real` for games against real players and summarise them with:
 
 ```bash
 .venv/bin/python research/real_games.py --source real
+```
+
+To collect full offline RL / Belief Transformer trajectories locally, pass `--save-trajectory` (writes `doudizhu_trajectory.v1` JSON files to `~/.doudizhu_ai/trajectories`, configurable with `--trajectory-dir`):
+
+```bash
+./bin/doudizhu-ai interactive --budget 1.0 --source real --save-trajectory
+```
+
+Each trajectory records per-ply observations, actions, AI search telemetry, per-turn Belief Transformer prediction summaries, terminal/table scores, and verified per-ply ground-truth opponent hands (auto-reconstructed when an opponent goes out, or completed via `reveal` when you win). Export completed trajectories directly to `belief_shard_*.npz` shards for `research/train_belief_tf_v2.py`:
+
+```bash
+.venv/bin/python research/export_belief_trajectories.py \
+  --input-dir ~/.doudizhu_ai/trajectories \
+  --out-dir build/real_belief_shards \
+  --rl-meta-out build/real_belief_shards/rl_meta.jsonl
 ```
 
 ### 7. Split Agent + Human Live HUD (`watch`)

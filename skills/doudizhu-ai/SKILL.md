@@ -11,9 +11,11 @@ Run once in the `doudizhu-ai-cli` repo and keep it open for the whole session:
 
 ```bash
 ./bin/doudizhu-ai interactive --plain --budget 1.0 --source real
+# Add --save-trajectory to also record per-ply belief summaries & revealed hands for offline RL:
+./bin/doudizhu-ai interactive --plain --budget 1.0 --source real --save-trajectory
 ```
 
-`--source real` marks the saved replays as games against real players. Leave it out for practice or tests.
+`--source real` marks the saved replays as games against real players. Leave it out for practice or tests. `--save-trajectory` saves full `doudizhu_trajectory.v1` logs to `~/.doudizhu_ai/trajectories/`.
 
 (Optional: if the user wants a live dashboard, they can run `./bin/doudizhu-ai watch` in a second terminal.)
 
@@ -60,11 +62,18 @@ pass 2
 ```
 → Outputs `PLAY <cards>` (or `PASS`). Play that move on the table and repeat until the round ends.
 
-### Step E — Record the table score
+### Step E — Record the table score and revealed opponent cards
 Always enter the last move of the round too, even when an opponent goes out; the engine then prints `GAME OVER`. Before the next `new` or `reset`, enter the points you actually won or lost on the table, doubling included:
 ```text
 result -12
 ```
+If you won (so both opponents still have leftover cards shown on the end screen) and `--save-trajectory` is enabled, record at least one opponent's remaining cards so the full 3-player deal is reconstructed for Belief Transformer training:
+```text
+reveal down 34567
+# or both opponents for cross-checking:
+reveal d=34567 u=89TJQ
+```
+(When an opponent goes out with 0 cards left, both opponents' hands are auto-inferred automatically.)
 Every game is saved to `~/.doudizhu_ai/games/`; the engine's own `my_score` leaves out bidding and doubling.
 
 ## 4. Quick fixes mid-game
