@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working on the 
 
 This folder holds the LaTeX source of the technical report on `doudizhu-ai`. The text is a draft in the [arxiv-style](https://github.com/kourgeorge/arxiv-style) layout. `\tbd` and `\todo{...}` mark missing facts in red: authors and all real-game results. Never replace them with estimates.
 
-Sources of the numbers: `research/ledger.json` (scores, information gain), `research/hidden_hand_stats.py` (hidden hands before the first play), `doudizhu-ai selfplay --games 100 --budget 0 --seed 1` (plays per game), and `research/real_games.py --source real --latex` (rows of the real-game table; report each engine version and budget separately).
+Sources of the numbers: `research/ledger.json` (scores, information gain), `research/hidden_hand_stats.py` (hidden hands before the first play), `research/report_figures.py` (the two-deal example and the belief curve), `doudizhu-ai selfplay --games 100 --budget 0 --seed 1` (plays per game), and `research/real_games.py --source real --latex` (rows of the real-game table; report each engine version and budget separately).
 
 ## Commands
 
