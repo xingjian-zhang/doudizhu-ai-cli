@@ -195,6 +195,7 @@ Useful commands inside `interactive`:
 - `bid [classic|score] <hand17> [first|second|third] [hist...]` — one-line `BID CALL` / `BID ROB` / `BID PASS` / `BID 3` with live win rate
 - `double [<pos> <hand> [bottom3]]` — one-line `DOUBLE NO` / `DOUBLE 2X` / `DOUBLE 4X` with live win rate
 - `wp [on|off]` / `trend` — show full win-rate sparkline trajectory or toggle inline WP display
+- `reveal <pos> <cards>` / `reveal <pos1>=<c1> [<pos2>=<c2>]` — record opponents' remaining cards at game end (entering one opponent auto-infers the other via 54-card conservation; entering both cross-checks them; opponent wins with 0 cards left auto-infer automatically)
 - `result <score> [note]` — record the real table score of the current game (enter it before `new` or `reset`)
 - `undo [n]`, `sync <my_hand> [L=n] [D=n] [U=n] [lead]`, `status`, `budget [sec]`, `verbose [on|off]`, `reset`, `quit`
 
@@ -202,6 +203,15 @@ Every game is saved as one JSON file in `~/.doudizhu_ai/games/` (`--games-dir` c
 
 ```bash
 .venv/bin/python research/real_games.py --source real
+```
+
+Pass `--save-trajectory` (optional `--trajectory-dir <path>`, default `~/.doudizhu_ai/trajectories`) to also persist full `doudizhu_trajectory.v1` JSON trajectories containing per-ply observations, Belief Transformer prediction summaries, actions, rewards, and verified three-player ground-truth hands (auto-inferred when an opponent wins cleanly, or completed via `reveal`). Export completed trajectories directly into `belief_shard_*.npz` shards for `research/train_belief_tf_v2.py`:
+
+```bash
+.venv/bin/python research/export_belief_trajectories.py \
+  --input-dir ~/.doudizhu_ai/trajectories \
+  --out-dir build/real_belief_shards \
+  --source real
 ```
 
 ### 7. Split Agent + Human Live HUD (`watch`)
