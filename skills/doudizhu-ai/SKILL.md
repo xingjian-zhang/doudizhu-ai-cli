@@ -13,7 +13,7 @@ Run once in the `doudizhu-ai-cli` repo and keep it open for the whole session:
 ./bin/doudizhu-ai interactive --plain --budget 1.0 --source real
 ```
 
-`--source real` marks the saved replays as games against real players. Leave it out for practice or tests.
+`--source real` marks the saved replays as games against real players. Leave it out for practice or tests. Add `--save-trajectory` (optional `--trajectory-dir <dir>`) to also save full interaction trajectories (`~/.doudizhu_ai/trajectories/`) with Belief Transformer summaries and ground-truth hands for offline training.
 
 (Optional: if the user wants a live dashboard, they can run `./bin/doudizhu-ai watch` in a second terminal.)
 
@@ -60,8 +60,15 @@ pass 2
 ```
 → Outputs `PLAY <cards>` (or `PASS`). Play that move on the table and repeat until the round ends.
 
-### Step E — Record the table score
-Always enter the last move of the round too, even when an opponent goes out; the engine then prints `GAME OVER`. Before the next `new` or `reset`, enter the points you actually won or lost on the table, doubling included:
+### Step E — Record opponent leftover cards and table score
+Always enter the last move of the round too, even when an opponent goes out; the engine then prints `GAME OVER`. Before the next `new` or `reset`:
+1. If `--save-trajectory` is enabled and **you won** (so both opponents still have unplayed cards shown on the settlement screen), record at least one opponent's remaining cards (the other is auto-inferred and checked against the 54-card deck; if an opponent won cleanly with 0 cards left, both hands are auto-inferred):
+```text
+reveal down 34567
+# or both opponents explicitly:
+reveal d=34567 u=89TJ
+```
+2. Enter the points you actually won or lost on the table, doubling included:
 ```text
 result -12
 ```

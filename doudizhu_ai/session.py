@@ -37,6 +37,15 @@ from doudizhu_ai.state import (
     validate_budget,
     validate_visible_cards,
 )
+from doudizhu_ai.trajectory import (
+    DEFAULT_BELIEF_SUMMARY_SAMPLES,
+    auto_infer_remaining_hands,
+    build_trajectory_record,
+    reconstruct_initial_hands,
+    resolve_revealed_remaining,
+    summarize_belief_prediction,
+    write_trajectory_atomic,
+)
 
 PASS_TOKENS: frozenset[str] = frozenset(
     {"pass", "p", "-", ".", "0", "none", "过", "不要", "不出", "要不起"}
@@ -317,6 +326,10 @@ class _SessionSnapshot:
     wp_history: list[float] = field(default_factory=list)
     initial_hand: list[int] = field(default_factory=list)
     ai_turn_details: dict[int, dict[str, Any]] = field(default_factory=dict)
+    belief_turn_details: dict[int, dict[str, Any]] = field(default_factory=dict)
+    ply_observations: dict[int, dict[str, Any]] = field(default_factory=dict)
+    revealed_remaining: dict[str, list[int]] | None = None
+    reveal_source: str | None = None
 
     def terminal_result(self) -> tuple[float, str]:
         """Use the same seat score and spring tag in the HUD, terminal and replay."""
@@ -376,6 +389,9 @@ class InteractiveSession:
         card_format: str = "compact",
         live_file: Any = None,
         games_dir: Any = None,
+        trajectory_dir: Any = None,
+        belief_summary_samples: int = DEFAULT_BELIEF_SUMMARY_SAMPLES,
+        belief_summary_fn: Callable[[GameState], dict[str, Any] | None] | None = None,
         source: str | None = None,
         seed: int | None = None,
         play_fn: Callable[..., dict[str, Any]] | None = None,
@@ -396,6 +412,11 @@ class InteractiveSession:
         self.card_format = str(card_format)
         self.live_file = _Path(live_file).expanduser() if live_file is not None else None
         self.games_dir = _Path(games_dir).expanduser() if games_dir is not None else None
+        self.trajectory_dir = (
+            _Path(trajectory_dir).expanduser() if trajectory_dir is not None else None
+        )
+        self.belief_summary_samples = int(belief_summary_samples)
+        self._belief_summary_fn = belief_summary_fn
         self.source = source
         self.seed = seed
         self._play_fn = play_fn
@@ -418,9 +439,12 @@ class InteractiveSession:
         self._game_started_at: float | None = None
         self._game_saved: bool = False
         self._game_path: Any = None
+        self._trajectory_path: Any = None
         self._game_result: dict[str, Any] | None = None
         self._save_warned: bool = False
+        self._trajectory_save_warned: bool = False
         self.last_saved_game: Any = None
+        self.last_saved_trajectory: Any = None
 
     def export_live_payload(self) -> dict[str, Any]:
         """Build a JSON-serializable snapshot for `doudizhu-ai watch`."""
@@ -585,12 +609,88 @@ class InteractiveSession:
                 print(f"WARNING: could not save game replay to {self.games_dir}: {exc}", file=sys.stderr)
             return None
 
+    def _save_current_trajectory(self, end_reason: str = "completed") -> Any:
+        """Persist the current round as a `doudizhu_trajectory.v1` JSON file when enabled."""
+        if self.trajectory_dir is None or self._state is None:
+            return None
+        s = self._state
+        if (
+            not s.action_seq
+            and self._trajectory_path is None
+            and self._game_result is None
+            and s.revealed_remaining is None
+            and end_reason != "completed"
+        ):
+            return None
+        try:
+            record = build_trajectory_record(
+                my_pos=s.my_pos,
+                initial_hand=s.initial_hand,
+                three_landlord_cards=s.three_landlord_cards,
+                played_cards=s.played_cards,
+                action_seq=s.action_seq,
+                cards_left=s.cards_left,
+                bomb_count=s.bomb_count,
+                base_score=s.base_score,
+                multipliers=s.multipliers,
+                max_multiplier=s.max_multiplier,
+                landlord_moves_count=s.landlord_moves_count,
+                peasant_moves_count=s.peasant_moves_count,
+                game_over=s.game_over,
+                winner=s.winner,
+                wp_history=s.wp_history,
+                ai_turn_details=s.ai_turn_details,
+                belief_turn_details=s.belief_turn_details,
+                ply_observations=s.ply_observations,
+                revealed_remaining=s.revealed_remaining,
+                reveal_source=s.reveal_source,
+                bids=self._game_bids,
+                double=self._game_double,
+                events=self._game_events,
+                table_result=self._game_result,
+                started_at=self._game_started_at,
+                end_reason=end_reason,
+                source=self.source,
+                engine_version=_engine_version(),
+                budget_sec=self.budget,
+                search_config={
+                    "mode": self.mode,
+                    "workers": self.workers,
+                    "top_k": self.top_k,
+                    "rollout_policy": self.rollout_policy,
+                    "root_blend": self.registry.root_student is not None,
+                    "seed": self.seed,
+                },
+            )
+            path = write_trajectory_atomic(
+                record,
+                trajectory_dir=self.trajectory_dir,
+                old_path=self._trajectory_path,
+            )
+            self._trajectory_path = path
+            self.last_saved_trajectory = path
+            if self.games_dir is None:
+                self._game_saved = end_reason != "in_progress"
+            return path
+        except Exception as exc:
+            if not self._trajectory_save_warned:
+                self._trajectory_save_warned = True
+                print(
+                    f"WARNING: could not save trajectory to {self.trajectory_dir}: {exc}",
+                    file=sys.stderr,
+                )
+            return None
+
+    def _save_outputs(self, end_reason: str = "completed") -> None:
+        self._save_current_game(end_reason)
+        self._save_current_trajectory(end_reason)
+
     def _autosave(self) -> None:
         """Save after every command, so an interrupted process loses at most the current command."""
         if self._state is None:
             return
         finished = self._state.game_over and self._state.winner is not None
-        self._save_current_game("completed" if finished else "in_progress")
+        self._save_outputs("completed" if finished else "in_progress")
 
     def _cmd_result(self, tokens: list[str]) -> list[str]:
         """Record the real table score, which includes the bidding and doubling multipliers."""
@@ -703,6 +803,8 @@ class InteractiveSession:
             validate_visible_cards(snap.my_pos, snap.hand, snap.three_landlord_cards,
                                    snap.played_cards, snap.cards_left)
         snap.action_seq.append((pos, sorted_move))
+        snap.revealed_remaining = None
+        snap.reveal_source = None
 
         # Check terminal
         if snap.cards_left[pos] == 0:
@@ -710,6 +812,66 @@ class InteractiveSession:
             snap.winner = "landlord" if pos == "landlord" else "peasants"
         else:
             snap.current_turn = NEXT_POS[pos]
+
+    def _record_pre_move_trajectory(self, snap: _SessionSnapshot, pos: str) -> None:
+        """Capture pre-move observation and belief summary for trajectory saving."""
+        if self.trajectory_dir is None:
+            return
+        ply_idx = len(snap.action_seq)
+        last_move, last_pos = _infer_last_move(snap.action_seq, snap.current_turn)
+        rem_bottom = (
+            sorted(
+                (
+                    collections.Counter(snap.three_landlord_cards)
+                    - collections.Counter(snap.played_cards["landlord"])
+                ).elements()
+            )
+            if snap.three_landlord_cards
+            else []
+        )
+        snap.ply_observations[ply_idx] = {
+            "my_hand": list(snap.hand),
+            "played_cards": {p: list(snap.played_cards[p]) for p in POSITIONS},
+            "cards_left": dict(snap.cards_left),
+            "last_move": list(last_move),
+            "last_move_pos": last_pos,
+            "remaining_bottom": rem_bottom,
+            "bomb_count": snap.bomb_count,
+        }
+        if pos == snap.my_pos:
+            state = self._build_game_state(snap)
+            if self._belief_summary_fn is not None:
+                summary = self._belief_summary_fn(state)
+            else:
+                turn_seed = (
+                    (int(self.seed) + ply_idx * 1009)
+                    if self.seed is not None
+                    else None
+                )
+                summary = summarize_belief_prediction(
+                    state,
+                    n_samples=self.belief_summary_samples,
+                    seed=turn_seed,
+                )
+            if summary is not None:
+                snap.belief_turn_details[ply_idx] = summary
+
+    def _maybe_auto_infer_reveal(self, snap: _SessionSnapshot) -> None:
+        """Auto-populate revealed opponent hands when an opponent wins with 0 cards left."""
+        if not snap.game_over or snap.revealed_remaining is not None:
+            return
+        has_sync = any(e.get("cmd") == "sync" for e in self._game_events)
+        inferred = auto_infer_remaining_hands(
+            my_pos=snap.my_pos,
+            my_hand=snap.hand,
+            three_landlord_cards=snap.three_landlord_cards,
+            played_cards=snap.played_cards,
+            cards_left=snap.cards_left,
+            has_sync=has_sync,
+        )
+        if inferred is not None:
+            snap.revealed_remaining = inferred
+            snap.reveal_source = "auto_opponent_win"
 
     def _run_ai_play(self, snap: _SessionSnapshot, budget_override: float | None = None) -> dict[str, Any]:
         state = self._build_game_state(snap)
@@ -824,7 +986,9 @@ class InteractiveSession:
             snap.wp_history.append(wp)
 
         ply_idx = len(snap.action_seq)
+        self._record_pre_move_trajectory(snap, snap.my_pos)
         self._apply_move_to_snap(snap, snap.my_pos, move)
+        self._maybe_auto_infer_reveal(snap)
         stats = result.get("stats", {}) or {}
         cands_summary = [
             {
@@ -875,7 +1039,7 @@ class InteractiveSession:
         if self.verbose:
             lines.append(self._format_verbose_play(result))
         if snap.game_over:
-            self._save_current_game("completed")
+            self._save_outputs("completed")
             lines.append(self._format_game_over(snap))
         return lines
 
@@ -910,7 +1074,7 @@ class InteractiveSession:
         validate_visible_cards(pos, hand, bottom3, {p: [] for p in POSITIONS}, INITIAL_HAND_SIZES)
 
         if self._state is not None and not self._game_saved:
-            self._save_current_game("aborted")
+            self._save_outputs("aborted")
 
         import time as _time
 
@@ -940,6 +1104,7 @@ class InteractiveSession:
         self._game_started_at = _time.time()
         self._game_saved = False
         self._game_path = None
+        self._trajectory_path = None
         self._game_result = None
         self._game_bids = list(self._pending_bids)
         self._game_double = self._pending_double
@@ -976,11 +1141,13 @@ class InteractiveSession:
         candidate = copy.deepcopy(self._state)
         for tok in tokens:
             move = parse_move_token(tok)
+            self._record_pre_move_trajectory(candidate, candidate.current_turn)
             self._apply_move_to_snap(candidate, candidate.current_turn, move)
             if candidate.game_over:
+                self._maybe_auto_infer_reveal(candidate)
                 self._push_history()
                 self._state = candidate
-                self._save_current_game("completed")
+                self._save_outputs("completed")
                 return [self._format_game_over(candidate)]
 
         # Commit opponent moves (save pre-turn snapshot so `undo` reverts the entire round).
@@ -1028,6 +1195,10 @@ class InteractiveSession:
         """Undo a single action from `snap.action_seq`."""
         ply_idx = len(snap.action_seq) - 1
         snap.ai_turn_details.pop(ply_idx, None)
+        snap.belief_turn_details.pop(ply_idx, None)
+        snap.ply_observations.pop(ply_idx, None)
+        snap.revealed_remaining = None
+        snap.reveal_source = None
         pos, move = snap.action_seq.pop()
         if move:
             # Remove from end of played_cards[pos]
@@ -1068,7 +1239,9 @@ class InteractiveSession:
         else:
             return ["ERR cannot override: not your turn and last action was not yours."]
 
+        self._record_pre_move_trajectory(candidate, candidate.my_pos)
         self._apply_move_to_snap(candidate, candidate.my_pos, move)
+        self._maybe_auto_infer_reveal(candidate)
         self._push_history()
         self._state = candidate
         lines = [f"OK me {format_play_line(move, self.card_format)}"]
@@ -1137,6 +1310,8 @@ class InteractiveSession:
         candidate.game_over = any(candidate.cards_left[p] == 0 for p in POSITIONS)
         if not candidate.game_over:
             candidate.winner = None
+        candidate.revealed_remaining = None
+        candidate.reveal_source = None
 
         self._push_history()
         self._state = candidate
@@ -1376,9 +1551,95 @@ class InteractiveSession:
                 return ["ERR usage: verbose [on|off]"]
         return [f"OK verbose={'on' if self.verbose else 'off'}"]
 
+    def _cmd_reveal(self, tokens: list[str]) -> list[str]:
+        """Record opponents' remaining cards to complete ground-truth deal reconstruction.
+
+        Syntax:
+            reveal <pos> <cards>
+            reveal <pos1>=<cards1> [<pos2>=<cards2>]
+            reveal clear
+        """
+        if not self.active or self._state is None:
+            return ["ERR no active game."]
+        if not tokens:
+            return [
+                "ERR usage: reveal <pos> <cards> | reveal <pos1>=<cards1> [<pos2>=<cards2>] | reveal clear"
+            ]
+
+        if len(tokens) == 1 and tokens[0].lower() == "clear":
+            candidate = copy.deepcopy(self._state)
+            candidate.revealed_remaining = None
+            candidate.reveal_source = None
+            self._push_history()
+            self._state = candidate
+            return ["OK reveal cleared"]
+
+        def _parse_remaining_cards(raw: str) -> list[int]:
+            low = raw.strip().lower()
+            if not low or low in ("0", "none", "empty", "-", "pass", "p"):
+                return []
+            return parse_cards(raw)
+
+        revealed_inputs: dict[str, list[int]] = {}
+        if any("=" in tok for tok in tokens):
+            if not all("=" in tok for tok in tokens) or len(tokens) > 2:
+                return [
+                    "ERR usage: reveal <pos> <cards> | reveal <pos1>=<cards1> [<pos2>=<cards2>] | reveal clear"
+                ]
+            for tok in tokens:
+                k, v = tok.split("=", 1)
+                pos = parse_position(k)
+                if pos in revealed_inputs:
+                    return [f"ERR duplicate seat in reveal: {SHORT_POS_NAME[pos]}"]
+                revealed_inputs[pos] = _parse_remaining_cards(v)
+        elif len(tokens) == 2:
+            pos = parse_position(tokens[0])
+            revealed_inputs[pos] = _parse_remaining_cards(tokens[1])
+        else:
+            return [
+                "ERR usage: reveal <pos> <cards> | reveal <pos1>=<cards1> [<pos2>=<cards2>] | reveal clear"
+            ]
+
+        candidate = copy.deepcopy(self._state)
+        resolved = resolve_revealed_remaining(
+            my_pos=candidate.my_pos,
+            my_hand=candidate.hand,
+            three_landlord_cards=candidate.three_landlord_cards,
+            played_cards=candidate.played_cards,
+            cards_left=candidate.cards_left,
+            revealed_inputs=revealed_inputs,
+        )
+        candidate.revealed_remaining = resolved
+        candidate.reveal_source = "manual_reveal"
+        self._push_history()
+        self._state = candidate
+
+        has_sync = any(e.get("cmd") == "sync" for e in self._game_events)
+        full_init = (
+            None
+            if has_sync
+            else reconstruct_initial_hands(
+                played_cards=candidate.played_cards,
+                remaining_by_pos=resolved,
+                three_landlord_cards=candidate.three_landlord_cards,
+            )
+        )
+        opp_parts = []
+        for p in POSITIONS:
+            if p != candidate.my_pos:
+                label = SHORT_POS[p]
+                cards_str = format_compact(resolved[p]) if resolved[p] else "EMPTY"
+                opp_parts.append(f"{label}={cards_str}")
+        status_note = (
+            "full deal verified"
+            if full_init is not None
+            else "remaining recorded; full deal unavailable"
+        )
+        return [f"OK reveal | {' '.join(opp_parts)} ({status_note})"]
+
     def _cmd_reset(self) -> list[str]:
         if self._state is not None and not self._game_saved:
-            self._save_current_game("aborted")
+            self._save_outputs("aborted")
         self._active = False
         self._state = None
         self._history.clear()
@@ -1391,6 +1652,7 @@ class InteractiveSession:
         self._pending_double = None
         self._game_saved = False
         self._game_path = None
+        self._trajectory_path = None
         self._game_result = None
         return ["OK reset"]
 
@@ -1406,6 +1668,7 @@ class InteractiveSession:
             "  double [<pos> <hand> [bottom3]]                   Recommend NO / 2X / 4X doubling",
             "  undo [n]                                          Revert last n turns",
             "  sync <my_hand> [L=n] [D=n] [U=n] [lead]           Resync hand / remaining counts",
+            "  reveal <pos> <cards> | <pos1>=<c1> [<pos2>=<c2>]  Record opponents' remaining cards at game end",
             "  result <score> [note]                             Record the real table score of this game",
             "  wp [on|off] / trend                               Show win-rate trend sparkline or toggle display",
             "  status | budget [sec] | verbose [on|off] | reset | quit",
@@ -1431,7 +1694,7 @@ class InteractiveSession:
             # During a game "Q" is a Queen, so the "q" shortcut only quits when none is active.
             if cmd in ("quit", "exit") or (cmd == "q" and not self.active):
                 if self._state is not None and not self._game_saved:
-                    self._save_current_game("aborted")
+                    self._save_outputs("aborted")
                 out_lines, should_exit = ["BYE"], True
             elif cmd in ("help", "?"):
                 out_lines = self._cmd_help()
@@ -1443,10 +1706,15 @@ class InteractiveSession:
                 out_lines = self._cmd_go(rest)
             elif cmd == "rethink":
                 out_lines = self._cmd_rethink(rest)
-            elif cmd in ("me", "override", "undo", "sync"):
+            elif cmd in ("me", "override", "undo", "sync", "reveal"):
                 event = "me" if cmd == "override" else cmd
                 ply = len(self._state.action_seq) if self._state else 0
-                handlers = {"me": self._cmd_me, "undo": self._cmd_undo, "sync": self._cmd_sync}
+                handlers = {
+                    "me": self._cmd_me,
+                    "undo": self._cmd_undo,
+                    "sync": self._cmd_sync,
+                    "reveal": self._cmd_reveal,
+                }
                 out_lines = handlers[event](rest)
                 if not any(line.startswith("ERR") for line in out_lines):
                     self._game_events.append({"cmd": event, "args": " ".join(rest), "ply": ply})
@@ -1529,5 +1797,5 @@ def run_interactive_repl(
             break
 
     if session._state is not None and not session._game_saved:
-        session._save_current_game("aborted")
+        session._save_outputs("aborted")
     return 0

@@ -469,6 +469,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable auto-saving completed game replays",
     )
     p_inter.add_argument(
+        "--save-trajectory",
+        action="store_true",
+        help="Save full offline-RL / belief-training trajectories (`doudizhu_trajectory.v1`)",
+    )
+    p_inter.add_argument(
+        "--trajectory-dir",
+        type=str,
+        default=None,
+        help="Directory for saved trajectories (default: ~/.doudizhu_ai/trajectories; implies --save-trajectory)",
+    )
+    p_inter.add_argument(
         "--source",
         type=str,
         default=None,
@@ -530,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "interactive":
             from doudizhu_ai.session import InteractiveSession, run_interactive_repl
+            from doudizhu_ai.trajectory import DEFAULT_TRAJECTORY_DIR
             from doudizhu_ai.ui import DEFAULT_LIVE_FILE
 
             show_wp = not (args.no_wp or args.plain)
@@ -537,6 +549,13 @@ def main(argv: list[str] | None = None) -> int:
             live_file = None if args.no_live else (Path(args.live_file).expanduser() if args.live_file else DEFAULT_LIVE_FILE)
             default_games_dir = Path.home() / ".doudizhu_ai" / "games"
             games_dir = None if args.no_save_games else (Path(args.games_dir).expanduser() if args.games_dir else default_games_dir)
+            trajectory_dir = None
+            if args.save_trajectory or args.trajectory_dir is not None:
+                trajectory_dir = (
+                    Path(args.trajectory_dir).expanduser()
+                    if args.trajectory_dir
+                    else DEFAULT_TRAJECTORY_DIR
+                )
             session = InteractiveSession(
                 registry=registry,
                 budget=args.budget,
@@ -549,6 +568,7 @@ def main(argv: list[str] | None = None) -> int:
                 card_format=args.card_format,
                 live_file=live_file,
                 games_dir=games_dir,
+                trajectory_dir=trajectory_dir,
                 source=args.source,
                 seed=args.seed,
             )
