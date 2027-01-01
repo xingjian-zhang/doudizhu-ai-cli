@@ -342,6 +342,7 @@ class BeliefConfig:
     net: Any
     temperature: float | None = None
     stratified: bool = False
+    uniform: bool = False
 
 
 def _temperature(net: Any, config: BeliefConfig | None) -> float:
@@ -497,8 +498,9 @@ def sample_determinizations(
     p0, p1 = other_positions[0], other_positions[1]
 
     pool, locked_landlord, need0, need1 = _sampling_pool(state, p0, p1)
-    pass_constraints = _extract_pass_constraints(state, other_positions)
-    bid_prior_strength = _extract_bid_prior_strength(state.bid_history, other_positions)
+    uniform = config is not None and config.uniform
+    pass_constraints = [] if uniform else _extract_pass_constraints(state, other_positions)
+    bid_prior_strength = 0.0 if uniform else _extract_bid_prior_strength(state.bid_history, other_positions)
     has_soft_constraints = bool(pass_constraints) or (bid_prior_strength > 0.0)
 
     def info(backend: str, acceptance: float = 1.0, proposals: int = n) -> dict[str, Any]:
@@ -525,7 +527,7 @@ def sample_determinizations(
 
         return worlds, info("deterministic")
 
-    neural = _neural_worlds(state, pool, locked_landlord, bid_prior_strength, has_soft_constraints,
+    neural = None if uniform else _neural_worlds(state, pool, locked_landlord, bid_prior_strength, has_soft_constraints,
                             n, rng, stratified, config)
     if neural is not None:
         worlds, ess_ratio = neural

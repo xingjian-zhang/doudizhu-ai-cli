@@ -943,6 +943,7 @@ class _PlaySearch:
     nodes_searched: int = 0
     belief: dict[str, Any] = field(default_factory=dict)
     belief_config: BeliefConfig | None = None
+    solve_leaves: bool = True
 
     def candidate(
         self, cards: list[int], prior: float, adp: float, wp: float | None,
@@ -1187,7 +1188,7 @@ class _PlaySearch:
         state, registry = self.state, self.registry
         workers, rollout_policy = self.workers, self.rollout_policy
         landlord = state.position == "landlord"
-        payload = _play_payload(state, solve_leaves=landlord)
+        payload = _play_payload(state, solve_leaves=landlord and self.solve_leaves)
         pool = _get_or_create_pool(
             workers, registry,
             allow_cold_start=self.deadline - time.perf_counter() >= _COLD_POOL_MIN_BUDGET_SEC,
@@ -1337,8 +1338,10 @@ def search_play(
     seed: int | None = None,
     *,
     belief_config: BeliefConfig | None = None,
+    solve_leaves: bool = True,
 ) -> dict[str, Any]:
     """Test-time search for the best card-playing action in `state`.
+    Use solve_leaves=False together with mode="pimc" to disable both exact paths.
 
     Modes:
     - `"fast"` (or `budget_sec <= 0.05`): play root scores without search.
@@ -1380,6 +1383,7 @@ def search_play(
         state=state, registry=registry, scored=scored, resnet_scores=resnet_scores,
         root_stats=root_stats, started=t0, deadline=deadline, rng=rng, workers=workers,
         rollout_policy=rollout_policy, belief_config=belief_config,
+        solve_leaves=solve_leaves,
     )
     if mode == "fast" or budget_sec <= 0.05:
         # Fast responses report search_adp in the original network units.

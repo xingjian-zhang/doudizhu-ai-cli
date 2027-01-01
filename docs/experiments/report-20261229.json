@@ -1,0 +1,177 @@
+{
+    "meta": {
+        "count": 2000,
+        "suite_hash": "3abcc58a91f97fe7b5319298a846ec3d92affc2c8ccf0d1e563c26029e4a43f8",
+        "weights": {
+            "weights/adp/landlord.ckpt": "6f2971813495e9c509cbd4a101213c49587472942fa0f018d04c139a6a647c2d",
+            "weights/adp/landlord_down.ckpt": "c173dbe30258f19b6392c30ab1e330b6b3090bbd9ccdc89a9b18123a6ab6e2d9",
+            "weights/adp/landlord_up.ckpt": "7fb7c495ff095db2ddadd8f9f8fd53cad840211578dabc83bbcc8d75085f843e",
+            "weights/belief/belief_v1.npz": "ed1231f8c684499d5f34a6db1b2cdcb0dd5d293068c1290a9688b25d79dd1504",
+            "weights/bid_double/bid17.ckpt": "16449e42e0a12f7e4e56ad84a9ecea28410516f7249919cf3c9c261ea5514905",
+            "weights/bid_double/double20.ckpt": "87594fdbfe2441e3232882cf1d805e8492f5ccc581b908e0d4eb041233acfef2",
+            "weights/resnet/landlord.ckpt": "df11501facc740b10bb5f8ea32e7476b4aa32af9eff4371ffb6c27aef85009ef",
+            "weights/resnet/landlord_down.ckpt": "ab356cd313e871f2cc0ad33018e5aa3b2a8b5524e22c5731a6465152c7ff20b7",
+            "weights/resnet/landlord_up.ckpt": "a4b502fa1a7a04b2cce34c404e7f6f5c5c6b54e7865c1129b136e1e5aa28e72c",
+            "weights/resnet_sft/landlord.ckpt": "a58f9e237c4e4163bfcf7a531ff4aa68fe88ba796a6d5a2deb8837a2d9e93d58",
+            "weights/root_student/landlord.ckpt": "b05b6cad6dc407498ebbacbd6d1b43e6e8e3bd9b164ce3147cd60a7df511d04d",
+            "weights/root_student/landlord_down.ckpt": "b9157cee9633f698c3cf308b3ae468f11bd905e0c662c404ade91b1c045cd940",
+            "weights/root_student/landlord_up.ckpt": "59eaaf8ea55ce05e3c3bfbb78ba4973c69c64c26d8557136dde51088e1cda2e9",
+            "weights/sl/bid_weights_new.pkl": "320e9d96e3aa6f962e27f0b8f5f1d97c15af719bc5cb30ed5423b9c025bb4801",
+            "weights/student/landlord.ckpt": "8eaf2ae3a264b6e2a32886da396bceee874d1b39b95800c87bec9f153656e88b",
+            "weights/student/landlord_down.ckpt": "9dde2bd0f8bb33a58435f1223d2960aa94c5a92ccf2a0e77a57f3c4ba4054bdc",
+            "weights/student/landlord_up.ckpt": "dde69068c922aa5ec2eb5f4e682ebd19265c79df8e947a8e110de9d1187058ca"
+        },
+        "seed": 42,
+        "budget": 1,
+        "deal_seed": 2026122901
+    },
+    "results": {
+        "sft": {
+            "overall_unit_adp": 0.011,
+            "paired_se": 0.0086,
+            "overall_wp": 0.4975,
+            "telemetry": {
+                "total_turns": 0,
+                "non_forced_turns": 0,
+                "base_resnet_turns": 0,
+                "pimc_turns": 0,
+                "endgame_exact_turns": 0,
+                "override_rate": 0.0,
+                "avg_pimc_worlds": 0.0,
+                "mean_pimc_ms": 0.0,
+                "avg_endgame_worlds": 0.0,
+                "mean_endgame_ms": 0.0
+            },
+            "backends": {}
+        },
+        "blend": {
+            "overall_unit_adp": 0.0118,
+            "paired_se": 0.0133,
+            "overall_wp": 0.5002,
+            "telemetry": {
+                "total_turns": 63634,
+                "non_forced_turns": 44967,
+                "base_resnet_turns": 44967,
+                "pimc_turns": 0,
+                "endgame_exact_turns": 0,
+                "override_rate": 0.1101,
+                "avg_pimc_worlds": 0.0,
+                "mean_pimc_ms": 0.0,
+                "avg_endgame_worlds": 0.0,
+                "mean_endgame_ms": 0.0
+            },
+            "backends": {}
+        },
+        "uniform": {
+            "overall_unit_adp": 0.0232,
+            "paired_se": 0.0164,
+            "overall_wp": 0.5032,
+            "telemetry": {
+                "total_turns": 62724,
+                "non_forced_turns": 43933,
+                "base_resnet_turns": 4240,
+                "pimc_turns": 39693,
+                "endgame_exact_turns": 0,
+                "override_rate": 0.1521,
+                "avg_pimc_worlds": 216.2,
+                "mean_pimc_ms": 1004.9,
+                "avg_endgame_worlds": 0.0,
+                "mean_endgame_ms": 0.0
+            },
+            "backends": {
+                "rule_v0_uniform": 39603,
+                "deterministic": 90
+            }
+        },
+        "rules": {
+            "overall_unit_adp": 0.0158,
+            "paired_se": 0.0164,
+            "overall_wp": 0.5,
+            "telemetry": {
+                "total_turns": 63055,
+                "non_forced_turns": 44077,
+                "base_resnet_turns": 4287,
+                "pimc_turns": 39790,
+                "endgame_exact_turns": 0,
+                "override_rate": 0.1513,
+                "avg_pimc_worlds": 174.5,
+                "mean_pimc_ms": 1005.2,
+                "avg_endgame_worlds": 0.0,
+                "mean_endgame_ms": 0.0
+            },
+            "backends": {
+                "rule_v0_uniform": 9238,
+                "rule_v0_sir": 30464,
+                "deterministic": 88
+            }
+        },
+        "learned": {
+            "overall_unit_adp": 0.1565,
+            "paired_se": 0.0156,
+            "overall_wp": 0.5385,
+            "telemetry": {
+                "total_turns": 63284,
+                "non_forced_turns": 44586,
+                "base_resnet_turns": 4517,
+                "pimc_turns": 40069,
+                "endgame_exact_turns": 0,
+                "override_rate": 0.1521,
+                "avg_pimc_worlds": 221.3,
+                "mean_pimc_ms": 1006.1,
+                "avg_endgame_worlds": 0.0,
+                "mean_endgame_ms": 0.0
+            },
+            "backends": {
+                "neural_transformer_ar": 39967,
+                "deterministic": 102
+            }
+        },
+        "full": {
+            "overall_unit_adp": 0.1585,
+            "paired_se": 0.0151,
+            "overall_wp": 0.5337,
+            "telemetry": {
+                "total_turns": 63491,
+                "non_forced_turns": 44911,
+                "base_resnet_turns": 2949,
+                "pimc_turns": 33788,
+                "endgame_exact_turns": 8174,
+                "override_rate": 0.1504,
+                "avg_pimc_worlds": 117.8,
+                "mean_pimc_ms": 1006.3,
+                "avg_endgame_worlds": 27.6,
+                "mean_endgame_ms": 104.4
+            },
+            "backends": {
+                "neural_transformer_ar": 42043,
+                "deterministic": 128
+            }
+        }
+    },
+    "differences": {
+        "blend-sft": [
+            0.00075,
+            0.014867674418728393
+        ],
+        "uniform-blend": [
+            0.0115,
+            0.015351765805817855
+        ],
+        "learned-uniform": [
+            0.13325,
+            0.01973269896527657
+        ],
+        "learned-rules": [
+            0.14075,
+            0.019022043471165484
+        ],
+        "learned-blend": [
+            0.14475,
+            0.016657579542902205
+        ],
+        "full-learned": [
+            0.002,
+            0.010865405124258236
+        ]
+    }
+}
